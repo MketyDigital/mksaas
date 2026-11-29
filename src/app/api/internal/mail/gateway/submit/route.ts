@@ -6,6 +6,7 @@ import PostalMime from 'postal-mime';
 import { pushMailQueueBatch } from '@/features/mail/server/cloudflare';
 import { requireMailGatewaySecret } from '@/features/mail/server/gateway-auth';
 import { getMailSendCapacity } from '@/features/mail/server/sending-policy';
+import { isMailSendingDomainReady } from '@/features/mail/server/domain-sending-readiness';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import {
@@ -62,7 +63,7 @@ async function handlePost(request: Request) {
       eq(mailDomains.tenantId, tenantId),
     ),
   });
-  if (!domain?.sendingEnabled) {
+  if (!domain || !isMailSendingDomainReady(domain)) {
     return NextResponse.json({ ok: false, error: 'sender_not_ready' }, { status: 409 });
   }
   const expectedFrom = `${mailbox.localPart}@${domain.domain}`.toLowerCase();

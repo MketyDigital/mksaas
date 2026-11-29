@@ -7,6 +7,7 @@ import { db } from '@/shared/db/cloudflare';
 import { mailAutomationRules, mailDomains, mailMailboxes, mailThreads } from '@/shared/db/schema';
 
 import { sendCloudflareEmail } from './cloudflare';
+import { isMailSendingDomainReady } from './domain-sending-readiness';
 import { requireMailWorkspaceAccess } from './workspace';
 
 export async function createMailAutomationRule(tenantSlug:string,formData:FormData){
@@ -57,7 +58,7 @@ export async function applyInboundMailAutomation(input:{
     if(rule.actionType==='priority_high'){
       await db.update(mailThreads).set({priority:'high',updatedAt:new Date()}).where(and(eq(mailThreads.id,input.threadId),eq(mailThreads.tenantId,input.tenantId)));
     }
-    if(rule.actionType==='auto_reply'&&!input.automated&&mailbox&&domain?.sendingEnabled&&rule.actionValue){
+    if(rule.actionType==='auto_reply'&&!input.automated&&mailbox&&domain&&isMailSendingDomainReady(domain)&&rule.actionValue){
       await sendCloudflareEmail({
         from:{email:`${mailbox.localPart}@${domain.domain}`,name:mailbox.displayName||undefined},
         to:[{email:input.from}],

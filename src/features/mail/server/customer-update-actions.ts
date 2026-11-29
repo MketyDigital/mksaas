@@ -16,6 +16,7 @@ import {
 
 import { pushMailQueueBatch } from './cloudflare';
 import { MAIL_INTERNAL_CUSTOM_PROFILE_KEY, resolveTenantMailPlanKey, resolveTenantMailPlanLimits } from './commercial';
+import { isMailSendingDomainReady } from './domain-sending-readiness';
 import { getMailSendCapacity } from './sending-policy';
 import { getMailWorkspace, requireMailWorkspaceAccess } from './workspace';
 
@@ -43,7 +44,7 @@ export async function createCustomerUpdate(tenantSlug: string, formData: FormDat
   const domain = await db.query.mailDomains.findFirst({
     where: and(eq(mailDomains.id, mailbox.domainId), eq(mailDomains.tenantId, tenant.id)),
   });
-  if (!domain?.sendingEnabled) {
+  if (!domain || !isMailSendingDomainReady(domain)) {
     redirect(`/app/${tenantSlug}/mail/customer-updates?error=domain`);
   }
 

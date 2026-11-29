@@ -2,6 +2,7 @@ import { desc, eq } from 'drizzle-orm';
 import { Send } from 'lucide-react';
 
 import { createCustomerUpdate } from '@/features/mail/server/customer-update-actions';
+import { isMailSendingDomainReady } from '@/features/mail/server/domain-sending-readiness';
 import { requireMailWorkspaceAccess } from '@/features/mail/server/workspace';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
 import { PageHeader } from '@/shared/components/ui/page-header';
@@ -19,7 +20,7 @@ export default async function CustomerUpdatesPage({params,searchParams}:{params:
     db.query.mailDomains.findMany({where:eq(mailDomains.tenantId,access.tenant.id)}),
     db.query.mailCustomerUpdates.findMany({where:eq(mailCustomerUpdates.tenantId,access.tenant.id),orderBy:[desc(mailCustomerUpdates.createdAt)],limit:50}),
   ]);
-  const senders=mailboxes.filter((mailbox)=>domains.find((domain)=>domain.id===mailbox.domainId)?.sendingEnabled);
+  const senders=mailboxes.filter((mailbox)=>{const domain=domains.find((item)=>item.id===mailbox.domainId);return mailbox.status==='active'&&Boolean(domain&&isMailSendingDomainReady(domain));});
   const action=createCustomerUpdate.bind(null,tenant);
 
   return <div className="space-y-8">

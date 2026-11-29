@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { authenticateMailApiKey } from '@/features/mail/server/api-auth';
 import { pushMailQueueBatch } from '@/features/mail/server/cloudflare';
 import { getMailSendCapacity } from '@/features/mail/server/sending-policy';
+import { isMailSendingDomainReady } from '@/features/mail/server/domain-sending-readiness';
 import { db } from '@/shared/db/cloudflare';
 import { mailDomains, mailMailboxes, mailMessages, mailSuppressions } from '@/shared/db/schema';
 
@@ -36,7 +37,7 @@ export async function POST(request:Request){
   const domain=await db.query.mailDomains.findFirst({
     where:and(eq(mailDomains.tenantId,key.tenantId),eq(mailDomains.domain,domainName)),
   });
-  if(!domain?.sendingEnabled) return NextResponse.json({ok:false,error:'sender_not_ready'},{status:409});
+  if(!domain||!isMailSendingDomainReady(domain)) return NextResponse.json({ok:false,error:'sender_not_ready'},{status:409});
 
   const mailbox=await db.query.mailMailboxes.findFirst({
     where:and(eq(mailMailboxes.tenantId,key.tenantId),eq(mailMailboxes.domainId,domain.id),eq(mailMailboxes.localPart,localPart),eq(mailMailboxes.status,'active')),
