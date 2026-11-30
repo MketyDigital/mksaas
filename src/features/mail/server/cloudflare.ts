@@ -41,7 +41,14 @@ type CloudflareDnsRecord={
 
 function normalizedDnsName(value:string,domain:string){
   const normalized=value.trim().toLowerCase().replace(/\.$/,'');
-  return normalized==='@'?domain:normalized;
+  if(normalized==='@'||normalized===domain) return domain;
+  if(normalized==='cf-bounce'||normalized==='cf-bounce._domainkey') return `${normalized}.${domain}`;
+  return normalized;
+}
+
+function normalizedDnsContent(value:string,type:string){
+  const content=value.trim();
+  return type.toUpperCase()==='TXT'?content.replaceAll('"','').trim():content;
 }
 
 /** Adds only Cloudflare Email Sending bounce/SPF/DKIM records; never touches apex MX or DMARC. */
@@ -54,7 +61,7 @@ export async function ensureCloudflareEmailSendingDns(
   const ownedRecords=expectedRecords.flatMap((record)=>{
     const type=String(record.type||'').toUpperCase();
     const name=normalizedDnsName(String(record.name||''),normalizedDomain);
-    const content=String(record.content||'').trim();
+    const content=normalizedDnsContent(String(record.content||''),type);
     if(!['MX','TXT','CNAME'].includes(type)||!name||!content) return [];
     if(name===normalizedDomain) return [];
     const hasSendingMarker=name.includes('cf-bounce')||name.includes('._domainkey.');
