@@ -95,6 +95,38 @@ describe('Cloudflare Email Sending DNS provisioning', () => {
     expect(global.fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }));
   });
 
+  it('normalizes Cloudflare relative sending names and quoted TXT values', async () => {
+    const expected = [
+      { type: 'MX', name: 'cf-bounce', content: 'route1.mx.cloudflare.net', priority: 45 },
+      { type: 'MX', name: 'cf-bounce', content: 'route2.mx.cloudflare.net', priority: 84 },
+      { type: 'MX', name: 'cf-bounce', content: 'route3.mx.cloudflare.net', priority: 89 },
+      { type: 'TXT', name: 'cf-bounce', content: '"v=spf1 include:_spf.mx.cloudflare.net ~all"' },
+      { type: 'TXT', name: 'cf-bounce._domainkey', content: '"v=DKIM1; k=rsa; p=public-key"' },
+      { type: 'TXT', name: '_dmarc', content: '"v=DMARC1; p=reject"' },
+    ];
+    const calls: Array<{ init?: RequestInit }> = [];
+    global.fetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ init });
+      if (init?.method === 'POST') return { ok: true, json: async () => ({ success: true, result: { id: 'created' } }) } as Response;
+      return { ok: true, json: async () => ({ success: true, result: [] }) } as Response;
+    }) as typeof fetch;
+
+    await ensureCloudflareEmailSendingDns('zone-id', 'mkety.com', expected);
+
+    const mutations = calls.filter(call => call.init?.method === 'POST');
+    expect(mutations).toHaveLength(5);
+    const bodies = mutations.map(call => JSON.parse(String(call.init?.body)));
+    expect(bodies.map(body => `${body.type}:${body.name}`).sort()).toEqual([
+      'MX:cf-bounce.mkety.com',
+      'MX:cf-bounce.mkety.com',
+      'MX:cf-bounce.mkety.com',
+      'TXT:cf-bounce._domainkey.mkety.com',
+      'TXT:cf-bounce.mkety.com',
+    ]);
+    expect(bodies.find(body => body.type === 'TXT' && body.name === 'cf-bounce.mkety.com')?.content).toBe('v=spf1 include:_spf.mx.cloudflare.net ~all');
+    expect(bodies.find(body => body.name === 'cf-bounce._domainkey.mkety.com')?.content).toBe('v=DKIM1; k=rsa; p=public-key');
+    expect(bodies.some(body => body.name === 'mkety.com' || body.name === '_dmarc.mkety.com')).toBe(false);
+  });
   it('fails closed rather than replacing a conflicting SPF record', async () => {
     const expected = [{ type: 'TXT', name: 'cf-bounce.mkety.com', content: 'v=spf1 include:_spf.mx.cloudflare.net ~all' }];
     global.fetch = jest.fn(async () => ({
