@@ -482,6 +482,10 @@ jobs:
           put "$PRODUCTION_WORKER_NAME" MKETY_MAIL_QUEUE_ID "$SEND_QUEUE_ID"
           put "$PRODUCTION_WORKER_NAME" MKETY_MAIL_EVENT_QUEUE_ID "$EVENT_QUEUE_ID"
           put "$PRODUCTION_WORKER_NAME" MKETY_MAIL_MIGRATION_QUEUE_ID "$MIGRATION_QUEUE_ID"
+          # Authenticated Mail UI server actions execute on app-host and enqueue sends there.
+          put "$APP_HOST_WORKER_NAME" MKETY_MAIL_QUEUE_ID "$SEND_QUEUE_ID"
+          put "$APP_HOST_WORKER_NAME" MKETY_MAIL_EVENT_QUEUE_ID "$EVENT_QUEUE_ID"
+          put "$APP_HOST_WORKER_NAME" MKETY_MAIL_MIGRATION_QUEUE_ID "$MIGRATION_QUEUE_ID"
           put "$PRODUCTION_WORKER_NAME" MKETY_MAIL_HOST 'mail.mkety.com'
           put "$PRODUCTION_WORKER_NAME" MKETY_FIRST_PARTY_MAIL_TENANT_ID "$MKETY_FIRST_PARTY_MAIL_TENANT_ID"
           # The authenticated admin UI and its server actions run on this separate Worker.
@@ -530,7 +534,7 @@ jobs:
           const start=raw.indexOf('[');
           const rows=start>=0?JSON.parse(raw.slice(start)):[];
           const names=new Set(rows.map((row)=>row.name));
-          const required=['MKETY_FIRST_PARTY_MAIL_TENANT_ID','MKETY_MAIL_INTERNAL_SECRET','MKETY_MAIL_CONTENT_URL','MKETY_MAIL_CLOUDFLARE_ACCOUNT_ID'];
+          const required=['MKETY_FIRST_PARTY_MAIL_TENANT_ID','MKETY_MAIL_INTERNAL_SECRET','MKETY_MAIL_CONTENT_URL','MKETY_MAIL_CLOUDFLARE_ACCOUNT_ID','MKETY_MAIL_QUEUE_ID','MKETY_MAIL_EVENT_QUEUE_ID','MKETY_MAIL_MIGRATION_QUEUE_ID'];
           const missing=required.filter((name)=>!names.has(name));
           if(missing.length) {
             throw new Error('Missing required Mail runtime bindings on app-host Worker: '+missing.join(', '));
