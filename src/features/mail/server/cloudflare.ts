@@ -47,8 +47,11 @@ function normalizedDnsName(value:string,domain:string){
 }
 
 function normalizedDnsContent(value:string,type:string){
+  const normalizedType=type.toUpperCase();
   const content=value.trim();
-  return type.toUpperCase()==='TXT'?content.replaceAll('"','').trim():content;
+  if(normalizedType==='TXT') return content.replaceAll('"','').trim();
+  if(normalizedType==='MX'||normalizedType==='CNAME') return content.replace(/\.$/,'').trim();
+  return content;
 }
 
 /** Adds only Cloudflare Email Sending bounce/SPF/DKIM records; never touches apex MX or DMARC. */
@@ -87,13 +90,13 @@ export async function ensureCloudflareEmailSendingDns(
       throw new Error('mail_sending_dns_conflict');
     }
     const sameType=atName.filter((record)=>String(record.type||'').toUpperCase()===expected.type);
-    const normalizedExpected=expected.content.replaceAll('"','').trim().toLowerCase();
+    const normalizedExpected=normalizedDnsContent(expected.content,expected.type).toLowerCase();
     const relevantRecords=expected.type==='TXT'&&normalizedExpected.startsWith('v=spf1')
       ?sameType.filter((record)=>String(record.content||'').replaceAll('"','').trim().toLowerCase().startsWith('v=spf1'))
       :expected.type==='TXT'&&normalizedExpected.startsWith('v=dkim1')
         ?sameType.filter((record)=>String(record.content||'').replaceAll('"','').trim().toLowerCase().startsWith('v=dkim1'))
         :sameType;
-    const match=relevantRecords.some((record)=>String(record.content||'').replaceAll('"','').trim().toLowerCase()===normalizedExpected&&
+    const match=relevantRecords.some((record)=>normalizedDnsContent(String(record.content||''),expected.type).toLowerCase()===normalizedExpected&&
       (expected.type!=='MX'||Number(record.priority)===Number(expected.priority)));
     if(match) continue;
     if(relevantRecords.length>0) throw new Error('mail_sending_dns_conflict');
