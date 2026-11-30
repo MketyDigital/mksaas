@@ -15,6 +15,25 @@ function normalizeContent(type: string, value: string) {
   return content.replace(/\s+/g, ' ');
 }
 
+function normalizeDkimContent(value: string) {
+  const tags = normalizeContent('TXT', value).split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+    const separator = part.indexOf('=');
+    if (separator < 1) return null;
+    const key = part.slice(0, separator).trim().toLowerCase();
+    const tagValue = part.slice(separator + 1).replace(/\s+/g, '').trim();
+    return key && tagValue ? key + '=' + tagValue : null;
+  });
+  return tags.includes(null) || !tags.length ? '' : tags.sort().join(';');
+}
+
+function matchesDnsContent(type: string, actual: string, expected: string) {
+  if (type.toUpperCase() === 'TXT' && expected.trim().toLowerCase().startsWith('v=dkim1')) {
+    const normalizedExpected = normalizeDkimContent(expected);
+    return Boolean(normalizedExpected) && normalizeDkimContent(actual) === normalizedExpected;
+  }
+  return actual === expected;
+}
+
 export function isFirstPartyMailDomain(domain: string, tenantId: string, configuredTenantId: string) {
   return ['mkety.com', 'mail.mkety.com'].includes(normalizeName(domain)) &&
     Boolean(configuredTenantId.trim()) &&
@@ -100,7 +119,7 @@ export function areCloudflareEmailAuthRecordsPublished(
     published.some((actual) =>
       actual.type === required.type &&
       actual.name === required.name &&
-      actual.content === required.content,
+      matchesDnsContent(required.type, actual.content, required.content),
     ),
   );
 }
