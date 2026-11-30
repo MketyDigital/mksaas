@@ -58,7 +58,7 @@ jobs:
             return rows.flatMap(record=>{
               const type=String(record.type||'').toUpperCase();
               const name=fqdn(record.name);
-              const value=String(record.content||'').trim();
+              const value=String(record.content||'').replaceAll('"','').trim();
               if(!['MX','TXT','CNAME'].includes(type)||!value)return[];
               if(!name.endsWith(`.${domain}`)||name===domain)return[];
               const isBounceMx=type==='MX'&&name===`cf-bounce.${domain}`;
@@ -89,7 +89,7 @@ jobs:
             const recordShape=rawRecords.map(record=>{
               const name=fqdn(record.name);
               const label=name===domain?'@':name.endsWith(`.${domain}`)?name.slice(0,-domain.length-1):'outside-zone';
-              const value=String(record.content||'').toLowerCase();
+              const value=String(record.content||'').replaceAll('"','').trim().toLowerCase();
               return {type:String(record.type||'').toUpperCase(),name:label,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':String(record.type||'').toUpperCase()==='MX'?'mx':String(record.type||'').toUpperCase()==='CNAME'?'cname':'other',priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined};
             });
             safeLog('mail_sending_dns_record_shape',{domain,recordCount:rawRecords.length,records:recordShape});
