@@ -9,6 +9,7 @@ type QueueBatch<T>={
 };
 
 type MailAddress={email:string;name?:string};
+type ProviderAddress=string|{email:string;name:string};
 
 type MailJob={
   kind:'customer_update'|'transactional'|'inbox';
@@ -87,6 +88,25 @@ async function report(env:Env,job:MailJob,result:{status:'sent'|'failed';provide
   if(!response.ok) throw new Error('Mkety Mail callback failed.');
 }
 
+function providerAddress(address:MailAddress):ProviderAddress{
+  const name=address.name?.trim();
+  return name?{email:address.email,name}:address.email;
+}
+
+export function buildProviderMessage(job:MailJob){
+  return {
+    from:providerAddress(job.from),
+    to:providerAddress(job.to),
+    ...(job.cc?.length?{cc:job.cc.map(providerAddress)}:{}),
+    ...(job.bcc?.length?{bcc:job.bcc.map(providerAddress)}:{}),
+    ...(job.replyTo?{replyTo:providerAddress(job.replyTo)}:{}),
+    subject:job.subject,
+    ...(job.html?{html:job.html}:{}),
+    ...(job.text?{text:job.text}:{}),
+    ...(job.headers?{headers:job.headers}:{}),
+  };
+}
+
 async function send(env:Env,job:MailJob){
   let textR2Key:string|undefined;
   let htmlR2Key:string|undefined;
@@ -103,17 +123,7 @@ async function send(env:Env,job:MailJob){
   }
   let result:EmailSendResult;
   try{
-    result=await env.EMAIL.send({
-      from:job.from,
-      to:job.to,
-      ...(job.cc?.length?{cc:job.cc}:{}),
-      ...(job.bcc?.length?{bcc:job.bcc}:{}),
-      ...(job.replyTo?{replyTo:job.replyTo}:{}),
-      subject:job.subject,
-      ...(job.html?{html:job.html}:{}),
-      ...(job.text?{text:job.text}:{}),
-      ...(job.headers?{headers:job.headers}:{}),
-    });
+    result=await env.EMAIL.send(buildProviderMessage(job));
   }catch(error){
     const failure=providerFailure(error);
     console.error('MKETY_MAIL_PROVIDER_SEND_FAILED',JSON.stringify({messageId:job.messageId||null,...failure}));
