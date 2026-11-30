@@ -107,8 +107,9 @@ jobs:
               recordsAdded+=1;
             }
             stage='event_queue_lookup';
-            const queues=await request(`/accounts/${encodeURIComponent(accountId)}/queues`);
-            const eventQueues=(Array.isArray(queues)?queues:[]).filter(queue=>(queue.queue_name||queue.name)==='mkety-mail-events');
+            const queuePayload=await request(`/accounts/${encodeURIComponent(accountId)}/queues`);
+            const queues=Array.isArray(queuePayload)?queuePayload:(Array.isArray(queuePayload?.queues)?queuePayload.queues:[]);
+            const eventQueues=queues.filter(queue=>(queue.queue_name||queue.name)==='mkety-mail-events');
             if(eventQueues.length!==1)throw new Error('mail_event_queue_not_unique');
             const queueId=String(eventQueues[0].queue_id||eventQueues[0].id||'');
             if(!queueId)throw new Error('mail_event_queue_id_missing');
