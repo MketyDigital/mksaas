@@ -54,11 +54,18 @@ jobs:
             if(name==='cf-bounce._domainkey')return `cf-bounce._domainkey.${domain}`;
             return name;
           }
+          function normalizeDnsContent(value,type){
+            const normalizedType=String(type||'').toUpperCase();
+            let content=String(value||'').trim();
+            if(normalizedType==='TXT') content=content.replaceAll('"','').trim();
+            if(normalizedType==='MX'||normalizedType==='CNAME') content=content.replace(/\.$/,'').trim();
+            return content;
+          }
           function expectedSendingRecords(rows){
             return rows.flatMap(record=>{
               const type=String(record.type||'').toUpperCase();
               const name=fqdn(record.name);
-              const value=String(record.content||'').replaceAll('"','').trim();
+              const value=normalizeDnsContent(String(record.content||''),type);
               if(!['MX','TXT','CNAME'].includes(type)||!value)return[];
               if(!name.endsWith(`.${domain}`)||name===domain)return[];
               const isBounceMx=type==='MX'&&name===`cf-bounce.${domain}`;
@@ -103,8 +110,9 @@ jobs:
               const relativeName=wanted.name===domain?'@':wanted.name.endsWith(`.${domain}`)?wanted.name.slice(0,-domain.length-1):'outside-zone';
               const recordSummary=atName.map(record=>{
                 const type=String(record.type||'').toUpperCase();
-                const value=String(record.content||'').replaceAll('"','').trim().toLowerCase();
-                return {type,priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':type==='MX'?'mx':type==='CNAME'?'cname':'other'};
+                const value=normalizeDnsContent(String(record.content||''),type).toLowerCase();
+                const wantedValue=normalizeDnsContent(wanted.content,wantedType).toLowerCase();
+                return {type,priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':type==='MX'?'mx':type==='CNAME'?'cname':'other',contentMatchesExpected:value===wantedValue,priorityMatchesExpected:wantedType!=='MX'||Number(record.priority)===Number(wanted.priority)};
               });
               if(atName.some(record=>String(record.type||'').toUpperCase()==='CNAME'&&wantedType!=='CNAME')||
                  (wantedType==='CNAME'&&atName.some(record=>String(record.type||'').toUpperCase()!=='CNAME'))){
@@ -112,10 +120,10 @@ jobs:
                 throw new Error('sending_dns_conflict');
               }
               const sameType=atName.filter(record=>String(record.type||'').toUpperCase()===wantedType);
-              const normalized=value=>String(value||'').replaceAll('"','').trim().toLowerCase();
+              const normalizedExpected=normalizeDnsContent(wanted.content,wantedType).toLowerCase();
               const relevant=sameType.filter(record=>wantedType!=='TXT'||
-                (wanted.content.toLowerCase().startsWith('v=spf1')?normalized(record.content).startsWith('v=spf1'):wanted.content.toLowerCase().startsWith('v=dkim1')?normalized(record.content).startsWith('v=dkim1'):true));
-              const same=relevant.some(record=>normalized(record.content)===normalized(wanted.content)&&(wantedType!=='MX'||Number(record.priority)===Number(wanted.priority)));
+                (normalizedExpected.startsWith('v=spf1')?normalizeDnsContent(record.content,wantedType).toLowerCase().startsWith('v=spf1'):normalizedExpected.startsWith('v=dkim1')?normalizeDnsContent(record.content,wantedType).toLowerCase().startsWith('v=dkim1'):true));
+              const same=relevant.some(record=>normalizeDnsContent(record.content,wantedType).toLowerCase()===normalizedExpected&&(wantedType!=='MX'||Number(record.priority)===Number(wanted.priority)));
               if(same)continue;
               if(relevant.length){
                 safeLog('mail_first_party_sending_dns_conflict',{domain,name:relativeName,wantedType,reason:'existing_value_mismatch',existing:recordSummary});
