@@ -53,8 +53,11 @@ export function getMailDomainProvisioningPolicy(domain: string, isFirstPartyTena
   }
 
   if (normalized === 'mail.mkety.com') {
+    // This hostname serves the Mkety Mail app through a Worker custom domain.
+    // Configure outbound sender authentication only; inbound routing/MX changes
+    // here can conflict with the application hostname and existing mail provider.
     return isFirstPartyTenant
-      ? { allowed: true, configureRouting: true, configureSending: true }
+      ? { allowed: true, configureRouting: false, configureSending: true }
       : { allowed: false, configureRouting: false, configureSending: false };
   }
 

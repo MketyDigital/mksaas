@@ -40,29 +40,32 @@ export default async function MailDomainsPage({params,searchParams}:{params:Prom
     </Card>
 
     <div className="space-y-4">
-      {domains.map(domain=><Card className="rounded-2xl" key={domain.id}>
+      {domains.map(domain=>{
+        const outboundOnly=['mkety.com','mail.mkety.com'].includes(domain.domain)&&!domain.routingEnabled&&domain.sendingEnabled&&domain.spfStatus==='verified'&&domain.dkimStatus==='verified'&&domain.dmarcStatus==='verified';
+        return <Card className="rounded-2xl" key={domain.id}>
         <CardHeader>
           <div className="flex items-start justify-between gap-4">
-            <div><CardTitle>{domain.domain}</CardTitle><CardDescription>{domain.routingEnabled?'Incoming mail routing is connected.':domain.domain==='mkety.com'&&domain.sendingEnabled?'Outbound sending is configured; inbound routing remains with the existing provider.':'Connection is waiting for domain setup.'}</CardDescription></div>
-            <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">{domain.routingEnabled?'Connected':'Setup needed'}</span>
+            <div><CardTitle>{domain.domain}</CardTitle><CardDescription>{domain.routingEnabled?'Incoming mail routing is connected.':outboundOnly?'Outbound sending is ready; incoming mail remains with your existing provider.':'Connection is waiting for domain setup.'}</CardDescription></div>
+            <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">{domain.routingEnabled?'Connected':outboundOnly?'Outbound ready':'Setup needed'}</span>
           </div>
         </CardHeader>
         <CardContent>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
-              ['Incoming mail',domain.mxStatus],
+              ['Incoming mail',outboundOnly?'external':domain.mxStatus],
               ['SPF',domain.spfStatus],
               ['DKIM',domain.dkimStatus],
               ['DMARC',domain.dmarcStatus],
             ].map(([label,status])=><div className="rounded-xl border p-3" key={label}>
-              <div className="flex items-center gap-2">{status==='verified'?<CheckCircle2 className="h-4 w-4 text-emerald-600"/>:<CircleDashed className="h-4 w-4 text-muted-foreground"/>}<span className="font-medium">{label}</span></div>
-              <p className="mt-1 text-xs text-muted-foreground">{status==='verified'?'Ready':'Mkety is checking this'}</p>
+              <div className="flex items-center gap-2">{status==='verified'||status==='external'?<CheckCircle2 className="h-4 w-4 text-emerald-600"/>:<CircleDashed className="h-4 w-4 text-muted-foreground"/>}<span className="font-medium">{label}</span></div>
+              <p className="mt-1 text-xs text-muted-foreground">{status==='external'?'Managed by your existing mail provider':status==='verified'?'Ready':'Mkety is checking this'}</p>
             </div>)}
           </div>
-          {!domain.routingEnabled&&<div className="mt-4 rounded-xl bg-muted/50 p-4 text-sm"><div className="flex gap-2"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary"/><p>{domain.domain==='mkety.com'?'Incoming mail stays with the existing provider. Mkety configures outbound sending only for this first-party domain.':'No inbound routing is active for this domain yet. Connect its DNS zone in Cloudflare, then retry setup.'}</p></div></div>}
-          {domain.status!=='ready'&&<form action={retryMailDomainSetup.bind(null,tenant,domain.id)} className="mt-4"><button className="rounded-xl border px-4 py-2 text-sm font-semibold hover:bg-muted">Retry domain setup</button></form>}
+          {outboundOnly&&<div className="mt-4 rounded-xl bg-muted/50 p-4 text-sm"><div className="flex gap-2"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary"/><p>Incoming mail stays with the existing provider. Mkety configures outbound sending only for this first-party domain.</p></div></div>}
+          {!outboundOnly&&domain.status!=='ready'&&<form action={retryMailDomainSetup.bind(null,tenant,domain.id)} className="mt-4"><button className="rounded-xl border px-4 py-2 text-sm font-semibold hover:bg-muted">Retry domain setup</button></form>}
         </CardContent>
-      </Card>)}
+      </Card>;
+      })}
       {!domains.length&&<Card className="rounded-2xl"><CardContent className="py-8 text-sm text-muted-foreground">No domain connected yet.</CardContent></Card>}
     </div>
   </div>;

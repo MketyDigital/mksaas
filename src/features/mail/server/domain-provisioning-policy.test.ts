@@ -12,9 +12,9 @@ describe('mail domain provisioning safety', () => {
     expect(getMailDomainProvisioningPolicy('mkety.com', true)).toEqual({ allowed: true, configureRouting: false, configureSending: true });
   });
 
-  it('reserves the mail subdomain for first-party sending and ingress routing', () => {
+  it('allows outbound setup on the app hostname without changing inbound routing', () => {
     expect(getMailDomainProvisioningPolicy('mail.mkety.com')).toEqual({ allowed: false, configureRouting: false, configureSending: false });
-    expect(getMailDomainProvisioningPolicy('mail.mkety.com', true)).toEqual({ allowed: true, configureRouting: true, configureSending: true });
+    expect(getMailDomainProvisioningPolicy('mail.mkety.com', true)).toEqual({ allowed: true, configureRouting: false, configureSending: true });
   });
 
   it('only recognizes the reserved sender under the configured first-party tenant', () => {
