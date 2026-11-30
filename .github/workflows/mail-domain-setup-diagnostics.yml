@@ -164,7 +164,7 @@ jobs:
                   echo "Diagnostic tail reached its bounded observation window (exit=$status, elapsed=${elapsed}s)."
                   ;;
                 137)
-                  if [ "$elapsed" -ge 148 ] && [ "$elapsed" -le 180 ]; then
+                  if [ "$elapsed" -ge 298 ] && [ "$elapsed" -le 330 ]; then
                     echo "Diagnostic tail required a forced stop at the end of its bounded observation window (exit=$status, elapsed=${elapsed}s)."
                   else
                     echo 'Cloudflare Worker tail or safe log filter was unexpectedly killed.'
