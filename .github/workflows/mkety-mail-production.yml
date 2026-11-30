@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - '.github/workflows/mkety-mail-production.yml'
+      - '.github/workflows/mail-first-party-sending-setup.yml'
       - 'next.config.mjs'
       - '.github/workflows/mkety-mail-gateway-production.yml'
       - '.github/workflows/mkety-coolify-production-db-executor.yml'
