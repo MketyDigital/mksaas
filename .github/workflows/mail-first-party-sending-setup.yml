@@ -174,7 +174,8 @@ jobs:
             }
             safeLog('mail_first_party_sending_provisioned',{domain,sendingEnabled:true,recordsAdded,eventSubscription:existing?'already_present':'created',apexMxChanged:false,dmarcChanged:false,emailRoutingChanged:false});
           }catch(error){
-            safeLog('mail_first_party_sending_provision_failed',{domain,stage,httpStatus:Number.isInteger(error?.httpStatus)?error.httpStatus:undefined,providerCode:Number.isInteger(error?.providerCode)?error.providerCode:undefined,safeErrorCode:/^[a-z0-9_]+$/.test(error?.message||'')?error.message:undefined});
+            const safeHint=String(error?.message||'').replace(/[^a-zA-Z0-9 _-]/g,'').trim().slice(0,100)||undefined;
+            safeLog('mail_first_party_sending_provision_failed',{domain,stage,errorClass:String(error?.name||'unknown').slice(0,32),safeHint,httpStatus:Number.isInteger(error?.httpStatus)?error.httpStatus:undefined,providerCode:Number.isInteger(error?.providerCode)?error.providerCode:undefined,safeErrorCode:/^[a-z0-9_]+$/.test(error?.message||'')?error.message:undefined});
             process.exitCode=1;
           }
           NODE
