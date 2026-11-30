@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - '.github/workflows/mail-domain-setup-diagnostics.yml'
+      - 'src/features/mail/server/cloudflare.ts'
+      - 'src/features/mail/server/domain-setup.ts'
   workflow_dispatch:
 
 permissions:
@@ -14,7 +16,7 @@ permissions:
 jobs:
   tail:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 7
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -85,6 +87,7 @@ jobs:
           if [ -n "$zone_id" ]; then
             encoded_zone="$(node -e "process.stdout.write(encodeURIComponent(process.argv[1]))" "$zone_id")"
             probe dns_records_read "/zones/$encoded_zone/dns_records?per_page=1" /tmp/cf-dns-read.json
+            probe email_routing_read "/zones/$encoded_zone/email/routing" /tmp/cf-routing-read.json
             probe email_sending_read "/zones/$encoded_zone/email/sending/subdomains?per_page=100" /tmp/cf-sending-read.json
 
             subdomain_id="$(ZONE_FILE=/tmp/cf-sending-read.json node <<'NODE'
@@ -114,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           tail_started_at="$(date +%s)"
-          timeout --signal=INT --kill-after=5s 150s npx --yes wrangler@4.129.0 tail mkety-app-host --format=json |
+          timeout --signal=INT --kill-after=5s 300s npx --yes wrangler@4.129.0 tail mkety-app-host --format=json |
             node --input-type=module -e '
               import { createInterface } from "node:readline";
               const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
