@@ -54,6 +54,25 @@ function normalizedDnsContent(value:string,type:string){
   return content;
 }
 
+function normalizedDkimContent(value:string){
+  const tags=normalizedDnsContent(value,'TXT').split(';').map((part)=>part.trim()).filter(Boolean).map((part)=>{
+    const separator=part.indexOf('=');
+    if(separator<1) return null;
+    const key=part.slice(0,separator).trim().toLowerCase();
+    const tagValue=part.slice(separator+1).replace(/\s+/g,'').trim();
+    return key&&tagValue?key+'='+tagValue:null;
+  });
+  return tags.includes(null)||!tags.length?'':tags.sort().join(';');
+}
+
+function matchesDnsContent(actual:string,expected:string,type:string){
+  if(type.toUpperCase()==='TXT'&&expected.trim().toLowerCase().startsWith('v=dkim1')){
+    const normalizedExpected=normalizedDkimContent(expected);
+    return Boolean(normalizedExpected)&&normalizedDkimContent(actual)===normalizedExpected;
+  }
+  return normalizedDnsContent(actual,type).toLowerCase()===normalizedDnsContent(expected,type).toLowerCase();
+}
+
 /** Adds only Cloudflare Email Sending bounce/SPF/DKIM records; never touches apex MX or DMARC. */
 export async function ensureCloudflareEmailSendingDns(
   zoneId:string,
@@ -96,7 +115,7 @@ export async function ensureCloudflareEmailSendingDns(
       :expected.type==='TXT'&&normalizedExpected.startsWith('v=dkim1')
         ?sameType.filter((record)=>String(record.content||'').replaceAll('"','').trim().toLowerCase().startsWith('v=dkim1'))
         :sameType;
-    const match=relevantRecords.some((record)=>normalizedDnsContent(String(record.content||''),expected.type).toLowerCase()===normalizedExpected&&
+    const match=relevantRecords.some((record)=>matchesDnsContent(String(record.content||''),expected.content,expected.type)&&
       (expected.type!=='MX'||Number(record.priority)===Number(expected.priority)));
     if(match) continue;
     if(relevantRecords.length>0) throw new Error('mail_sending_dns_conflict');

@@ -66,6 +66,16 @@ describe('Cloudflare Email Sending DNS verification', () => {
     )).toBe(true);
   });
 
+  it('accepts equivalent DKIM TXT when Cloudflare changes tag order or whitespace', () => {
+    const published = expected.map((record) => ({ ...record, name: `${record.name}.` }));
+    published[1] = {
+      ...published[1],
+      content: '" v = DKIM1 ; p = public-key ; k = rsa "',
+    };
+
+    expect(areCloudflareEmailAuthRecordsPublished('mail.mkety.com', true, expected, published)).toBe(true);
+  });
+
   it('accepts Cloudflare bounce-subdomain SPF and an existing valid root DMARC policy', () => {
     const rootExpected = [
       { type: 'TXT', name: 'cf-bounce.mkety.com', content: 'v=spf1 include:_spf.mx.cloudflare.net ~all' },
