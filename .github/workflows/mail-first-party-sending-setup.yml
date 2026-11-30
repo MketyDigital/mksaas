@@ -1,0 +1,135 @@
+name: Mkety Mail first-party sending setup
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/mail-first-party-sending-setup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provision-sending:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Provision outbound sending safely
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo 'Missing Cloudflare API token.'; exit 1; }
+          [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] || { echo 'Missing Cloudflare account ID.'; exit 1; }
+          node <<'NODE'
+          const api='https://api.cloudflare.com/client/v4';
+          const domain='mkety.com';
+          const accountId=process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token=process.env.CLOUDFLARE_API_TOKEN;
+          let stage='zone_lookup';
+          async function request(path,{method='GET',body}={}){
+            const response=await fetch(api+path,{
+              method,
+              headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',Accept:'application/json'},
+              ...(body===undefined?{}:{body:JSON.stringify(body)}),
+            });
+            let payload={};
+            try{payload=await response.json();}catch{}
+            if(!response.ok||payload.success===false){
+              const error=new Error('cloudflare_api_error');
+              error.httpStatus=response.status;
+              error.providerCode=Array.isArray(payload.errors)?payload.errors[0]?.code:undefined;
+              throw error;
+            }
+            return payload.result;
+          }
+          function safeLog(event,values={}){console.log(JSON.stringify({event,...values}));}
+          function fqdn(value){
+            const name=String(value||'').trim().toLowerCase().replace(/\.$/,'');
+            if(name==='cf-bounce')return `cf-bounce.${domain}`;
+            if(name==='cf-bounce._domainkey')return `cf-bounce._domainkey.${domain}`;
+            return name;
+          }
+          function expectedSendingRecords(rows){
+            return rows.flatMap(record=>{
+              const type=String(record.type||'').toUpperCase();
+              const name=fqdn(record.name);
+              const value=String(record.content||'').trim();
+              if(!['MX','TXT','CNAME'].includes(type)||!value)return[];
+              if(!name.endsWith(`.${domain}`)||name===domain)return[];
+              const isBounceMx=type==='MX'&&name===`cf-bounce.${domain}`;
+              const isBounceSpf=type==='TXT'&&name===`cf-bounce.${domain}`&&value.toLowerCase().startsWith('v=spf1');
+              const isBounceDkim=(type==='TXT'||type==='CNAME')&&name===`cf-bounce._domainkey.${domain}`&&(type==='CNAME'||value.toLowerCase().startsWith('v=dkim1'));
+              return isBounceMx||isBounceSpf||isBounceDkim?[{type,name,content:value,priority:record.priority}]:[];
+            });
+          }
+          try{
+            const zones=await request(`/zones?name=${encodeURIComponent(domain)}&status=active&per_page=10`);
+            const matches=Array.isArray(zones)?zones.filter(zone=>zone.name===domain&&zone.status==='active'&&zone.id):[];
+            if(matches.length!==1)throw new Error('zone_not_unique');
+            const zoneId=matches[0].id;
+            stage='email_sending_domain';
+            const listed=await request(`/zones/${encodeURIComponent(zoneId)}/email/sending/subdomains?per_page=100`);
+            let sending=(Array.isArray(listed)?listed:[]).find(item=>item.name===domain);
+            if(!sending){
+              sending=await request(`/zones/${encodeURIComponent(zoneId)}/email/sending/subdomains`,{method:'POST',body:{name:domain}});
+            }else if(sending.enabled===false&&sending.tag){
+              sending=await request(`/zones/${encodeURIComponent(zoneId)}/email/sending/subdomains/${encodeURIComponent(sending.tag)}`,{method:'PATCH',body:{enabled:true}});
+            }
+            const sendingId=String(sending?.tag||'');
+            if(!sendingId||sending.enabled===false)throw new Error('sending_domain_not_enabled');
+            stage='sending_dns_read';
+            const cloudflareRecords=await request(`/zones/${encodeURIComponent(zoneId)}/email/sending/subdomains/${encodeURIComponent(sendingId)}/dns`);
+            const expected=expectedSendingRecords(Array.isArray(cloudflareRecords)?cloudflareRecords:[]);
+            if(!expected.some(record=>record.type==='MX')||!expected.some(record=>record.type==='TXT'&&record.content.toLowerCase().startsWith('v=spf1'))||!expected.some(record=>record.name===`cf-bounce._domainkey.${domain}`))throw new Error('sending_records_incomplete');
+            let recordsAdded=0;
+            stage='sending_dns_write';
+            for(const wanted of expected){
+              const existingPayload=await request(`/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(wanted.name)}&per_page=100`);
+              const atName=(Array.isArray(existingPayload)?existingPayload:[]).filter(record=>fqdn(record.name)===wanted.name);
+              const wantedType=wanted.type;
+              if(atName.some(record=>String(record.type||'').toUpperCase()==='CNAME'&&wantedType!=='CNAME')||
+                 (wantedType==='CNAME'&&atName.some(record=>String(record.type||'').toUpperCase()!=='CNAME'))){
+                throw new Error('sending_dns_conflict');
+              }
+              const sameType=atName.filter(record=>String(record.type||'').toUpperCase()===wantedType);
+              const normalized=value=>String(value||'').replaceAll('"','').trim().toLowerCase();
+              const relevant=sameType.filter(record=>wantedType!=='TXT'||
+                (wanted.content.toLowerCase().startsWith('v=spf1')?normalized(record.content).startsWith('v=spf1'):wanted.content.toLowerCase().startsWith('v=dkim1')?normalized(record.content).startsWith('v=dkim1'):true));
+              const same=relevant.some(record=>normalized(record.content)===normalized(wanted.content)&&(wantedType!=='MX'||Number(record.priority)===Number(wanted.priority)));
+              if(same)continue;
+              if(relevant.length)throw new Error('sending_dns_conflict');
+              await request(`/zones/${encodeURIComponent(zoneId)}/dns_records`,{method:'POST',body:{type:wantedType,name:wanted.name,content:wanted.content,ttl:1,...(wantedType==='MX'?{priority:wanted.priority??10}:{})}});
+              recordsAdded+=1;
+            }
+            stage='event_queue_lookup';
+            const queuePayload=await request(`/accounts/${encodeURIComponent(accountId)}/queues`);
+            const queues=Array.isArray(queuePayload)?queuePayload:(Array.isArray(queuePayload?.queues)?queuePayload.queues:[]);
+            const eventQueues=queues.filter(queue=>(queue.queue_name||queue.name)==='mkety-mail-events');
+            if(eventQueues.length!==1)throw new Error('mail_event_queue_not_unique');
+            const queueId=String(eventQueues[0].queue_id||eventQueues[0].id||'');
+            if(!queueId)throw new Error('mail_event_queue_id_missing');
+            stage='event_subscription';
+            const subscriptionList=await request(`/accounts/${encodeURIComponent(accountId)}/event_subscriptions/subscriptions?per_page=100`);
+            const subscriptions=Array.isArray(subscriptionList)?subscriptionList:[];
+            const forDomain=subscriptions.filter(item=>item.source?.type==='email.sending'&&
+              (item.source.zone_id===zoneId||item.source.zoneId===zoneId)&&item.source.domain===domain);
+            const existing=forDomain.find(item=>item.destination?.queue_id===queueId);
+            if(forDomain.length&&!existing)throw new Error('event_subscription_conflict');
+            if(!existing){
+              await request(`/accounts/${encodeURIComponent(accountId)}/event_subscriptions/subscriptions`,{method:'POST',body:{
+                name:`Mkety Mail · ${domain}`,enabled:true,source:{type:'email.sending',zone_id:zoneId,domain},
+                destination:{type:'queues.queue',queue_id:queueId},
+                events:['message.delivered','message.deferred','message.bounced','message.failed','message.rejected','message.complained'],
+              }});
+            }
+            safeLog('mail_first_party_sending_provisioned',{domain,sendingEnabled:true,recordsAdded,eventSubscription:existing?'already_present':'created',apexMxChanged:false,dmarcChanged:false,emailRoutingChanged:false});
+          }catch(error){
+            safeLog('mail_first_party_sending_provision_failed',{domain,stage,httpStatus:Number.isInteger(error?.httpStatus)?error.httpStatus:undefined,providerCode:Number.isInteger(error?.providerCode)?error.providerCode:undefined,safeErrorCode:/^[a-z0-9_]+$/.test(error?.message||'')?error.message:undefined});
+            process.exitCode=1;
+          }
+          NODE
