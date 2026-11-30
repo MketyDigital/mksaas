@@ -84,7 +84,15 @@ jobs:
             if(!sendingId||sending.enabled===false)throw new Error('sending_domain_not_enabled');
             stage='sending_dns_read';
             const cloudflareRecords=await request(`/zones/${encodeURIComponent(zoneId)}/email/sending/subdomains/${encodeURIComponent(sendingId)}/dns`);
-            const expected=expectedSendingRecords(Array.isArray(cloudflareRecords)?cloudflareRecords:[]);
+            const rawRecords=Array.isArray(cloudflareRecords)?cloudflareRecords:[];
+            const expected=expectedSendingRecords(rawRecords);
+            const recordShape=rawRecords.map(record=>{
+              const name=fqdn(record.name);
+              const label=name===domain?'@':name.endsWith(`.${domain}`)?name.slice(0,-domain.length-1):'outside-zone';
+              const value=String(record.content||'').toLowerCase();
+              return {type:String(record.type||'').toUpperCase(),name:label,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':String(record.type||'').toUpperCase()==='MX'?'mx':String(record.type||'').toUpperCase()==='CNAME'?'cname':'other',priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined};
+            });
+            safeLog('mail_sending_dns_record_shape',{domain,recordCount:rawRecords.length,records:recordShape});
             if(!expected.some(record=>record.type==='MX')||!expected.some(record=>record.type==='TXT'&&record.content.toLowerCase().startsWith('v=spf1'))||!expected.some(record=>record.name===`cf-bounce._domainkey.${domain}`))throw new Error('sending_records_incomplete');
             let recordsAdded=0;
             stage='sending_dns_write';
