@@ -129,9 +129,9 @@ jobs:
                 const value=normalizeDnsContent(String(record.content||''),type).toLowerCase();
                 const normalizedValue=normalizeDnsContent(String(record.content||''),type);
                 const dkimRecord=wantedType==='TXT'&&normalizeDnsContent(wanted.content,wantedType).toLowerCase().startsWith('v=dkim1');
-                const expectedFingerprint=dkimRecord?require('node:crypto').createHash('sha256').update(canonicalDkim(wanted.content)).digest('hex').slice(0,12):undefined;
-                const existingFingerprint=dkimRecord?require('node:crypto').createHash('sha256').update(canonicalDkim(normalizedValue)).digest('hex').slice(0,12):undefined;
-                return {type,priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':type==='MX'?'mx':type==='CNAME'?'cname':'other',contentMatchesExpected:dnsContentMatches(record.content,wanted.content,wantedType),priorityMatchesExpected:wantedType!=='MX'||Number(record.priority)===Number(wanted.priority),...(dkimRecord?{expectedFingerprint,existingFingerprint}:{})};
+                const expectedCanonicalLength=dkimRecord?canonicalDkim(wanted.content).length:undefined;
+                const existingCanonicalLength=dkimRecord?canonicalDkim(normalizedValue).length:undefined;
+                return {type,priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':type==='MX'?'mx':type==='CNAME'?'cname':'other',contentMatchesExpected:dnsContentMatches(record.content,wanted.content,wantedType),priorityMatchesExpected:wantedType!=='MX'||Number(record.priority)===Number(wanted.priority),...(dkimRecord?{expectedCanonicalLength,existingCanonicalLength}:{})};
               });
               if(atName.some(record=>String(record.type||'').toUpperCase()==='CNAME'&&wantedType!=='CNAME')||
                  (wantedType==='CNAME'&&atName.some(record=>String(record.type||'').toUpperCase()!=='CNAME'))){
