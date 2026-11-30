@@ -100,8 +100,15 @@ jobs:
               const existingPayload=await request(`/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(wanted.name)}&per_page=100`);
               const atName=(Array.isArray(existingPayload)?existingPayload:[]).filter(record=>fqdn(record.name)===wanted.name);
               const wantedType=wanted.type;
+              const relativeName=wanted.name===domain?'@':wanted.name.endsWith(`.${domain}`)?wanted.name.slice(0,-domain.length-1):'outside-zone';
+              const recordSummary=atName.map(record=>{
+                const type=String(record.type||'').toUpperCase();
+                const value=String(record.content||'').replaceAll('"','').trim().toLowerCase();
+                return {type,priority:Number.isFinite(Number(record.priority))?Number(record.priority):undefined,valueKind:value.startsWith('v=spf1')?'spf':value.startsWith('v=dkim1')?'dkim':type==='MX'?'mx':type==='CNAME'?'cname':'other'};
+              });
               if(atName.some(record=>String(record.type||'').toUpperCase()==='CNAME'&&wantedType!=='CNAME')||
                  (wantedType==='CNAME'&&atName.some(record=>String(record.type||'').toUpperCase()!=='CNAME'))){
+                safeLog('mail_first_party_sending_dns_conflict',{domain,name:relativeName,wantedType,reason:'cname_type_conflict',existing:recordSummary});
                 throw new Error('sending_dns_conflict');
               }
               const sameType=atName.filter(record=>String(record.type||'').toUpperCase()===wantedType);
@@ -110,7 +117,10 @@ jobs:
                 (wanted.content.toLowerCase().startsWith('v=spf1')?normalized(record.content).startsWith('v=spf1'):wanted.content.toLowerCase().startsWith('v=dkim1')?normalized(record.content).startsWith('v=dkim1'):true));
               const same=relevant.some(record=>normalized(record.content)===normalized(wanted.content)&&(wantedType!=='MX'||Number(record.priority)===Number(wanted.priority)));
               if(same)continue;
-              if(relevant.length)throw new Error('sending_dns_conflict');
+              if(relevant.length){
+                safeLog('mail_first_party_sending_dns_conflict',{domain,name:relativeName,wantedType,reason:'existing_value_mismatch',existing:recordSummary});
+                throw new Error('sending_dns_conflict');
+              }
               await request(`/zones/${encodeURIComponent(zoneId)}/dns_records`,{method:'POST',body:{type:wantedType,name:wanted.name,content:wanted.content,ttl:1,...(wantedType==='MX'?{priority:wanted.priority??10}:{})}});
               recordsAdded+=1;
             }
