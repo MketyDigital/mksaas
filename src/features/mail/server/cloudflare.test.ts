@@ -127,6 +127,18 @@ describe('Cloudflare Email Sending DNS provisioning', () => {
     expect(bodies.find(body => body.name === 'cf-bounce._domainkey.mkety.com')?.content).toBe('v=DKIM1; k=rsa; p=public-key');
     expect(bodies.some(body => body.name === 'mkety.com' || body.name === '_dmarc.mkety.com')).toBe(false);
   });
+  it('treats trailing dots on existing MX targets as equivalent', async () => {
+    const expected = [{ type: 'MX', name: 'cf-bounce.mkety.com', content: 'route1.mx.cloudflare.net', priority: 45 }];
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, result: [{ ...expected[0], content: 'route1.mx.cloudflare.net.' }] }),
+    }) as unknown as Response) as typeof fetch;
+
+    await ensureCloudflareEmailSendingDns('zone-id', 'mkety.com', expected);
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }));
+  });
   it('fails closed rather than replacing a conflicting SPF record', async () => {
     const expected = [{ type: 'TXT', name: 'cf-bounce.mkety.com', content: 'v=spf1 include:_spf.mx.cloudflare.net ~all' }];
     global.fetch = jest.fn(async () => ({
