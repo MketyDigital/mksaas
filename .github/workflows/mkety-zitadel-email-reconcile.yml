@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 9280)
-Total output lines: 550
-
 name: Mkety ZITADEL Auth and Mail Reconcile
 
 on:
@@ -283,7 +280,27 @@ jobs:
             return {
               idPresent:Boolean(u.id||u.userId),
               state:u.state||u.details?.state||null,
-              emailVerified:u.hum…280 tokens truncated…       [ -n "$candidate" ] || { echo 'No operator email configured; duplicate cleanup skipped.'; exit 0; }
+              emailVerified:u.human?.email?.isVerified ?? u.human?.email?.verified ?? null,
+              inMketyProjectOrg:Boolean(projectOrg && org===projectOrg),
+              hasOrganization:Boolean(org),
+              usernameLooksLikeEmail:/@/.test(String(u.username||u.userName||u.preferredLoginName||'')),
+              loginNameCount:loginNames.length,
+              loginNameEqualsEmail:loginNames.some(v=>v.toLowerCase()===needle),
+              hasQualifiedLoginName:loginNames.some(v=>v.toLowerCase()!==needle),
+              createdAt:u.details?.creationDate||u.creationDate||null,
+              changedAt:u.details?.changeDate||u.changeDate||null
+            };
+          });
+          console.log('ZITADEL_OPERATOR_IDENTITY_SAFE '+JSON.stringify({matchCount:matches.length,matches:safe}));
+          NODE
+
+      - name: Remove only the proven failed-signup duplicate for the operator email
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[zitadel-auth-reconcile]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="${PLATFORM_ADMIN_EMAILS%%,*}"
+          [ -n "$candidate" ] || { echo 'No operator email configured; duplicate cleanup skipped.'; exit 0; }
           echo "::add-mask::$candidate"
           issuer="${MKETY_AUTH_ISSUER%/}"
           users="$(curl --fail-with-body --silent --show-error -X POST "$issuer/v2/users"             -H "Authorization: Bearer $ZITADEL_MANAGEMENT_TOKEN" -H 'Content-Type: application/json'             --data '{"query":{"limit":200}}')"
