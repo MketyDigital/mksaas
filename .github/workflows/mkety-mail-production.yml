@@ -147,7 +147,7 @@ jobs:
             invalidating_paths="$3"
 
             response="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$VERIFIED_SHA&status=completed&per_page=100")"
-            if RESPONSE="$response" node -e "const x=JSON.parse(process.env.RESPONSE||'{}');process.exit(Array.isArray(x.workflow_runs)&&x.workflow_runs.length?0:1)"; then
+            if RESPONSE="$response" SHA="$VERIFIED_SHA" node -e "const x=JSON.parse(process.env.RESPONSE||'{}');const ok=(x.workflow_runs||[]).some(r=>r.head_sha===process.env.SHA&&r.status==='completed'&&r.conclusion==='success');process.exit(ok?0:1)"; then
               echo "Verified successful $label for exact SHA."
               return 0
             fi
@@ -181,7 +181,7 @@ jobs:
             label='Migration-Baseline'
 
             response="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$VERIFIED_SHA&status=completed&per_page=100")"
-            if RESPONSE="$response" node -e "const x=JSON.parse(process.env.RESPONSE||'{}');process.exit(Array.isArray(x.workflow_runs)&&x.workflow_runs.length?0:1)"; then
+            if RESPONSE="$response" SHA="$VERIFIED_SHA" node -e "const x=JSON.parse(process.env.RESPONSE||'{}');const ok=(x.workflow_runs||[]).some(r=>r.head_sha===process.env.SHA&&r.status==='completed'&&r.conclusion==='success');process.exit(ok?0:1)"; then
               echo "Verified successful $label for exact SHA."
               return 0
             fi
