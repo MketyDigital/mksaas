@@ -131,3 +131,34 @@ export async function createMailbox(tenantSlug:string,formData:FormData){
   revalidatePath(`/app/${tenantSlug}/mail/mailboxes`);
   redirect(`/app/${tenantSlug}/mail/mailboxes`);
 }
+
+export async function updateMailboxDisplayName(tenantSlug:string,formData:FormData){
+  const {actor,tenant,membership}=await requireMailWorkspaceAccess(tenantSlug);
+  const mailboxId=String(formData.get('mailboxId')||'').trim();
+  const displayName=String(formData.get('displayName')||'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,100);
+  if(!mailboxId||!displayName){
+    redirect(`/app/${tenantSlug}/mail/mailboxes?error=display-name`);
+  }
+
+  const mailbox=await db.query.mailMailboxes.findFirst({
+    where:and(eq(mailMailboxes.id,mailboxId),eq(mailMailboxes.tenantId,tenant.id),eq(mailMailboxes.status,'active')),
+    columns:{id:true},
+  });
+  if(!mailbox) redirect(`/app/${tenantSlug}/mail/mailboxes?error=mailbox`);
+
+  if(!['admin','manager'].includes(String(membership.role))){
+    const mailboxMembership=await db.query.mailMailboxMembers.findFirst({
+      where:and(eq(mailMailboxMembers.mailboxId,mailbox.id),eq(mailMailboxMembers.tenantId,tenant.id),eq(mailMailboxMembers.userId,actor.userId)),
+      columns:{role:true},
+    });
+    if(mailboxMembership?.role!=='owner') redirect(`/app/${tenantSlug}/mail/mailboxes?error=permission`);
+  }
+
+  await db.update(mailMailboxes).set({displayName,updatedAt:new Date()}).where(and(
+    eq(mailMailboxes.id,mailbox.id),
+    eq(mailMailboxes.tenantId,tenant.id),
+  ));
+  revalidatePath(`/app/${tenantSlug}/mail/mailboxes`);
+  revalidatePath(`/app/${tenantSlug}/mail/inbox`);
+  redirect(`/app/${tenantSlug}/mail/mailboxes?updated=1`);
+}

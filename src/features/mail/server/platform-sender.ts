@@ -43,6 +43,7 @@ export async function sendPlatformMail(input: PlatformMailInput) {
         mailboxId: mailbox.id,
         domainId: domain.id,
         from: `${mailbox.localPart}@${domain.domain}`.toLowerCase(),
+        fromName: mailbox.displayName,
         workspaceActive: workspace.status === 'active',
         entitled,
         domainReady: isFirstPartyMailSendingDomainReady(domain),
