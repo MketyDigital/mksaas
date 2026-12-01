@@ -14,7 +14,7 @@ describe('ZITADEL first-party Mail rollout workflow', () => {
   });
 
   it('supports Mkety SMTP while preserving a tested Brevo rollback path', () => {
-    expect(workflow).toContain('MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD');
+    expect(workflow).toContain('CLOUDFLARE_API_TOKEN');
     expect(workflow).toContain('smtp.mx.cloudflare.net:465');
     expect(workflow).toContain("&& 'api_token' || secrets.BREVO_SMTP_LOGIN");
     expect(workflow).toContain('info@mkety.com');
@@ -26,12 +26,14 @@ describe('ZITADEL first-party Mail rollout workflow', () => {
   });
 
   it('does not use Brevo SMTP credentials or reply-to when Mkety SMTP is selected', () => {
-    expect(workflow).toContain('MKETY_SMTP_PASSWORD: ${{ secrets.MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD }}');
+    expect(workflow).toContain('CLOUDFLARE_SMTP_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}');
+    expect(workflow).toContain('SMTP_PASSWORD="$CLOUDFLARE_SMTP_API_TOKEN"');
+    expect(workflow).not.toContain('MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD');
     expect(workflow).toContain('BREVO_SMTP_PASSWORD: ${{ secrets.BREVO_SMTP_KEY || secrets.BREVO_SMTP_PASSWORD || secrets.SMTP_PASSWORD || secrets.SMTP_KEY }}');
     expect(workflow).toContain('contains(github.event.head_commit.message, \'[zitadel-email-activate]\')');
     expect(workflow).toContain('SMTP_REPLY_TO: ${{ (inputs.email_provider == \'mkety\' || contains(github.event.head_commit.message, \'[zitadel-email-test]\') || contains(github.event.head_commit.message, \'[zitadel-email-activate]\')) && \'support@mkety.com\' || secrets.BREVO_REPLY_TO_EMAIL || secrets.SMTP_REPLY_TO || secrets.SUPPORT_EMAIL }}');
     expect(workflow).toContain('if [ "$EMAIL_PROVIDER" = "mkety" ]; then');
-    expect(workflow).toContain('SMTP_PASSWORD="$MKETY_SMTP_PASSWORD"');
+    expect(workflow).toContain('SMTP_PASSWORD="$CLOUDFLARE_SMTP_API_TOKEN"');
     expect(workflow).not.toContain("inputs.email_provider == 'mkety' && secrets.MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD || secrets.BREVO_SMTP_KEY");
   });
 
