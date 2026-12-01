@@ -15,7 +15,8 @@ describe('ZITADEL first-party Mail rollout workflow', () => {
 
   it('supports Mkety SMTP while preserving a tested Brevo rollback path', () => {
     expect(workflow).toContain('MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD');
-    expect(workflow).toContain('smtp.mkety.com:465');
+    expect(workflow).toContain('smtp.mx.cloudflare.net:465');
+    expect(workflow).toContain("&& 'api_token' || secrets.BREVO_SMTP_LOGIN");
     expect(workflow).toContain('info@mkety.com');
     expect(workflow).toContain('support@mkety.com');
     expect(workflow).toContain('Mkety First-Party Mail SMTP');
