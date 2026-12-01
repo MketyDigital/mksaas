@@ -38,7 +38,7 @@ jobs:
       EMAIL_PROVIDER: ${{ inputs.email_provider || (contains(github.event.head_commit.message, '[zitadel-email-test]') && 'mkety') || (contains(github.event.head_commit.message, '[zitadel-email-activate]') && 'mkety') || 'brevo' }}
       SMTP_HOST: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'smtp.mx.cloudflare.net:465' || secrets.BREVO_SMTP_HOST || secrets.BREVO_SMTP_SERVER || secrets.SMTP_HOST || secrets.SMTP_SERVER || 'smtp-relay.brevo.com:587' }}
       SMTP_USER: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'api_token' || secrets.BREVO_SMTP_LOGIN || secrets.BREVO_SMTP_USER || secrets.BREVO_SMTP_USERNAME || secrets.SMTP_USER || secrets.SMTP_USERNAME }}
-      MKETY_SMTP_PASSWORD: ${{ secrets.MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD }}
+      CLOUDFLARE_SMTP_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       BREVO_SMTP_PASSWORD: ${{ secrets.BREVO_SMTP_KEY || secrets.BREVO_SMTP_PASSWORD || secrets.SMTP_PASSWORD || secrets.SMTP_KEY }}
       SMTP_SENDER_EMAIL: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'info@mkety.com' || secrets.BREVO_SENDER_EMAIL || secrets.BREVO_FROM_EMAIL || secrets.SMTP_SENDER_EMAIL || secrets.SMTP_FROM_EMAIL || secrets.EMAIL_FROM }}
       SMTP_DESCRIPTION: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'Mkety First-Party Mail SMTP' || 'Mkety Brevo SMTP' }}
@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           node <<'NODE'
           const secrets=JSON.parse(process.env.SECRET_CONTEXT_JSON||'{}');
-          const names=Object.keys(secrets).filter((name)=>/(BREVO|SMTP|EMAIL|MAIL)/i.test(name)).sort();
+          const names=Object.keys(secrets).filter((name)=>/(BREVO|SMTP|EMAIL|MAIL|CLOUDFLARE)/i.test(name)).sort();
           console.log('EMAIL_REPOSITORY_SECRET_NAMES_SAFE '+JSON.stringify(names));
           NODE
 
@@ -377,7 +377,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EMAIL_PROVIDER" = "mkety" ]; then
-            SMTP_PASSWORD="$MKETY_SMTP_PASSWORD"
+            SMTP_PASSWORD="$CLOUDFLARE_SMTP_API_TOKEN"
           else
             SMTP_PASSWORD="$BREVO_SMTP_PASSWORD"
           fi
@@ -388,7 +388,7 @@ jobs:
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             if [ "$EMAIL_PROVIDER" = "mkety" ]; then
-              echo "::error::Mkety SMTP requires MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD; no other provider credential can be substituted."
+              echo "::error::Mkety SMTP requires CLOUDFLARE_API_TOKEN with Email Sending: Edit permission; do not use the internal Mail mailbox password."
               exit 1
             fi
             echo "::warning::Selected SMTP provider is not fully configured. Missing values for: ${missing[*]}"
