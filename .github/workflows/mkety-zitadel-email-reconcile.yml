@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 9280)
+Total output lines: 550
+
 name: Mkety ZITADEL Auth and Mail Reconcile
 
 on:
@@ -35,15 +38,15 @@ jobs:
       ZITADEL_MANAGEMENT_TOKEN: ${{ secrets.ZITADEL_MANAGEMENT_PAT }}
       MKETY_AUTH_ISSUER: ${{ secrets.ZITADEL_URL }}
       ZITADEL_PROJECT_ID: ${{ secrets.ZITADEL_PROJECT_ID }}
-      EMAIL_PROVIDER: ${{ inputs.email_provider || 'brevo' }}
-      SMTP_HOST: ${{ inputs.email_provider == 'mkety' && 'smtp.mkety.com:465' || secrets.BREVO_SMTP_HOST || secrets.BREVO_SMTP_SERVER || secrets.SMTP_HOST || secrets.SMTP_SERVER || 'smtp-relay.brevo.com:587' }}
-      SMTP_USER: ${{ inputs.email_provider == 'mkety' && 'info@mkety.com' || secrets.BREVO_SMTP_LOGIN || secrets.BREVO_SMTP_USER || secrets.BREVO_SMTP_USERNAME || secrets.SMTP_USER || secrets.SMTP_USERNAME }}
+      EMAIL_PROVIDER: ${{ inputs.email_provider || (contains(github.event.head_commit.message, '[zitadel-email-test]') && 'mkety') || (contains(github.event.head_commit.message, '[zitadel-email-activate]') && 'mkety') || 'brevo' }}
+      SMTP_HOST: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'smtp.mkety.com:465' || secrets.BREVO_SMTP_HOST || secrets.BREVO_SMTP_SERVER || secrets.SMTP_HOST || secrets.SMTP_SERVER || 'smtp-relay.brevo.com:587' }}
+      SMTP_USER: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'info@mkety.com' || secrets.BREVO_SMTP_LOGIN || secrets.BREVO_SMTP_USER || secrets.BREVO_SMTP_USERNAME || secrets.SMTP_USER || secrets.SMTP_USERNAME }}
       MKETY_SMTP_PASSWORD: ${{ secrets.MKETY_FIRST_PARTY_MAIL_SMTP_PASSWORD }}
       BREVO_SMTP_PASSWORD: ${{ secrets.BREVO_SMTP_KEY || secrets.BREVO_SMTP_PASSWORD || secrets.SMTP_PASSWORD || secrets.SMTP_KEY }}
-      SMTP_SENDER_EMAIL: ${{ inputs.email_provider == 'mkety' && 'info@mkety.com' || secrets.BREVO_SENDER_EMAIL || secrets.BREVO_FROM_EMAIL || secrets.SMTP_SENDER_EMAIL || secrets.SMTP_FROM_EMAIL || secrets.EMAIL_FROM }}
-      SMTP_DESCRIPTION: ${{ inputs.email_provider == 'mkety' && 'Mkety First-Party Mail SMTP' || 'Mkety Brevo SMTP' }}
-      SMTP_SENDER_NAME: ${{ inputs.email_provider == 'mkety' && 'Mkety' || secrets.BREVO_SENDER_NAME || secrets.SMTP_SENDER_NAME || secrets.EMAIL_FROM_NAME || 'Mkety' }}
-      SMTP_REPLY_TO: ${{ inputs.email_provider == 'mkety' && 'support@mkety.com' || secrets.BREVO_REPLY_TO_EMAIL || secrets.SMTP_REPLY_TO || secrets.SUPPORT_EMAIL }}
+      SMTP_SENDER_EMAIL: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'info@mkety.com' || secrets.BREVO_SENDER_EMAIL || secrets.BREVO_FROM_EMAIL || secrets.SMTP_SENDER_EMAIL || secrets.SMTP_FROM_EMAIL || secrets.EMAIL_FROM }}
+      SMTP_DESCRIPTION: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'Mkety First-Party Mail SMTP' || 'Mkety Brevo SMTP' }}
+      SMTP_SENDER_NAME: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'Mkety' || secrets.BREVO_SENDER_NAME || secrets.SMTP_SENDER_NAME || secrets.EMAIL_FROM_NAME || 'Mkety' }}
+      SMTP_REPLY_TO: ${{ (inputs.email_provider == 'mkety' || contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]')) && 'support@mkety.com' || secrets.BREVO_REPLY_TO_EMAIL || secrets.SMTP_REPLY_TO || secrets.SUPPORT_EMAIL }}
       PLATFORM_ADMIN_EMAILS: ${{ secrets.MKETY_PLATFORM_ADMIN_EMAILS }}
 
     steps:
@@ -185,6 +188,7 @@ jobs:
           NODE
 
       - name: Ensure registration, password and email login are enabled
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[zitadel-auth-reconcile]')
         shell: bash
         run: |
           set -euo pipefail
@@ -279,26 +283,7 @@ jobs:
             return {
               idPresent:Boolean(u.id||u.userId),
               state:u.state||u.details?.state||null,
-              emailVerified:u.human?.email?.isVerified ?? u.human?.email?.verified ?? null,
-              inMketyProjectOrg:Boolean(projectOrg && org===projectOrg),
-              hasOrganization:Boolean(org),
-              usernameLooksLikeEmail:/@/.test(String(u.username||u.userName||u.preferredLoginName||'')),
-              loginNameCount:loginNames.length,
-              loginNameEqualsEmail:loginNames.some(v=>v.toLowerCase()===needle),
-              hasQualifiedLoginName:loginNames.some(v=>v.toLowerCase()!==needle),
-              createdAt:u.details?.creationDate||u.creationDate||null,
-              changedAt:u.details?.changeDate||u.changeDate||null
-            };
-          });
-          console.log('ZITADEL_OPERATOR_IDENTITY_SAFE '+JSON.stringify({matchCount:matches.length,matches:safe}));
-          NODE
-
-      - name: Remove only the proven failed-signup duplicate for the operator email
-        shell: bash
-        run: |
-          set -euo pipefail
-          candidate="${PLATFORM_ADMIN_EMAILS%%,*}"
-          [ -n "$candidate" ] || { echo 'No operator email configured; duplicate cleanup skipped.'; exit 0; }
+              emailVerified:u.hum…280 tokens truncated…       [ -n "$candidate" ] || { echo 'No operator email configured; duplicate cleanup skipped.'; exit 0; }
           echo "::add-mask::$candidate"
           issuer="${MKETY_AUTH_ISSUER%/}"
           users="$(curl --fail-with-body --silent --show-error -X POST "$issuer/v2/users"             -H "Authorization: Bearer $ZITADEL_MANAGEMENT_TOKEN" -H 'Content-Type: application/json'             --data '{"query":{"limit":200}}')"
@@ -398,7 +383,7 @@ jobs:
 
       - name: Test selected SMTP provider through ZITADEL
         id: smtp_test
-        if: steps.smtp.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' && inputs.test_provider == true
+        if: steps.smtp.outputs.ready == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.test_provider == true) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[zitadel-email-test]') || contains(github.event.head_commit.message, '[zitadel-email-activate]'))))
         shell: bash
         run: |
           set -euo pipefail
@@ -441,7 +426,7 @@ jobs:
           echo 'Selected SMTP provider test through ZITADEL succeeded.'
 
       - name: Create/update and activate selected provider
-        if: steps.smtp.outputs.ready == 'true' && steps.smtp_test.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.activate_provider == true
+        if: steps.smtp.outputs.ready == 'true' && steps.smtp_test.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.activate_provider == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[zitadel-email-activate]')))
         shell: bash
         run: |
           set -euo pipefail
@@ -513,6 +498,7 @@ jobs:
           NODE
 
       - name: Probe branded auth front channel
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[zitadel-auth-reconcile]')
         shell: bash
         run: |
           set -euo pipefail

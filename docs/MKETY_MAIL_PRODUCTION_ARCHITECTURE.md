@@ -89,7 +89,15 @@ Customers never receive Mkety's Cloudflare credentials.
 - At the guarded cutover, Cloudflare Email Routing sends root-domain inbound messages to one `mkety-mail-ingress` catch-all Worker rule. The Worker resolves each recipient to its own active Mail mailbox and rejects unknown root recipients.
 - Root MX stays on Zoho until mailbox inventory, initial import, per-address inbound/outbound acceptance, sending authentication, and rollback evidence pass. The Ops cutover action snapshots root MX/TXT, sets and verifies the Worker catch-all, then enables Email Routing and verifies the public MX before marking routing active.
 - The Ops panel prepares temporary exact test routes on `mail.mkety.com`; these route test messages directly to canonical root mailboxes without Zoho forwarding. The final `hello@` delta and live inbound checks are required before the cutover is marked complete.
-- Transactional platform mail continues to use the verified first-party sending domain. The migration does not change ZITADEL or its SMTP provider automatically.
+- Transactional platform mail continues to use the verified first-party sending domain. The dedicated ZITADEL mail reconciliation path tests Mkety SMTP through ZITADEL before it can activate the provider; the existing provider is retained for rollback when the instance supports multiple providers. The legacy single-provider API path fails closed rather than overwriting the active provider.
+
+#### Current first-party mail state — 2026-12-01
+
+- Outbound delivery was confirmed in Gmail. The user also confirmed a message sent to `hello@mkety.com` arrived in the existing Zoho mailbox.
+- The production Mail release reported the first-party workspace active, `mkety.com` sending ready/enabled, SPF/DKIM/DMARC verified, and the `info` and `support` mailboxes active.
+- At that release, root Cloudflare ingress was disabled and no first-party ingress aliases were active. Root inbound therefore remains with Zoho; do not change apex MX until the migration and acceptance gates below are complete.
+- Mailbox display names are the visible sender names. Owners and workspace admins can edit them in Mailboxes; first-party transactional messages use the `info@mkety.com` mailbox name, falling back to `Mkety`.
+- Full-domain inbound remains a separate cutover: inventory/provision each mailbox, import the Zoho `hello@` source once, send and receive through temporary `mail.mkety.com` routes for every mailbox, rehearse restoring the recorded Zoho MX/TXT snapshot, then perform the final `hello@` delta and live post-cutover checks. Cloudflare Email Routing replaces apex MX and cannot share the same root MX with Zoho.
 
 #### First-party outbound diagnostic
 

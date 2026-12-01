@@ -55,7 +55,7 @@ describe('sendPlatformMailWithDependencies', () => {
     }));
     expect(dependencies.enqueue).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'transactional',
-      from: { email: 'info@mkety.com' },
+      from: { email: 'info@mkety.com', name: 'Mkety' },
       to: { email: 'customer@example.com' },
       replyTo: { email: 'support@mkety.com' },
     }));

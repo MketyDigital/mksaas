@@ -47,6 +47,7 @@ type ResolvedSender = {
   mailboxId: string;
   domainId: string;
   from: string;
+  fromName?: string | null;
   workspaceActive: boolean;
   entitled: boolean;
   domainReady: boolean;
@@ -64,7 +65,7 @@ export type PlatformMailSenderDependencies = {
     tenantId: string;
     messageId: string;
     mailboxId: string;
-    from: { email: string };
+    from: { email: string; name: string };
     to: { email: string };
     replyTo: { email: string };
     subject: string;
@@ -77,6 +78,10 @@ export type PlatformMailSenderDependencies = {
 function normalizeEmail(value: unknown) {
   const normalized = String(value ?? '').trim().toLowerCase();
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) ? normalized : '';
+}
+
+function normalizeSenderName(value: unknown) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100);
 }
 
 export async function sendPlatformMailWithDependencies(
@@ -118,7 +123,7 @@ export async function sendPlatformMailWithDependencies(
         tenantId: sender.tenantId,
         messageId,
         mailboxId: sender.mailboxId,
-        from: { email: sender.from },
+        from: { email: sender.from, name: normalizeSenderName(sender.fromName) || 'Mkety' },
         to: { email: to },
         replyTo: { email: FIRST_PARTY_MAIL_REPLY_TO },
         subject,
