@@ -83,13 +83,15 @@ describe('ZITADEL SMTP request payload contract', () => {
     expect(workflow).not.toContain('if [ "$SMTP_ACTIVE_CONFIG" = "true" ]; then');
   });
 
-  it('places SMTP authentication fields inside the plain request variant', () => {
-    expect(workflow).toContain('plain:{');
+  it('keeps SMTP fields at the request root and uses plain only to select auth mode', () => {
+    expect(workflow).toContain('process.stdout.write(JSON.stringify({...smtp,plain:{}}));');
     expect(workflow).toContain('senderAddress:process.env.SENDER');
     expect(workflow).toContain('receiverAddress:process.env.RECEIVER');
     expect(workflow).toContain('password:process.env.PASSWORD');
+    expect(workflow).toContain('delete x.plain;fs.writeFileSync');
+    expect(workflow).not.toContain('JSON.stringify({plain:{');
     expect(workflow).not.toContain('admin/v1/email/smtp/$active_id/_test');
-    expect(workflow).not.toContain('plain:{}');
+    expect(workflow).toContain('plain:{}');
     expect(workflow).not.toContain('skipping a test-provider switch.');
   });
 });
