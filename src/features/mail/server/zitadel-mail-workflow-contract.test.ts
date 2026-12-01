@@ -76,7 +76,7 @@ describe('ZITADEL SMTP request payload contract', () => {
   const workflow = fs.readFileSync(path.join(process.cwd(), '.github/workflows/mkety-zitadel-email-reconcile.yml'), 'utf8');
 
   it('always tests the submitted SMTP credentials and cannot skip a secret rotation', () => {
-    expect(workflow).toContain('password:process.env.PASSWORD');
+    expect(workflow).toContain('plain:{password:process.env.PASSWORD}');
     expect(workflow).toContain('admin/v1/email/smtp/_test');
     expect(workflow).not.toContain('admin/v1/email/smtp/$active_id/_test');
     expect(workflow).not.toContain('Selected SMTP configuration was tested while already active; no provider mutation required.');
@@ -84,14 +84,14 @@ describe('ZITADEL SMTP request payload contract', () => {
   });
 
   it('keeps SMTP fields at the request root and uses plain only to select auth mode', () => {
-    expect(workflow).toContain('process.stdout.write(JSON.stringify({...smtp,plain:{}}));');
+    expect(workflow).toContain('process.stdout.write(JSON.stringify({...smtp,plain:{password:process.env.PASSWORD}}));');
     expect(workflow).toContain('senderAddress:process.env.SENDER');
     expect(workflow).toContain('receiverAddress:process.env.RECEIVER');
     expect(workflow).toContain('password:process.env.PASSWORD');
-    expect(workflow).toContain('delete x.plain;fs.writeFileSync');
+    expect(workflow).toContain('x.password=x.plain?.password||\'\';delete x.plain;fs.writeFileSync');
     expect(workflow).not.toContain('JSON.stringify({plain:{');
     expect(workflow).not.toContain('admin/v1/email/smtp/$active_id/_test');
-    expect(workflow).toContain('plain:{}');
+    expect(workflow).toContain('plain:{password:process.env.PASSWORD}');
     expect(workflow).not.toContain('skipping a test-provider switch.');
   });
 });
