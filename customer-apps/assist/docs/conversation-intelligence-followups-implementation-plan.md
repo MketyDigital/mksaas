@@ -236,6 +236,15 @@ A notification should show:
 
 Never mark a prepared owner message as sent. Do not mark the opportunity resolved merely because an owner action was created.
 
+### Telegram delivery for follow-up owner actions
+
+- Send owner-action alerts to each active owner/admin's securely linked Telegram recovery account, subject to that person's `follow_up_action` notification preference. Include the assistant and conversation reference, the reason, and the prepared customer-facing draft when one is safe to show.
+- If the workspace has an active Human Operations Telegram group whose assistant scope includes the follow-up's assistant, also send an internal group alert. Honor the linked destination's configured Telegram topic. Group alerts must not contain customer message text or the private draft.
+- Provide a Telegram **Send** action only when there is a known unsent draft and the delivery result is not ambiguous. A direct owner DM may also provide Telegram's native **Copy draft** action for short messages. Group Send actions require the linked destination to remain active and the acting owner or team member to have current customer-reply permission.
+- A Send action revalidates the event, actor, group scope, latest customer/human activity, opt-out, assistant policy, automation/handoff state, sender controls, current Telegram destination and Business permissions, then runs the same Assist delivery path and writes an audit record. It cannot bypass Telegram restrictions. An unknown delivery result never exposes a retry action; the owner must check the customer conversation first.
+- For default follow-ups, the model may schedule within the first 23 hours after the relevant activity; the default is 18 hours. A missed 24-hour window becomes an owner action. Explicit customer-requested or business-committed later timing may be retained. Follow-up sends are not postponed by reminder quiet hours, so an 18-hour send still runs at its due time.
+- Owner/group notification reads and recipients are bounded. This uses the existing Assist scheduler, Telegram sender, linked accounts, and Human Operations destinations; it adds no Queue, Cron Trigger, or external notification service.
+
 ## 8. Existing Assist infrastructure to reuse
 
 The current Assist configuration inspected for this plan already defines:
