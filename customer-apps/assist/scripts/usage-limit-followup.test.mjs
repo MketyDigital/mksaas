@@ -23,15 +23,16 @@ test("usage limit does not promise human follow-up when the handoff cannot be sa
   assert.equal(reply, "Sorry, I can’t help with that properly right now.");
 });
 
-
 test("Telegram reply processing routes both budget and credit exhaustion through durable human handoff", async () => {
   const runtime = await readFile(new URL("../src/runtime.ts", import.meta.url), "utf8");
   const ui = await readFile(new URL("../src/ui.ts", import.meta.url), "utf8");
   const providerCostGate = runtime.indexOf('if (commercial.hard_stop_enabled && !(await providerBudgetAllows(');
-  const creditGate = runtime.indexOf('if (!reservation) return await usageLimitResponse(env, assistant, conversationId, "available_credits");');
+  const creditGate = runtime.indexOf('if (!reservation) {');
   assert.notEqual(providerCostGate, -1);
-  assert.match(runtime.slice(providerCostGate, providerCostGate + 600), /usageLimitResponse\(env, assistant, conversationId, "monthly_provider_budget"\)/);
+  assert.match(runtime.slice(providerCostGate, providerCostGate + 700), /usageLimitResponse\(env, assistant, conversationId, "monthly_provider_budget"\)/);
   assert.notEqual(creditGate, -1);
+  assert.match(runtime.slice(creditGate, creditGate + 350), /usageLimitResponse\(env, assistant, conversationId, "available_credits"\)/);
+  assert.match(runtime.slice(providerCostGate, creditGate), /responseMode === "follow_up_analysis"/);
   assert.match(runtime, /prepareUsageLimitFollowup\(identity, \{/);
   assert.match(runtime, /ensureOpenHandoff: async \(item\)/);
   assert.match(runtime, /notifyOwners: async \(item\) => notifyLinkedOwners/);

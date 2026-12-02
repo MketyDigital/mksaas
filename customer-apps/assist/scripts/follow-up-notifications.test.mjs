@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+
+const runtime = await readFile(new URL("../src/runtime.ts", import.meta.url), "utf8");
+const notifications = runtime.slice(runtime.indexOf("async function notifyFollowUpAction"), runtime.indexOf("function followUpOwnerReasonLabel"));
+const callback = runtime.slice(runtime.indexOf("async function processFollowUpTelegramCallback"), runtime.indexOf("async function telegramEditMessageWithMarkup"));
+
+test("follow-up owner DMs use each linked owner's active recovery bot and preference", () => {
+  assert.match(notifications, /u\.telegram_recovery_assistant_id AS delivery_assistant_id/);
+  assert.match(notifications, /da\.status='active'/);
+  assert.match(notifications, /dc\.channel='telegram' AND dc\.status='active'/);
+  assert.match(notifications, /p\.kind='follow_up_action'/);
+});
+
+test("follow-up group alerts stay private and require an in-scope linked destination", () => {
+  assert.match(notifications, /json_each\(d\.assistant_scope_json\)/);
+  assert.match(notifications, /This internal group alert contains no customer message or private conversation text/);
+  assert.doesNotMatch(notifications.slice(notifications.indexOf("const groupText"), notifications.indexOf("const markup")), /\$\{draft\}/);
+  assert.match(notifications, /message_thread_id/);
+});
+
+test("Telegram send actions recheck linked owner or group reply permission and never retry unknown delivery", () => {
+  assert.match(callback, /u\.telegram_recovery_assistant_id=\?/);
+  assert.match(callback, /COALESCE\(p\.can_reply,0\)=1/);
+  assert.match(callback, /d\.status='active'/);
+  assert.match(callback, /String\(event\.status\)==="owner_action_required"/);
+  assert.match(callback, /delivery_outcome_unknown/);
+  assert.match(callback, /processDueFollowUps\(env,String\(event\.id\),false\)/);
+});
+
+test("owner notifications expose native Send and Telegram Copy only for short safe drafts", () => {
+  assert.match(notifications, /callback_data:`fu:\$\{eventId\}`/);
+  assert.match(notifications, /codePoints<=256/);
+  assert.match(notifications, /copy_text:\{text:draft\}/);
+  assert.match(callback, /Array\.from\(draft\)\.length<=256/);
+});
+
+test("scheduled follow-ups are cancelled by newer customer or human activity, not an assistant reply", () => {
+  const processor = runtime.slice(runtime.indexOf("export async function processDueFollowUps"), runtime.indexOf("async function finishFollowUpEvent"));
+  assert.match(processor, /m\.role IN \('user','human'\)[\s\S]*?AS latest_external_activity_id/);
+  assert.match(processor, /latest_external_activity_id[\s\S]*?evidence_message_id/);
+  assert.doesNotMatch(processor, /AS latest_message_role/);
+  assert.match(processor, /last_customer_message_at[\s\S]*?now-86400/);
+  assert.match(processor, /rights\.can_reply!==true/);
+  assert.doesNotMatch(processor, /isQuietHour/);
+});
