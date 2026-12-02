@@ -72,6 +72,13 @@ export function followUpDueAt(input: {
   return Math.max(input.now + 60, input.messageAt + boundedDelay * 60);
 }
 
+export function missesDefaultFollowUpWindow(messageAt: number, now: number, dueAt: number, explicitTiming: boolean) {
+  if (explicitTiming) return false;
+  const deadline = messageAt + 86400;
+  return now >= deadline || dueAt > deadline;
+}
+
+
 export function parseTelegramRetryAfter(response: any): number | null {
   const retryAfter = Number(response?.parameters?.retry_after);
   return Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(86400, Math.trunc(retryAfter)) : null;
