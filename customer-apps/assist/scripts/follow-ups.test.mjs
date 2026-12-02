@@ -34,6 +34,10 @@ test("explicit later timing is required to exceed the 24-hour default cap", () =
   assert.equal(followUpDueAt({ messageAt: 1_000, now: 1_000, delayHours: 168, explicitTiming: false, defaultDelayMinutes: 1080 }), 1_000 + 1439 * 60);
 });
 
+test("quiet hours do not shift the configured 18-hour follow-up time", () => {
+  const messageAt = 1_000;
+  assert.equal(followUpDueAt({ messageAt, now: messageAt, delayHours: 18, explicitTiming: false, defaultDelayMinutes: 1080 }), messageAt + 18 * 3600);
+});
 
 test("quiet-hour or scheduler delays never send a default follow-up after 24 hours", () => {
   const messageAt = 1_000;
@@ -42,9 +46,6 @@ test("quiet-hour or scheduler delays never send a default follow-up after 24 hou
   assert.equal(missesDefaultFollowUpWindow(messageAt, messageAt + 86400, messageAt + 86400, false), true);
   assert.equal(missesDefaultFollowUpWindow(messageAt, messageAt + 86400, messageAt + 30 * 86400, true), false);
 });
-
-
-
 
 test("invalid and low-confidence analyses fail closed; Telegram retry_after is bounded", () => {
   assert.equal(parseFollowUpAnalysis("not json"), null);
@@ -55,3 +56,4 @@ test("invalid and low-confidence analyses fail closed; Telegram retry_after is b
   assert.equal(parseTelegramRetryAfter({ parameters: { retry_after: 999_999 } }), 86_400);
   assert.equal(parseTelegramRetryAfter({}), null);
 });
+
