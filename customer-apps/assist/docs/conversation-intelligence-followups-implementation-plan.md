@@ -1,6 +1,6 @@
 # Mkety Assist — Conversation Intelligence & Automated Follow-Ups
 
-**Status:** Approved implementation plan; Assist-only implementation in progress  
+**Status:** Approved implementation plan; Assist-only implementation in progress
 **Repository:** `MketyDigital/mksaas`  
 **Base branch:** `main`  
 **Feature branch:** `feat/assist-conversation-intelligence-followups`  
