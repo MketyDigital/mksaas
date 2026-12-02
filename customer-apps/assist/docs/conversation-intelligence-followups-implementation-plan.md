@@ -1,6 +1,6 @@
 # Mkety Assist — Conversation Intelligence & Automated Follow-Ups
 
-**Status:** Approved implementation plan; implementation not yet started  
+**Status:** Approved implementation plan; Assist-only implementation in progress  
 **Repository:** `MketyDigital/mksaas`  
 **Base branch:** `main`  
 **Feature branch:** `feat/assist-conversation-intelligence-followups`  
@@ -155,11 +155,11 @@ The engine should:
 9. Stop or revise the sequence when new conversation activity changes the situation.
 
 Suggested conservative defaults, configurable by the owner:
-- First attempt: approximately 24 hours after the relevant interaction.
-- Second attempt: approximately 3 days later.
-- Third attempt: approximately 7 days later.
+- First attempt: within 24 hours of the relevant customer interaction (the Assist default is 18 hours).
+- Do not send repeated automatic chasers during the same silence period. Reassess when a customer or human team member adds meaningful context.
+- Schedule beyond 24 hours only when the conversation contains a clear customer-requested time or a specific business commitment that requires it.
 
-These are defaults, not mandatory intervals. Every attempt must re-evaluate relevance. Do not send all attempts blindly.
+These are defaults, not mandatory intervals. Every attempt must re-evaluate relevance. Do not send attempts blindly.
 
 Messages must be natural, specific to the conversation, consistent with business instructions and knowledge, and must not invent prices, discounts, promises or capabilities.
 
