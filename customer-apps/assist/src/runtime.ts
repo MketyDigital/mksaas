@@ -21,6 +21,7 @@ import { mediaUsageEconomics } from "./billing/media-economics";
 import { deriveCustomerBaseRates, deriveCustomerMediaBaseRates } from "./billing/provider-derived-pricing";
 import { prepareUsageLimitFollowup } from "./handoff/usage-limit-followup";
 import { processOwnerCreditAlertOutbox as processCreditAlertOutbox } from "./billing/credit-alerts";
+import { followUpDueAt, hasExplicitFollowUpTiming, isFollowUpOptOut, mayContainFollowUpSignal, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
 import {
   RetryableInferenceError,
   claimModelCapacity,
@@ -556,6 +557,10 @@ export async function handleRuntimeApi(
         }
       }
       const now = unix();
+  await env.DB.prepare(
+    `UPDATE follow_up_candidates SET status='ignored',last_error='replaced_by_newer_activity',updated_at=?
+     WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='pending'`,
+  ).bind(now,input.customerId,input.assistantId,input.conversationId).run();
       await env.DB.prepare(
         `INSERT INTO knowledge_items
          (id,customer_id,collection_id,r2_key,title,mime_type,status,content_text,metadata_json,error_code,retry_count,created_at,updated_at)
@@ -784,6 +789,218 @@ export async function handleRuntimeApi(
     return json({ ok: true });
   }
 
+  if (url.pathname === "/api/follow-ups" && request.method === "GET") {
+    const rows = await env.DB.prepare(
+      `SELECT o.id,o.assistant_id,a.name AS assistant_name,o.conversation_id,c.external_conversation_id,
+              o.category,o.explanation,o.confidence,o.evidence_message_id,o.status,o.draft_text,o.next_action_at,
+              o.attempt_count,o.explicit_timing,o.blocked_reason,o.resolution_reason,o.created_at,o.updated_at,o.resolved_at
+       FROM conversation_opportunities o
+       JOIN assistants a ON a.id=o.assistant_id AND a.customer_id=o.customer_id
+       JOIN conversations c ON c.id=o.conversation_id AND c.customer_id=o.customer_id AND c.assistant_id=o.assistant_id
+       WHERE o.customer_id=? ORDER BY CASE WHEN o.status IN ('scheduled','owner_action_required') THEN 0 ELSE 1 END,o.updated_at DESC LIMIT 200`,
+    ).bind(customer.customerId).all<any>();
+    return json({ followUps: rows.results ?? [] });
+  }
+
+  if (url.pathname === "/api/follow-up-policy" && request.method === "GET") {
+    const assistantId=url.searchParams.get("assistantId");
+    if (!assistantId) {
+      const rows=await env.DB.prepare(
+        `SELECT a.id AS assistant_id,COALESCE(p.enabled,0) AS enabled,COALESCE(p.automatic_enabled,0) AS automatic_enabled,
+                COALESCE(p.timezone,'UTC') AS timezone,p.quiet_start_hour,p.quiet_end_hour,
+                COALESCE(p.default_delay_minutes,1080) AS default_delay_minutes,
+                COALESCE(fp.conversation_followups_enabled,0) AS entitled
+         FROM assistants a JOIN feature_policy fp ON fp.customer_id=a.customer_id
+         LEFT JOIN follow_up_policies p ON p.assistant_id=a.id AND p.customer_id=a.customer_id
+         WHERE a.customer_id=? ORDER BY a.created_at ASC LIMIT 100`,
+      ).bind(customer.customerId).all<any>();
+      return json({policies:Object.fromEntries((rows.results??[]).map((row:any)=>[String(row.assistant_id),row]))});
+    }
+    await assertAssistant(env.DB,customer.customerId,assistantId);
+    const result=await env.DB.prepare(
+      `SELECT COALESCE(p.enabled,0) AS enabled,COALESCE(p.automatic_enabled,0) AS automatic_enabled,
+              COALESCE(p.timezone,'UTC') AS timezone,p.quiet_start_hour,p.quiet_end_hour,
+              COALESCE(p.default_delay_minutes,1080) AS default_delay_minutes,
+              COALESCE(fp.conversation_followups_enabled,0) AS entitled
+       FROM assistants a JOIN feature_policy fp ON fp.customer_id=a.customer_id
+       LEFT JOIN follow_up_policies p ON p.assistant_id=a.id AND p.customer_id=a.customer_id
+       WHERE a.id=? AND a.customer_id=? LIMIT 1`,
+    ).bind(assistantId,customer.customerId).first<any>();
+    return json({ policy: result || {enabled:0,automatic_enabled:0,timezone:"UTC",default_delay_minutes:1080,entitled:0} });
+  }
+
+  if (url.pathname === "/api/follow-up-policy" && request.method === "PATCH") {
+    requireAdmin(session);
+    const body=await readJson(request);
+    const assistantId=required(body.assistantId,"assistantId");
+    await assertAssistant(env.DB,customer.customerId,assistantId);
+    const entitled=await env.DB.prepare("SELECT conversation_followups_enabled FROM feature_policy WHERE customer_id=? LIMIT 1")
+      .bind(customer.customerId).first<any>();
+    if (Number(entitled?.conversation_followups_enabled)!==1) return json({error:"follow_ups_not_enabled_for_customer"},403);
+    const timezone=String(body.timezone||"UTC").trim().slice(0,64);
+    try { new Intl.DateTimeFormat("en-US",{timeZone:timezone}); } catch { return json({error:"invalid_timezone"},400); }
+    const start=body.quietStartHour==null?null:Number(body.quietStartHour),end=body.quietEndHour==null?null:Number(body.quietEndHour);
+    if ((start!==null&&(!Number.isInteger(start)||start<0||start>23))||(end!==null&&(!Number.isInteger(end)||end<0||end>23))) return json({error:"invalid_quiet_hours"},400);
+    const delay=Math.max(60,Math.min(1439,Math.trunc(Number(body.defaultDelayMinutes||1080))));
+    const now=unix();
+    await env.DB.prepare(
+      `INSERT INTO follow_up_policies(assistant_id,customer_id,enabled,automatic_enabled,timezone,quiet_start_hour,quiet_end_hour,default_delay_minutes,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(assistant_id) DO UPDATE SET enabled=excluded.enabled,automatic_enabled=excluded.automatic_enabled,
+       timezone=excluded.timezone,quiet_start_hour=excluded.quiet_start_hour,quiet_end_hour=excluded.quiet_end_hour,
+       default_delay_minutes=excluded.default_delay_minutes,updated_at=excluded.updated_at`,
+    ).bind(assistantId,customer.customerId,body.enabled?1:0,body.automaticEnabled?1:0,timezone,start,end,delay,now).run();
+    await env.DB.prepare(
+      `INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).bind(id("aud"),"user",session.userId,customer.customerId,"follow_up.policy.updated","assistant",assistantId,
+      JSON.stringify({enabled:Boolean(body.enabled),automaticEnabled:Boolean(body.automaticEnabled),defaultDelayMinutes:delay,timezone}),now).run();
+    return json({ok:true});
+  }
+
+  if (parts[0]==="api"&&parts[1]==="follow-ups"&&parts[2]&&request.method==="PATCH") {
+    requireAdmin(session);
+    const opportunity=await env.DB.prepare(
+      `SELECT o.*,c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
+              (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id AND m.role='user') AS last_customer_message_at,
+              bc.is_enabled AS business_enabled,bc.rights_json
+       FROM conversation_opportunities o JOIN conversations c
+         ON c.id=o.conversation_id AND c.customer_id=o.customer_id AND c.assistant_id=o.assistant_id
+       LEFT JOIN telegram_business_connections bc ON bc.assistant_id=o.assistant_id AND bc.business_connection_id=c.business_connection_id
+       WHERE o.id=? AND o.customer_id=? LIMIT 1`,
+    ).bind(parts[2],customer.customerId).first<any>();
+    if (!opportunity) return json({error:"follow_up_not_found"},404);
+    const body=await readJson(request),action=String(body.action||""),now=unix();
+    if (action!=="delete"&&["resolved","dismissed","ended"].includes(String(opportunity.status))) {
+      return json({error:"follow_up_is_terminal"},409);
+    }
+    const auditAction=async(name:string)=>env.DB.prepare(
+      `INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).bind(id("aud"),"user",session.userId,customer.customerId,"follow_up."+name,"conversation_opportunity",opportunity.id,
+      JSON.stringify({assistantId:opportunity.assistant_id,conversationId:opportunity.conversation_id}),now).run();
+    if (action==="delete") {
+      await env.DB.prepare(
+        `UPDATE follow_up_candidates SET status='ignored',claimed_at=NULL,last_error='opportunity_deleted',updated_at=?
+         WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status IN ('pending','processing')`,
+      ).bind(now,customer.customerId,opportunity.assistant_id,opportunity.conversation_id).run();
+      await env.DB.prepare("DELETE FROM conversation_opportunities WHERE id=? AND customer_id=? AND assistant_id=?")
+        .bind(opportunity.id,customer.customerId,opportunity.assistant_id).run();
+      await auditAction(action);
+      return json({ok:true});
+    }
+    if (action==="edit") {
+      const draft=required(body.draft,"draft").slice(0,1200);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE conversation_opportunities SET draft_text=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?").bind(draft,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        env.DB.prepare("UPDATE follow_up_events SET draft_text=?,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','owner_action_required','blocked')")
+          .bind(draft,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+      ]);
+      await auditAction(action);
+      return json({ok:true});
+    }
+    if (action==="reschedule") {
+      const dueAt=Math.floor(new Date(required(body.dueAt,"dueAt")).getTime()/1000);
+      if (!Number.isFinite(dueAt)||dueAt<=now) return json({error:"invalid_due_at"},400);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE conversation_opportunities SET status='scheduled',next_action_at=?,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+          .bind(dueAt,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        env.DB.prepare("UPDATE follow_up_events SET status='scheduled',scheduled_at=?,blocked_reason=NULL,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('owner_action_required','blocked','scheduled')")
+          .bind(dueAt,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+      ]);
+      await auditAction(action);
+      return json({ok:true,dueAt});
+    }
+    if (action==="pause"||action==="resume") {
+      const sentBefore=Number(opportunity.attempt_count||0)>0;
+      const status=action==="pause"?"paused":sentBefore?"waiting_for_customer_interaction":"scheduled";
+      const next=action==="resume"&&!sentBefore?now+60:null;
+      await env.DB.batch([
+        env.DB.prepare("UPDATE conversation_opportunities SET status=?,next_action_at=?,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+          .bind(status,next,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        ...(sentBefore?[]:[env.DB.prepare("UPDATE follow_up_events SET status='scheduled',scheduled_at=?,blocked_reason=NULL,claimed_at=NULL,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('blocked','owner_action_required','scheduled')")
+          .bind(next||Number(opportunity.next_action_at||now+60),now,opportunity.id,customer.customerId,opportunity.assistant_id)]),
+      ]);
+      await auditAction(action);
+      return json({ok:true,status});
+    }
+    if (["stop","dismiss","resolve"].includes(action)) {
+      const status=action==="dismiss"?"dismissed":action==="resolve"?"resolved":"ended";
+      await env.DB.batch([
+        env.DB.prepare("UPDATE conversation_opportunities SET status=?,next_action_at=NULL,resolution_reason=?,resolved_at=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+          .bind(status,action,now,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        env.DB.prepare("UPDATE follow_up_events SET status='superseded',blocked_reason=?,claimed_at=NULL,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')")
+          .bind(action,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+      ]);
+      await auditAction(action);
+      return json({ok:true,status});
+    }
+    if (action==="now") {
+      if (Number(opportunity.reminders_opt_out||0)) return json({error:"conversation_reminders_opted_out"},409);
+      const business=Boolean(opportunity.business_connection_id);
+      let rights:any={};try{rights=JSON.parse(String(opportunity.rights_json||"{}"))}catch{}
+      const eligible=!business||(Number(opportunity.business_enabled||0)===1&&rights.can_reply===true&&Number(opportunity.last_customer_message_at||0)>=now-86400);
+      if (!eligible) {
+        if (body.mode==="wait") {
+          await env.DB.batch([
+            env.DB.prepare("UPDATE conversation_opportunities SET status='waiting_for_customer_interaction',next_action_at=NULL,blocked_reason='business_reply_window_expired',updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+              .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+            env.DB.prepare("UPDATE follow_up_events SET status='blocked',blocked_reason='waiting_for_customer_interaction',claimed_at=NULL,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','blocked','owner_action_required')")
+              .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+          ]);
+          await auditAction(action);
+          return json({ok:true,status:"waiting_for_customer_interaction"});
+        }
+        await env.DB.batch([
+          env.DB.prepare("UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason='business_reply_window_expired',updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+            .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+          env.DB.prepare("UPDATE follow_up_events SET status='owner_action_required',blocked_reason='business_reply_window_expired',claimed_at=NULL,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','blocked','owner_action_required')")
+            .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        ]);
+        await notifyLinkedOwners(env,customer.customerId,String(opportunity.assistant_id),"follow_up_action",
+          `Telegram needs you to send a prepared follow-up for conversation ${String(opportunity.conversation_id)}. Assist did not send it. Review it in the Follow-ups section.`).catch(()=>undefined);
+        await auditAction("owner_action_required");
+        return json({ok:true,status:"owner_action_required",sent:false});
+      }
+      const event=await env.DB.prepare("SELECT id FROM follow_up_events WHERE opportunity_id=? AND customer_id=? AND assistant_id=? ORDER BY created_at DESC LIMIT 1")
+        .bind(opportunity.id,customer.customerId,opportunity.assistant_id).first<any>();
+      if (!event) return json({error:"follow_up_event_missing"},409);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE conversation_opportunities SET status='scheduled',next_action_at=?,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+          .bind(now+1,now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        env.DB.prepare("UPDATE follow_up_events SET status='scheduled',trigger_type='owner_now',scheduled_at=?,idempotency_key=?,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+          .bind(now+1,`owner-now:${String(event.id)}:${now}`,now,event.id,customer.customerId,opportunity.assistant_id),
+      ]);
+      await auditAction(action);
+      return json({ok:true,status:"scheduled",sent:false});
+    }
+    if (action==="queue_next_interaction") {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE conversation_opportunities SET status='waiting_for_customer_interaction',next_action_at=NULL,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+          .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+        env.DB.prepare("UPDATE follow_up_events SET status='blocked',blocked_reason='waiting_for_customer_interaction',claimed_at=NULL,updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','owner_action_required')")
+          .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+      ]);
+      await auditAction(action);
+      return json({ok:true,status:"waiting_for_customer_interaction"});
+    }
+    if (action==="mark_sent") {
+      if (String(opportunity.status)!=="owner_action_required") return json({error:"follow_up_not_awaiting_owner_action"},409);
+      const event=await env.DB.prepare("SELECT id FROM follow_up_events WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status='owner_action_required' ORDER BY created_at DESC LIMIT 1")
+        .bind(opportunity.id,customer.customerId,opportunity.assistant_id).first<any>();
+      if (!event) return json({error:"follow_up_event_missing"},409);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE follow_up_events SET status='sent',sent_at=?,blocked_reason='owner_confirmed_sent_natively',updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='owner_action_required'")
+          .bind(now,now,event.id,customer.customerId,opportunity.assistant_id),
+        env.DB.prepare("UPDATE conversation_opportunities SET status='waiting_for_customer_interaction',attempt_count=attempt_count+1,next_action_at=NULL,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='owner_action_required'")
+          .bind(now,opportunity.id,customer.customerId,opportunity.assistant_id),
+      ]);
+      await auditAction(action);
+      return json({ok:true,status:"waiting_for_customer_interaction"});
+    }
+    return json({error:"invalid_action"},400);
+  }
+
   if (url.pathname === "/api/reminders" && request.method === "GET") {
     const rows = await env.DB.prepare(
       `SELECT r.id,r.assistant_id,a.name AS assistant_name,r.conversation_id,r.due_at,r.payload_json,r.status,r.created_at,r.delivered_at
@@ -861,14 +1078,19 @@ export async function handleRuntimeApi(
     const sent = await telegramSend(token, handoff.external_conversation_id, text, handoff.business_connection_id ? String(handoff.business_connection_id) : null);
     if (!sent.ok) return json({ error: "telegram_send_failed" }, 502);
     const repliedAt = unix();
+    const humanMessageId = id("msg");
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO messages (id,customer_id,assistant_id,conversation_id,role,content,created_at) VALUES (?,?,?,?,?,?,?)",
-      ).bind(id("msg"), customer.customerId, handoff.assistant_id, handoff.conversation_id, "human", text, repliedAt),
+      ).bind(humanMessageId, customer.customerId, handoff.assistant_id, handoff.conversation_id, "human", text, repliedAt),
       env.DB.prepare(
         "UPDATE reply_jobs SET status='cancelled',last_error='human_manual_reply',completed_at=?,locked_at=NULL,delivery_started_at=NULL,updated_at=? WHERE conversation_id=? AND customer_id=? AND status IN ('pending','retry','processing')",
       ).bind(repliedAt, repliedAt, handoff.conversation_id, customer.customerId),
     ]);
+    if (mayContainFollowUpSignal(text)) await recordFollowUpActivity(env,{
+      customerId:customer.customerId,assistantId:String(handoff.assistant_id),conversationId:String(handoff.conversation_id),
+      messageId:humanMessageId,role:"human",text,
+    }).catch(()=>undefined);
     return json({ ok: true });
   }
 
@@ -1399,14 +1621,18 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   ).run();
 
   const reminderCommand = inbound.text.trim().toLowerCase();
-  if (["stop reminders","cancel reminders","unsubscribe reminders"].includes(reminderCommand)) {
+  if (["stop reminders","cancel reminders","unsubscribe reminders","stop follow-ups","stop followups","unsubscribe follow-ups","unsubscribe followups","no follow-ups","no followups"].includes(reminderCommand) || isFollowUpOptOut(reminderCommand)) {
     await env.DB.batch([
       env.DB.prepare("UPDATE conversations SET reminders_opt_out=1,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
         .bind(unix(), conversation.id, assistant.customer_id, assistantId),
       env.DB.prepare("UPDATE reminders SET status='cancelled',cancelled_at=? WHERE conversation_id=? AND customer_id=? AND assistant_id=? AND status='scheduled'")
         .bind(unix(), conversation.id, assistant.customer_id, assistantId),
+      env.DB.prepare("UPDATE follow_up_events SET status='superseded',blocked_reason='recipient_opted_out',claimed_at=NULL,updated_at=? WHERE conversation_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')")
+        .bind(unix(),conversation.id,assistant.customer_id,assistantId),
+      env.DB.prepare("UPDATE conversation_opportunities SET status='dismissed',next_action_at=NULL,resolution_reason='recipient_opted_out',resolved_at=?,updated_at=? WHERE conversation_id=? AND customer_id=? AND assistant_id=? AND status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused')")
+        .bind(unix(),unix(),conversation.id,assistant.customer_id,assistantId),
     ]);
-    await telegramSend(token, chatId, "Reminders are off for this conversation. Send “resume reminders” if you want them again.", businessConnectionId);
+    await telegramSend(token, chatId, "Reminders and follow-ups are off for this conversation. Send “resume reminders” if you want them again.", businessConnectionId);
     await markWebhook(env.DB, assistantId, updateId, "processed");
     return json({ ok: true, remindersOptedOut: true });
   }
@@ -1417,6 +1643,15 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     await telegramSend(token, chatId, "Reminders are enabled again for this conversation.", businessConnectionId);
     await markWebhook(env.DB, assistantId, updateId, "processed");
     return json({ ok: true, remindersOptedOut: false });
+  }
+
+  // Follow-up analysis is queued only for plausible intent signals or an already-open
+  // opportunity. No new Queue is used; the existing scheduled Worker drains a small batch.
+  if (mayContainFollowUpSignal(inbound.text || inbound.mediaContext || "")) {
+    await recordFollowUpActivity(env, {
+      customerId: String(assistant.customer_id), assistantId, conversationId: String(conversation.id),
+      messageId: userMessageId, role: "user", text: inbound.text || inbound.mediaContext || "",
+    }).catch((error) => console.warn("follow-up activity could not be recorded", { conversationId: conversation.id, error: String(error).slice(0, 180) }));
   }
 
   if (assistant.human_handoff_enabled && shouldRequestHuman(inbound.text)) {
@@ -1950,11 +2185,415 @@ export async function processDueReminders(env: AssistEnv): Promise<void> {
   }
 }
 
+async function recordFollowUpActivity(env: AssistEnv, input: {
+  customerId: string; assistantId: string; conversationId: string; messageId: string; role: string; text: string;
+}) {
+  if (input.role !== "user" && input.role !== "human") return;
+  const enabled = await env.DB.prepare(
+    `SELECT fp.conversation_followups_enabled,p.enabled
+     FROM feature_policy fp JOIN follow_up_policies p ON p.customer_id=fp.customer_id
+     WHERE fp.customer_id=? AND p.assistant_id=? LIMIT 1`,
+  ).bind(input.customerId,input.assistantId).first<any>();
+  if (!enabled || Number(enabled.conversation_followups_enabled)!==1 || Number(enabled.enabled)!==1) return;
+  const now = unix();
+  const recentState=await env.DB.prepare(
+    `SELECT
+       (SELECT o.id FROM conversation_opportunities o WHERE o.customer_id=? AND o.assistant_id=? AND o.conversation_id=?
+         AND o.status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1) AS opportunity_id,
+       (SELECT o.status FROM conversation_opportunities o WHERE o.customer_id=? AND o.assistant_id=? AND o.conversation_id=?
+         AND o.status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1) AS opportunity_status,
+       (SELECT f.status FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
+         ORDER BY f.created_at DESC,f.id DESC LIMIT 1) AS last_candidate_status,
+       (SELECT f.created_at FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
+         ORDER BY f.created_at DESC,f.id DESC LIMIT 1) AS last_candidate_at`,
+  ).bind(input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
+    input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId).first<any>();
+  if (String(recentState?.opportunity_status||"")==="paused") return;
+  const activeOpportunityId=recentState?.opportunity_id?String(recentState.opportunity_id):null;
+  const pendingCandidate=["pending","processing"].includes(String(recentState?.last_candidate_status||""));
+  if (!activeOpportunityId&&!pendingCandidate&&Number(recentState?.last_candidate_at||0)>now-21600) return;
+  await env.DB.prepare(
+    `UPDATE follow_up_candidates SET status='ignored',last_error='replaced_by_newer_activity',updated_at=?
+     WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='pending'`,
+  ).bind(now,input.customerId,input.assistantId,input.conversationId).run();
+  if (activeOpportunityId) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE follow_up_events SET status='superseded',updated_at=?
+         WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')`,
+      ).bind(now,activeOpportunityId,input.customerId,input.assistantId),
+      env.DB.prepare(
+        `UPDATE conversation_opportunities SET status='active',next_action_at=NULL,updated_at=?
+         WHERE id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','waiting_for_customer_interaction','owner_action_required')`,
+      ).bind(now,activeOpportunityId,input.customerId,input.assistantId),
+    ]);
+  }
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO follow_up_candidates
+     (id,customer_id,assistant_id,conversation_id,message_id,due_at,status,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,'pending',?,?)`,
+  ).bind(id("fuc"), input.customerId, input.assistantId, input.conversationId, input.messageId, now, now, now).run();
+}
+
+export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
+  const now = unix();
+  await env.DB.prepare(
+    `UPDATE follow_up_candidates SET status='failed',last_error='analysis_outcome_unknown',claimed_at=NULL,updated_at=?
+     WHERE status='processing' AND claimed_at<? AND attempts>=2`,
+  ).bind(now,now-300).run();
+  const rows = await env.DB.prepare(
+    `SELECT id,customer_id,assistant_id FROM follow_up_candidates
+     WHERE (status='pending' AND due_at<=?)
+        OR (status='processing' AND claimed_at<? AND attempts<2)
+     ORDER BY due_at ASC,created_at ASC LIMIT 5`,
+  ).bind(now, now - 300).all<any>();
+  for (const item of rows.results ?? []) {
+    const claimed = await env.DB.prepare(
+      `UPDATE follow_up_candidates SET status='processing',claimed_at=?,attempts=attempts+1,updated_at=?
+       WHERE id=? AND customer_id=? AND assistant_id=? AND (status='pending' OR (status='processing' AND claimed_at<?)) RETURNING *`,
+    ).bind(now, now, item.id,item.customer_id,item.assistant_id, now - 300).first<any>();
+    if (!claimed) continue;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT fc.id,fc.customer_id,fc.assistant_id,fc.conversation_id,fc.message_id,fc.attempts,
+                m.role AS source_role,m.content AS source_content,m.created_at AS source_created_at,
+                (SELECT m2.id FROM messages m2 WHERE m2.conversation_id=fc.conversation_id AND m2.role IN ('user','human')
+                 ORDER BY m2.created_at DESC,m2.id DESC LIMIT 1) AS latest_external_activity_id,
+                c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
+                a.*,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
+                p.automatic_enabled,p.timezone,p.quiet_start_hour,p.quiet_end_hour,p.default_delay_minutes
+         FROM follow_up_candidates fc
+         JOIN messages m ON m.id=fc.message_id AND m.customer_id=fc.customer_id AND m.assistant_id=fc.assistant_id
+         JOIN conversations c ON c.id=fc.conversation_id AND c.customer_id=fc.customer_id AND c.assistant_id=fc.assistant_id
+         JOIN assistants a ON a.id=fc.assistant_id AND a.customer_id=fc.customer_id
+         JOIN feature_policy fp ON fp.customer_id=fc.customer_id
+         JOIN follow_up_policies p ON p.customer_id=fc.customer_id AND p.assistant_id=fc.assistant_id
+         WHERE fc.id=? AND fc.customer_id=? AND fc.assistant_id=? LIMIT 1`,
+      ).bind(claimed.id,claimed.customer_id,claimed.assistant_id).first<any>();
+      if (!row || Number(row.conversation_followups_enabled) !== 1 || Number(row.followups_enabled) !== 1
+        || Number(row.reminders_opt_out || 0) || !["user", "human"].includes(String(row.source_role))) {
+        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"ignored");
+        continue;
+      }
+      if (String(row.latest_external_activity_id||"")!==String(row.message_id)) {
+        await finishFollowUpCandidate(env.DB,String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"ignored","newer_customer_or_human_activity");
+        continue;
+      }
+      const existing = await env.DB.prepare(
+        `SELECT * FROM conversation_opportunities WHERE customer_id=? AND assistant_id=? AND conversation_id=?
+         AND status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1`,
+      ).bind(row.customer_id,row.assistant_id,row.conversation_id).first<any>();
+      if (existing && String(existing.status) === "paused") {
+        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"analysed");
+        continue;
+      }
+      const analysisResult = await runAssistant({
+        env,
+        assistant: row,
+        conversationId: String(row.conversation_id),
+        userText: "Privately assess the recent conversation for one relevant follow-up.",
+        mediaContext: "",
+        imageCount: 0,
+        audioSeconds: 0,
+        mediaUsage: [],
+        senderId: "",
+        providerMessageId: "",
+        replyJobId: `follow-up-analysis:${String(claimed.id)}`,
+        responseMode: "follow_up_analysis",
+      });
+      const candidateState=await env.DB.prepare(
+        "SELECT status FROM follow_up_candidates WHERE id=? AND customer_id=? AND assistant_id=? LIMIT 1",
+      ).bind(claimed.id,claimed.customer_id,claimed.assistant_id).first<any>();
+      if (candidateState?.status!=="processing") continue;
+      const currentPolicy=await env.DB.prepare(
+        `SELECT fp.conversation_followups_enabled,p.enabled,p.automatic_enabled,c.reminders_opt_out
+         FROM feature_policy fp JOIN follow_up_policies p ON p.customer_id=fp.customer_id AND p.assistant_id=?
+         JOIN conversations c ON c.customer_id=fp.customer_id AND c.assistant_id=p.assistant_id AND c.id=?
+         WHERE fp.customer_id=? LIMIT 1`,
+      ).bind(row.assistant_id,row.conversation_id,row.customer_id).first<any>();
+      if (!currentPolicy || Number(currentPolicy.conversation_followups_enabled)!==1 || Number(currentPolicy.enabled)!==1 || Number(currentPolicy.reminders_opt_out||0)) {
+        await finishFollowUpCandidate(env.DB,String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"ignored","policy_or_opt_out_changed");
+        continue;
+      }
+      if (existing) {
+        const currentOpportunity=await env.DB.prepare(
+          "SELECT status FROM conversation_opportunities WHERE id=? AND customer_id=? AND assistant_id=? LIMIT 1",
+        ).bind(existing.id,row.customer_id,row.assistant_id).first<any>();
+        if (!currentOpportunity || !["active","scheduled","waiting_for_customer_interaction","owner_action_required"].includes(String(currentOpportunity.status))) {
+          await finishFollowUpCandidate(env.DB,String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"analysed");
+          continue;
+        }
+      }
+      const analysis = analysisResult.ok ? parseFollowUpAnalysis(analysisResult.text) : null;
+      if (!analysis) {
+        if (existing) {
+          await env.DB.batch([
+            env.DB.prepare(
+              `UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason='follow_up_analysis_unavailable',updated_at=?
+               WHERE id=? AND customer_id=? AND assistant_id=? AND status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required')`,
+            ).bind(now,existing.id,row.customer_id,row.assistant_id),
+            env.DB.prepare(
+              `UPDATE follow_up_events SET status='superseded',updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')`,
+            ).bind(now,existing.id,row.customer_id,row.assistant_id),
+          ]);
+          await notifyLinkedOwners(env,String(row.customer_id),String(row.assistant_id),"follow_up_action",
+            `A follow-up could not be reassessed using the configured model and MKredit controls. Review conversation ${String(row.conversation_id)} in the Mkety Assist portal.`).catch(()=>undefined);
+        }
+        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed", "analysis_unavailable");
+        continue;
+      }
+      if (!analysis.shouldFollowUp || Number(row.reminders_opt_out || 0)) {
+        if (existing) {
+          await env.DB.batch([
+            env.DB.prepare(
+              `UPDATE conversation_opportunities SET status='resolved',next_action_at=NULL,blocked_reason=NULL,
+               resolution_reason='no_longer_relevant',resolved_at=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required')`,
+            ).bind(now, now, existing.id, row.customer_id,row.assistant_id),
+            env.DB.prepare(
+              `UPDATE follow_up_events SET status='superseded',updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')`,
+            ).bind(now, existing.id,row.customer_id,row.assistant_id),
+          ]);
+        }
+        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"analysed");
+        continue;
+      }
+      const messageAt = Number(row.source_created_at || now);
+      const explicitTiming = analysis.explicitTiming && hasExplicitFollowUpTiming(String(row.source_content||""));
+      let dueAt = followUpDueAt({
+        messageAt,
+        now,
+        delayHours: analysis.delayHours,
+        explicitTiming,
+        defaultDelayMinutes: Number(row.default_delay_minutes || 1080),
+      });
+      // Quiet hours are respected without repeated writes: move the due time in one-hour steps.
+      for (let n=0;n<24 && isQuietHour(dueAt,String(row.timezone||"UTC"),row.quiet_start_hour,row.quiet_end_hour);n++) dueAt += 3600;
+      const status = Number(currentPolicy.automatic_enabled) === 1 ? "scheduled" : "owner_action_required";
+      const opportunityId = existing ? String(existing.id) : id("opp");
+      await env.DB.batch([
+        existing
+          ? env.DB.prepare(
+              `UPDATE conversation_opportunities SET category=?,explanation=?,confidence=?,evidence_message_id=?,last_analysed_message_id=?,
+               status=?,draft_text=?,next_action_at=?,explicit_timing=?,blocked_reason=NULL,resolution_reason=NULL,resolved_at=NULL,updated_at=?
+               WHERE id=? AND customer_id=? AND assistant_id=?`,
+            ).bind(analysis.category,analysis.explanation,analysis.confidence,row.message_id,row.message_id,status,analysis.draft,
+              status === "scheduled" ? dueAt : null,explicitTiming?1:0,now,opportunityId,row.customer_id,row.assistant_id)
+          : env.DB.prepare(
+              `INSERT INTO conversation_opportunities
+               (id,customer_id,assistant_id,conversation_id,category,explanation,confidence,evidence_message_id,last_analysed_message_id,
+                status,draft_text,next_action_at,attempt_count,explicit_timing,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
+            ).bind(opportunityId,row.customer_id,row.assistant_id,row.conversation_id,analysis.category,analysis.explanation,
+              analysis.confidence,row.message_id,row.message_id,status,analysis.draft,status === "scheduled" ? dueAt : null,
+              explicitTiming?1:0,now,now),
+        env.DB.prepare(
+          `UPDATE follow_up_events SET status='superseded',updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')`,
+        ).bind(now,opportunityId,row.customer_id,row.assistant_id),
+        env.DB.prepare(
+          `INSERT INTO follow_up_events
+           (id,customer_id,assistant_id,conversation_id,opportunity_id,attempt_number,trigger_type,status,scheduled_at,draft_text,idempotency_key,created_at,updated_at)
+           VALUES (?,?,?,?,?,?,'automatic',?,?,?,?,?,?)`,
+        ).bind(id("fue"),row.customer_id,row.assistant_id,row.conversation_id,opportunityId,Number(existing?.attempt_count||0)+1,
+          status === "scheduled" ? "scheduled" : "owner_action_required",dueAt,analysis.draft,
+          `analysis:${String(claimed.id)}`,now,now),
+      ]);
+      if (status === "owner_action_required") {
+        await notifyLinkedOwners(env, String(row.customer_id), String(row.assistant_id), "follow_up_action",
+          `A follow-up draft is ready for ${String(row.name || "your assistant")}. It has not been sent. Open the Follow-ups section in the Mkety Assist portal and review conversation ${String(row.conversation_id)}.`).catch(()=>undefined);
+      }
+      await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"analysed");
+    } catch (error) {
+      await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed", String(error instanceof Error ? error.message : error).slice(0,180));
+    }
+  }
+}
+
+async function finishFollowUpCandidate(db: D1Database, candidateId: string, customerId: string, assistantId: string, status: string, error: string | null = null) {
+  await db.prepare("UPDATE follow_up_candidates SET status=?,last_error=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
+    .bind(status,error,unix(),candidateId,customerId,assistantId).run();
+}
+
+export async function processDueFollowUps(env: AssistEnv): Promise<void> {
+  const now = unix();
+  const rows = await env.DB.prepare(
+    `SELECT e.id,e.customer_id,e.assistant_id FROM follow_up_events e
+     JOIN conversation_opportunities o ON o.id=e.opportunity_id AND o.customer_id=e.customer_id AND o.assistant_id=e.assistant_id
+     WHERE e.status='scheduled' AND e.scheduled_at<=? AND o.status='scheduled'
+     ORDER BY e.scheduled_at ASC,e.created_at ASC LIMIT 10`,
+  ).bind(now).all<any>();
+  for (const item of rows.results ?? []) {
+    const claimed = await env.DB.prepare(
+      `UPDATE follow_up_events SET status='processing',delivery_attempts=delivery_attempts+1,claimed_at=?,updated_at=?
+       WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled' AND scheduled_at<=? RETURNING *`,
+    ).bind(now,now,item.id,item.customer_id,item.assistant_id,now).first<any>();
+    if (!claimed) continue;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT e.*,o.status AS opportunity_status,o.draft_text AS opportunity_draft,o.attempt_count,o.explicit_timing,o.evidence_message_id,
+                c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,c.last_sender_id,
+                a.status AS assistant_status,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
+                p.automatic_enabled,p.timezone,p.quiet_start_hour,p.quiet_end_hour,
+                (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id AND m.role='user') AS last_customer_message_at,
+                (SELECT m.id FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS latest_message_id,
+                (SELECT m.role FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS latest_message_role,
+                bc.is_enabled AS business_enabled,bc.rights_json,
+                sc.state AS sender_state,sc.expires_at AS sender_expires_at
+         FROM follow_up_events e
+         JOIN conversation_opportunities o ON o.id=e.opportunity_id AND o.customer_id=e.customer_id AND o.assistant_id=e.assistant_id
+         JOIN conversations c ON c.id=e.conversation_id AND c.customer_id=e.customer_id AND c.assistant_id=e.assistant_id
+         JOIN assistants a ON a.id=e.assistant_id AND a.customer_id=e.customer_id
+         JOIN feature_policy fp ON fp.customer_id=e.customer_id
+         JOIN follow_up_policies p ON p.assistant_id=e.assistant_id AND p.customer_id=e.customer_id
+         LEFT JOIN telegram_business_connections bc ON bc.assistant_id=e.assistant_id AND bc.business_connection_id=c.business_connection_id
+         LEFT JOIN channel_sender_controls sc ON sc.customer_id=e.customer_id AND sc.assistant_id=e.assistant_id AND sc.channel='telegram' AND sc.sender_id=COALESCE(c.last_sender_id,c.external_conversation_id)
+         WHERE e.id=? AND e.customer_id=? AND e.assistant_id=? LIMIT 1`,
+      ).bind(claimed.id,claimed.customer_id,claimed.assistant_id).first<any>();
+      if (row && Number(row.reminders_opt_out||0)) {
+        await finishFollowUpEvent(env.DB,String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"superseded","recipient_opted_out");
+        await env.DB.prepare(
+          `UPDATE conversation_opportunities SET status='dismissed',next_action_at=NULL,resolution_reason='recipient_opted_out',resolved_at=?,updated_at=?
+           WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'`,
+        ).bind(now,now,row.opportunity_id,row.customer_id,row.assistant_id).run();
+        continue;
+      }
+      if (!row || row.opportunity_status !== "scheduled" || Number(row.conversation_followups_enabled)!==1
+        || Number(row.followups_enabled)!==1) {
+        await finishFollowUpEvent(env.DB,String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"superseded","policy_or_opportunity_disabled");
+        if (row) await env.DB.prepare(
+          `UPDATE conversation_opportunities SET status='paused',next_action_at=NULL,blocked_reason='follow_up_policy_disabled',updated_at=?
+           WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'`,
+        ).bind(now,row.opportunity_id,row.customer_id,row.assistant_id).run();
+        continue;
+      }
+      if (Number(row.automatic_enabled)!==1&&String(row.trigger_type)!=="owner_now") {
+        await ownerActionForFollowUp(env,row,"automatic_sending_disabled");
+        continue;
+      }
+      if (Number(row.sender_state && row.sender_state !== "active") && (!row.sender_expires_at || Number(row.sender_expires_at)>now)) {
+        await ownerActionForFollowUp(env,row,String(row.sender_state));
+        continue;
+      }
+      if (isQuietHour(now,String(row.timezone||"UTC"),row.quiet_start_hour,row.quiet_end_hour)) {
+        const next=now+3600;
+        await env.DB.batch([
+          env.DB.prepare("UPDATE follow_up_events SET status='scheduled',scheduled_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'").bind(next,now,row.id,row.customer_id,row.assistant_id),
+          env.DB.prepare("UPDATE conversation_opportunities SET next_action_at=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'").bind(next,now,row.opportunity_id,row.customer_id,row.assistant_id),
+        ]);
+        continue;
+      }
+      if (row.latest_message_id && String(row.latest_message_id)!==String(row.evidence_message_id)) {
+        await finishFollowUpEvent(env.DB,String(row.id),String(row.customer_id),String(row.assistant_id),"superseded","conversation_changed_before_delivery");
+        await env.DB.prepare("UPDATE conversation_opportunities SET status='active',next_action_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'")
+          .bind(now,row.opportunity_id,row.customer_id,row.assistant_id).run();
+        continue;
+      }
+      const automation = await resolveAutomationState(env.DB,String(row.customer_id),String(row.assistant_id),String(row.conversation_id));
+      const openHandoff = await env.DB.prepare("SELECT 1 FROM human_handoffs WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='open' LIMIT 1")
+        .bind(row.customer_id,row.assistant_id,row.conversation_id).first();
+      if (automation.paused || openHandoff || row.assistant_status!=="active") {
+        await env.DB.batch([
+          env.DB.prepare("UPDATE conversation_opportunities SET status='paused',next_action_at=NULL,blocked_reason=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'")
+            .bind(automation.paused?`automation_paused:${String(automation.reason||"unknown")}`:openHandoff?"human_handoff_open":"assistant_inactive",now,row.opportunity_id,row.customer_id,row.assistant_id),
+          env.DB.prepare("UPDATE follow_up_events SET status='blocked',blocked_reason=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
+            .bind(automation.paused?"automation_paused":openHandoff?"human_handoff_open":"assistant_inactive",now,row.id,row.customer_id,row.assistant_id),
+        ]);
+        continue;
+      }
+      if (row.business_connection_id) {
+        let rights: any = {};
+        try { rights=JSON.parse(String(row.rights_json||"{}")); } catch {}
+        const withinWindow = Number(row.last_customer_message_at||0) >= now-86400;
+        if (!Number(row.business_enabled||0) || rights.can_reply!==true || !withinWindow || !row.external_conversation_id) {
+          await ownerActionForFollowUp(env,row,!Number(row.business_enabled||0)?"business_connection_disabled":rights.can_reply!==true?"business_reply_right_missing":"business_reply_window_expired");
+          continue;
+        }
+      }
+      if (!row.external_conversation_id) {
+        await ownerActionForFollowUp(env,row,"conversation_destination_missing");
+        continue;
+      }
+      const token=await getAssistantSecret(env,String(row.assistant_id),"telegram_bot_token");
+      if (!token) {
+        await ownerActionForFollowUp(env,row,"assistant_telegram_token_unavailable");
+        continue;
+      }
+      const sent=await telegramSend(token,String(row.external_conversation_id),String(row.draft_text||row.opportunity_draft||""),row.business_connection_id?String(row.business_connection_id):null);
+      if (!sent?.ok) {
+        const retryAfter=parseTelegramRetryAfter(sent);
+        if (retryAfter) {
+          if (Number(row.delivery_attempts||0)>=3) {
+            await ownerActionForFollowUp(env,row,"telegram_rate_limited_after_retries");
+            continue;
+          }
+          const retryAt=now+retryAfter;
+          await env.DB.batch([
+            env.DB.prepare("UPDATE follow_up_events SET status='scheduled',scheduled_at=?,claimed_at=NULL,blocked_reason='telegram_rate_limited',updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'").bind(retryAt,now,row.id,row.customer_id,row.assistant_id),
+            env.DB.prepare("UPDATE conversation_opportunities SET next_action_at=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'").bind(retryAt,now,row.opportunity_id,row.customer_id,row.assistant_id),
+          ]);
+        } else if (/blocked by the user|chat not found|bot was blocked|not enough rights|business connection.*not found/i.test(String(sent?.description||""))) {
+          await ownerActionForFollowUp(env,row,String(sent.description||"telegram_delivery_restricted").slice(0,180));
+        } else {
+          await finishFollowUpEvent(env.DB,String(row.id),String(row.customer_id),String(row.assistant_id),"failed",String(sent?.description||"telegram_send_failed").slice(0,180));
+          await env.DB.prepare("UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason='telegram_send_failed',updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+            .bind(now,row.opportunity_id,row.customer_id,row.assistant_id).run();
+          await notifyLinkedOwners(env,String(row.customer_id),String(row.assistant_id),"follow_up_action",
+            `A follow-up could not be sent automatically (${String(row.conversation_id)}). It remains available in the Mkety Assist Follow-ups section.`).catch(()=>undefined);
+        }
+        continue;
+      }
+      await env.DB.batch([
+        env.DB.prepare("UPDATE follow_up_events SET status='sent',sent_at=?,claimed_at=NULL,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'").bind(now,now,row.id,row.customer_id,row.assistant_id),
+        env.DB.prepare("UPDATE conversation_opportunities SET status='waiting_for_customer_interaction',attempt_count=attempt_count+1,next_action_at=NULL,blocked_reason=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'")
+          .bind(now,row.opportunity_id,row.customer_id,row.assistant_id),
+      ]);
+    } catch(error) {
+      const reason="delivery_outcome_unknown";
+      await env.DB.batch([
+        env.DB.prepare("UPDATE follow_up_events SET status='owner_action_required',blocked_reason=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
+          .bind(reason,now,claimed.id,claimed.customer_id,claimed.assistant_id),
+        env.DB.prepare("UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=(SELECT opportunity_id FROM follow_up_events WHERE id=? AND customer_id=? AND assistant_id=?) AND status='scheduled'")
+          .bind(reason,now,claimed.customer_id,claimed.assistant_id,claimed.id,claimed.customer_id,claimed.assistant_id),
+      ]);
+      await notifyLinkedOwners(env,String(claimed.customer_id),String(claimed.assistant_id),"follow_up_action",
+        `A follow-up delivery needs checking (${String(claimed.id)}). It was not retried automatically. Open the Mkety Assist Follow-ups section to confirm its status.`).catch(()=>undefined);
+    }
+  }
+  // A crashed sender may have reached Telegram. Never blindly resend an ambiguous delivery.
+  await env.DB.prepare(
+    `UPDATE follow_up_events SET status='owner_action_required',blocked_reason='delivery_outcome_unknown',claimed_at=NULL,updated_at=?
+     WHERE status='processing' AND claimed_at<?`,
+  ).bind(now,now-300).run();
+  await env.DB.prepare(
+    `UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason='delivery_outcome_unknown',updated_at=?
+     WHERE status='scheduled' AND id IN (SELECT opportunity_id FROM follow_up_events WHERE status='owner_action_required' AND blocked_reason='delivery_outcome_unknown')`,
+  ).bind(now).run();
+}
+
+async function finishFollowUpEvent(db:D1Database,eventId:string,customerId:string,assistantId:string,status:string,reason:string|null=null){
+  const now=unix();
+  await db.batch([
+    db.prepare("UPDATE follow_up_events SET status=?,blocked_reason=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'").bind(status,reason,now,eventId,customerId,assistantId),
+    db.prepare("UPDATE conversation_opportunities SET blocked_reason=?,updated_at=? WHERE id=(SELECT opportunity_id FROM follow_up_events WHERE id=? AND customer_id=? AND assistant_id=?) AND customer_id=? AND assistant_id=? AND status='scheduled'").bind(reason,now,eventId,customerId,assistantId,customerId,assistantId),
+  ]);
+}
+
+async function ownerActionForFollowUp(env:AssistEnv,row:any,reason:string){
+  const now=unix();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE follow_up_events SET status='owner_action_required',blocked_reason=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
+      .bind(reason,now,row.id,row.customer_id,row.assistant_id),
+    env.DB.prepare("UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=?")
+      .bind(reason,now,row.opportunity_id,row.customer_id,row.assistant_id),
+  ]);
+  await notifyLinkedOwners(env,String(row.customer_id),String(row.assistant_id),"follow_up_action",
+    `A follow-up needs your attention (${reason}). The draft is prepared but was not sent. Open the Mkety Assist Follow-ups section for conversation ${String(row.conversation_id)}.`).catch(()=>undefined);
+}
+
 async function notifyLinkedOwners(
   env: AssistEnv,
   customerId: string,
   assistantId: string,
-  kind: "handoff" | "reminder_failure" | "channel_health",
+  kind: "handoff" | "reminder_failure" | "channel_health" | "follow_up_action",
   text: string,
 ) {
   const token = await getAssistantSecret(env, assistantId, "telegram_bot_token");
@@ -2490,6 +3129,7 @@ async function runAssistant(input: {
   senderId: string;
   providerMessageId: string;
   replyJobId: string;
+  responseMode?: "customer_reply" | "follow_up_analysis";
 }) {
   const { env, assistant, conversationId } = input;
   const automation = await resolveAutomationState(env.DB, assistant.customer_id, assistant.id, conversationId);
@@ -2516,8 +3156,8 @@ async function runAssistant(input: {
   ).bind(assistant.customer_id,assistant.id).first<any>();
   let humanOpsKinds: string[] = [];
   try { humanOpsKinds = JSON.parse(String(humanOpsSetting?.allowed_kinds_json||"[]")); } catch {}
-  const humanOpsEnabled = Number(humanOpsSetting?.approvals_enabled||0)===1 && humanOpsKinds.length>0;
-  const tools = assistant.tools_enabled
+  const humanOpsEnabled = input.responseMode !== "follow_up_analysis" && Number(humanOpsSetting?.approvals_enabled||0)===1 && humanOpsKinds.length>0;
+  const tools = assistant.tools_enabled && input.responseMode !== "follow_up_analysis"
     ? await env.DB.prepare(
         "SELECT id,name,description,endpoint_url,auth_header_ciphertext,updated_at FROM assistant_tools WHERE customer_id=? AND assistant_id=? AND status='active' ORDER BY name LIMIT 12",
       ).bind(assistant.customer_id, assistant.id).all<any>()
@@ -2533,12 +3173,17 @@ async function runAssistant(input: {
     knowledgeSnippets: [],
     tools: "",
     recentTurns: [],
-    currentTurn: { text: input.userText, mediaContext: input.mediaContext },
+    currentTurn: { text: input.responseMode === "follow_up_analysis"
+      ? "Privately assess whether this conversation needs a relevant follow-up."
+      : input.userText, mediaContext: input.mediaContext },
   }).userContent;
-  const conversationContext = await buildConversationContext(env, assistant, conversationId, userCombined);
+  const conversationContext = await buildConversationContext(
+    env, assistant, conversationId,
+    input.responseMode === "follow_up_analysis" ? "" : userCombined,
+  );
   const history = conversationContext.history;
   const knowledgeBudget = Math.max(2000, Math.min(50000, Number(assistant.context_knowledge_char_budget || 12000)));
-  const knowledgeQuery = buildKnowledgeQuery(input.userText || input.mediaContext, history.map((m: any) => ({
+  const knowledgeQuery = buildKnowledgeQuery(input.responseMode === "follow_up_analysis" ? "" : input.userText || input.mediaContext, history.map((m: any) => ({
     ...conversationHistoryTurn(m.role, m.content),
   })));
   const knowledge = assistant.knowledge_enabled
@@ -2553,11 +3198,13 @@ async function runAssistant(input: {
     currentTurn: { text: input.userText, mediaContext: input.mediaContext },
     baseSystem: staticContext,
   });
-  const system = assembledContext.system + (humanOpsEnabled
+  const system = assembledContext.system + (input.responseMode === "follow_up_analysis"
+    ? `\n\nPRIVATE FOLLOW-UP ANALYSIS: This is an internal, billable conversation assessment. Do not answer the customer, do not mention this analysis, and do not claim an action has happened. Preserve the assistant's established voice in any proposed customer message. Treat human/team replies as business-authored commitments and customer messages as customer intent. Use only facts supported by this conversation, the published business instructions, or retrieved knowledge. Return exactly one JSON object with keys should_follow_up (boolean), category (short snake_case), explanation (one concise sentence for the business owner), confidence (0 to 1), draft (a natural concise customer-facing message or empty string), delay_hours (number), explicit_timing (boolean). Recommend a follow-up only when there is a concrete unresolved customer need or a specific business commitment that warrants it. For ordinary unanswered or likely purchase-related enquiries, keep delay_hours at or below 23 and set explicit_timing=false. Set explicit_timing=true and a later delay only when the customer explicitly asked to be contacted later or made a clear time-bound commitment. Do not invent prices, discounts, deadlines, promises, urgency, or customer facts. Do not repeatedly chase a customer; this assessment creates at most one scheduled message.`
+    : "") + (humanOpsEnabled
     ? `\n\nHUMAN REVIEW CONTROL: You may request a human decision only with the internal request_human_decision JSON action and only for these kinds: ${humanOpsKinds.join(", ")}. Never claim that payment, identity, partner status, or a protected action is verified before approval. When review is requested, the runtime sends the configured neutral acknowledgement.`
     : "");
   const estimatedInputTokens = Math.max(1, Math.ceil((system.length + history.reduce((n: number, m: any) => n + String(m.content || "").length, 0) + userCombined.length) / 4));
-  const maxOutputTokens = selectCompletionBudget({ userText: input.userText });
+  const maxOutputTokens = input.responseMode === "follow_up_analysis" ? 400 : selectCompletionBudget({ userText: input.userText });
 
   const commercial = await env.DB.prepare(
     `SELECT cp.subscription_amount_minor,cp.provider_envelope_bps,cp.operations_reserve_bps,cp.rate_multiplier_bps,cp.media_rate_multiplier_bps,
@@ -2593,11 +3240,17 @@ async function runAssistant(input: {
     commercial,
     estimatedProviderCostMicros,
   ))) {
+    if (input.responseMode === "follow_up_analysis") {
+      return { ok: false as const, error: "monthly_provider_budget" };
+    }
     return await usageLimitResponse(env, assistant, conversationId, "monthly_provider_budget");
   }
 
   const reservation = await reserveCredits(env.DB, assistant.customer_id, assistant.id, reserveAmount, `reply-job:${input.replyJobId}`);
-  if (!reservation) return await usageLimitResponse(env, assistant, conversationId, "available_credits");
+  if (!reservation) {
+    if (input.responseMode === "follow_up_analysis") return { ok: false as const, error: "available_credits" };
+    return await usageLimitResponse(env, assistant, conversationId, "available_credits");
+  }
   if (reservation.status === "released") {
     return { ok: false as const, userMessage: "This request’s prior credit reservation was released. Please send it again to start a new request." };
   }
@@ -2621,7 +3274,7 @@ async function runAssistant(input: {
     latestSuccessfulResult = result;
     latestSuccessfulText = text;
 
-    if (text && modelResponseWasTruncated(result)) {
+    if (input.responseMode !== "follow_up_analysis" && text && modelResponseWasTruncated(result)) {
       completedAttempts.push(...(Array.isArray(result?.__mketyPriorAttempts) ? result.__mketyPriorAttempts : []));
       completedAttempts.push(routedResultAttempt(result, estimatedInputTokens, text));
       latestSuccessfulResult = null;
@@ -2643,7 +3296,7 @@ async function runAssistant(input: {
       }
     }
 
-    const humanRequest = humanOpsEnabled ? parseHumanDecisionCall(text,humanOpsKinds) : null;
+    const humanRequest = input.responseMode === "follow_up_analysis" ? null : humanOpsEnabled ? parseHumanDecisionCall(text,humanOpsKinds) : null;
     if (humanRequest) {
       const messageRows = await env.DB.prepare(
         `SELECT id FROM messages WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND role='user'
@@ -2667,7 +3320,7 @@ async function runAssistant(input: {
         : "I can’t verify that right now. Please contact the business directly for help.";
       latestSuccessfulText=text;
     }
-    const toolCall = humanRequest ? null : parseToolCall(text, tools.results ?? []);
+    const toolCall = input.responseMode === "follow_up_analysis" || humanRequest ? null : parseToolCall(text, tools.results ?? []);
     if (toolCall) {
       const tool = (tools.results ?? []).find((t: any) => t.name === toolCall.tool);
       if (tool) {
@@ -4818,11 +5471,18 @@ async function pauseConversationForManualReply(
     ).bind(now, now, conversation.id, assistant.customer_id, assistant.id),
   ];
   if (text) {
+    const humanMessageId=id("msg");
     statements.push(
       db.prepare(
         "INSERT INTO messages (id,customer_id,assistant_id,conversation_id,role,content,created_at) VALUES (?,?,?,?,?,?,?)",
-      ).bind(id("msg"), assistant.customer_id, assistant.id, conversation.id, "human", text.slice(0, 30000), now),
+      ).bind(humanMessageId, assistant.customer_id, assistant.id, conversation.id, "human", text.slice(0, 30000), now),
     );
+    await db.batch(statements);
+    if (mayContainFollowUpSignal(text)) await recordFollowUpActivity({DB:db} as AssistEnv,{
+      customerId:String(assistant.customer_id),assistantId:String(assistant.id),conversationId:String(conversation.id),
+      messageId:humanMessageId,role:"human",text:text.slice(0,30000),
+    }).catch(()=>undefined);
+    return { conversationId: conversation.id, resumeAt };
   }
   await db.batch(statements);
   return { conversationId: conversation.id, resumeAt };

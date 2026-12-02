@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
+import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
 import { finishOperatorOidc, startOperatorOidc } from "./operator-oidc";
 import { renderCustomerPortal, renderOperatorPortal } from "./ui";
 import { customerUsageProjection } from "./billing/metering";
@@ -167,8 +167,10 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); });
     await Promise.all([
       processDueReminders(env),
+      processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env),
       inspectStaleAttemptProjections(env),
@@ -1349,6 +1351,7 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
         human_handoff_enabled=COALESCE(?,human_handoff_enabled),
         tools_enabled=COALESCE(?,tools_enabled),
         vm_models_enabled=COALESCE(?,vm_models_enabled),
+        conversation_followups_enabled=COALESCE(?,conversation_followups_enabled),
         max_assistants=COALESCE(?,max_assistants),
         updated_at=? WHERE customer_id=?`)
         .bind(
@@ -1356,6 +1359,7 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
           nullableBoolInt(body.voiceEnabled), nullableBoolInt(body.knowledgeEnabled),
           nullableBoolInt(body.remindersEnabled), nullableBoolInt(body.humanHandoffEnabled),
           nullableBoolInt(body.toolsEnabled), nullableBoolInt(body.vmModelsEnabled),
+          nullableBoolInt(body.conversationFollowupsEnabled),
           nullableInt(body.maxAssistants), now, customerId,
         ),
       env.DB.prepare("INSERT INTO audit_events (id,actor_type,customer_id,action,target_type,target_id,created_at) VALUES (?,?,?,?,?,?,?)")
