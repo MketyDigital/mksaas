@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  followUpDueAt,
+  hasExplicitFollowUpTiming,
+  isFollowUpOptOut,
+  mayContainFollowUpSignal,
+  parseFollowUpAnalysis,
+  parseTelegramRetryAfter,
+} from "../src/conversation/followups.ts";
+
+test("the prefilter catches plausible intent and opt-out without deciding opportunity itself", () => {
+  assert.equal(mayContainFollowUpSignal("Could you send me the course price?"), true);
+  assert.equal(mayContainFollowUpSignal("Thanks for the quick reply."), false);
+  assert.equal(isFollowUpOptOut("Please don't contact me about this again."), true);
+  assert.equal(isFollowUpOptOut("Can you explain how I can stop a subscription?"), false);
+});
+
+test("explicit later timing is required to exceed the 24-hour default cap", () => {
+  const later = parseFollowUpAnalysis(JSON.stringify({
+    should_follow_up: true, category: "purchase_interest", explanation: "The customer asked to be contacted next week.",
+    confidence: 0.9, draft: "As requested, I’m following up about the quote.", delay_hours: 168, explicit_timing: true,
+  }));
+  assert.equal(later?.delayHours, 168);
+  assert.equal(hasExplicitFollowUpTiming("Please remind me next week."), true);
+
+  const notExplicit = parseFollowUpAnalysis(JSON.stringify({
+    should_follow_up: true, category: "purchase_interest", explanation: "The customer asked for a quote.",
+    confidence: 0.9, draft: "Would you like to talk through the quote?", delay_hours: 168, explicit_timing: false,
+  }));
+  assert.equal(notExplicit?.delayHours, 23);
+  assert.equal(followUpDueAt({ messageAt: 1_000, now: 1_000, delayHours: 168, explicitTiming: false, defaultDelayMinutes: 1080 }), 1_000 + 1439 * 60);
+});
+
+test("invalid and low-confidence analyses fail closed; Telegram retry_after is bounded", () => {
+  assert.equal(parseFollowUpAnalysis("not json"), null);
+  assert.equal(parseFollowUpAnalysis(JSON.stringify({
+    should_follow_up: true, confidence: 0.2, draft: "Hello", explanation: "maybe", delay_hours: 3,
+  })), null);
+  assert.equal(parseTelegramRetryAfter({ parameters: { retry_after: 12 } }), 12);
+  assert.equal(parseTelegramRetryAfter({ parameters: { retry_after: 999_999 } }), 86_400);
+  assert.equal(parseTelegramRetryAfter({}), null);
+});
