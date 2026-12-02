@@ -803,7 +803,7 @@ export async function handleRuntimeApi(
     if (!assistantId) {
       const rows=await env.DB.prepare(
         `SELECT a.id AS assistant_id,COALESCE(p.enabled,0) AS enabled,COALESCE(p.automatic_enabled,0) AS automatic_enabled,
-                COALESCE(p.timezone,'UTC') AS timezone,p.quiet_start_hour,p.quiet_end_hour,
+                
                 COALESCE(p.default_delay_minutes,1080) AS default_delay_minutes,
                 COALESCE(fp.conversation_followups_enabled,0) AS entitled
          FROM assistants a JOIN feature_policy fp ON fp.customer_id=a.customer_id
@@ -815,14 +815,14 @@ export async function handleRuntimeApi(
     await assertAssistant(env.DB,customer.customerId,assistantId);
     const result=await env.DB.prepare(
       `SELECT COALESCE(p.enabled,0) AS enabled,COALESCE(p.automatic_enabled,0) AS automatic_enabled,
-              COALESCE(p.timezone,'UTC') AS timezone,p.quiet_start_hour,p.quiet_end_hour,
+              
               COALESCE(p.default_delay_minutes,1080) AS default_delay_minutes,
               COALESCE(fp.conversation_followups_enabled,0) AS entitled
        FROM assistants a JOIN feature_policy fp ON fp.customer_id=a.customer_id
        LEFT JOIN follow_up_policies p ON p.assistant_id=a.id AND p.customer_id=a.customer_id
        WHERE a.id=? AND a.customer_id=? LIMIT 1`,
     ).bind(assistantId,customer.customerId).first<any>();
-    return json({ policy: result || {enabled:0,automatic_enabled:0,timezone:"UTC",default_delay_minutes:1080,entitled:0} });
+    return json({ policy: result || {enabled:0,automatic_enabled:0,default_delay_minutes:1080,entitled:0} });
   }
 
   if (url.pathname === "/api/follow-up-policy" && request.method === "PATCH") {
@@ -833,24 +833,24 @@ export async function handleRuntimeApi(
     const entitled=await env.DB.prepare("SELECT conversation_followups_enabled FROM feature_policy WHERE customer_id=? LIMIT 1")
       .bind(customer.customerId).first<any>();
     if (Number(entitled?.conversation_followups_enabled)!==1) return json({error:"follow_ups_not_enabled_for_customer"},403);
-    const timezone=String(body.timezone||"UTC").trim().slice(0,64);
-    try { new Intl.DateTimeFormat("en-US",{timeZone:timezone}); } catch { return json({error:"invalid_timezone"},400); }
-    const start=body.quietStartHour==null?null:Number(body.quietStartHour),end=body.quietEndHour==null?null:Number(body.quietEndHour);
-    if ((start!==null&&(!Number.isInteger(start)||start<0||start>23))||(end!==null&&(!Number.isInteger(end)||end<0||end>23))) return json({error:"invalid_quiet_hours"},400);
+
+
+
+
     const delay=Math.max(60,Math.min(1439,Math.trunc(Number(body.defaultDelayMinutes||1080))));
     const now=unix();
     await env.DB.prepare(
-      `INSERT INTO follow_up_policies(assistant_id,customer_id,enabled,automatic_enabled,timezone,quiet_start_hour,quiet_end_hour,default_delay_minutes,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?)
+      `INSERT INTO follow_up_policies(assistant_id,customer_id,enabled,automatic_enabled,default_delay_minutes,updated_at)
+       VALUES (?,?,?,?,?,?)
        ON CONFLICT(assistant_id) DO UPDATE SET enabled=excluded.enabled,automatic_enabled=excluded.automatic_enabled,
-       timezone=excluded.timezone,quiet_start_hour=excluded.quiet_start_hour,quiet_end_hour=excluded.quiet_end_hour,
+
        default_delay_minutes=excluded.default_delay_minutes,updated_at=excluded.updated_at`,
-    ).bind(assistantId,customer.customerId,body.enabled?1:0,body.automaticEnabled?1:0,timezone,start,end,delay,now).run();
+    ).bind(assistantId,customer.customerId,body.enabled?1:0,body.automaticEnabled?1:0,delay,now).run();
     await env.DB.prepare(
       `INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at)
        VALUES (?,?,?,?,?,?,?,?,?)`,
     ).bind(id("aud"),"user",session.userId,customer.customerId,"follow_up.policy.updated","assistant",assistantId,
-      JSON.stringify({enabled:Boolean(body.enabled),automaticEnabled:Boolean(body.automaticEnabled),defaultDelayMinutes:delay,timezone}),now).run();
+      JSON.stringify({enabled:Boolean(body.enabled),automaticEnabled:Boolean(body.automaticEnabled),defaultDelayMinutes:delay}),now).run();
     return json({ok:true});
   }
 
@@ -2263,7 +2263,7 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
                  ) recent) AS recent_timing_context,
                 c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
                 a.*,a.status AS assistant_status,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
-                p.automatic_enabled,p.timezone,p.quiet_start_hour,p.quiet_end_hour,p.default_delay_minutes
+                p.automatic_enabled,p.default_delay_minutes
          FROM follow_up_candidates fc
          JOIN messages m ON m.id=fc.message_id AND m.customer_id=fc.customer_id AND m.assistant_id=fc.assistant_id
          JOIN conversations c ON c.id=fc.conversation_id AND c.customer_id=fc.customer_id AND c.assistant_id=fc.assistant_id
@@ -2372,10 +2372,10 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
         explicitTiming,
         defaultDelayMinutes: Number(row.default_delay_minutes || 1080),
       });
-      // Quiet hours are respected without repeated writes: move the due time in one-hour steps.
-      for (let n=0;n<24 && isQuietHour(dueAt,String(row.timezone||"UTC"),row.quiet_start_hour,row.quiet_end_hour);n++) dueAt += 3600;
-      const defaultWindowDeadline = messageAt + 86400;
-      const defaultWindowExpired = !explicitTiming && (now >= defaultWindowDeadline || dueAt > defaultWindowDeadline);
+
+
+
+      const defaultWindowExpired = missesDefaultFollowUpWindow(messageAt,now,dueAt,explicitTiming);
       const status = Number(currentPolicy.automatic_enabled) === 1 && !defaultWindowExpired ? "scheduled" : "owner_action_required";
       const blockedReason = defaultWindowExpired ? "default_follow_up_window_expired" : null;
       const opportunityId = existing ? String(existing.id) : id("opp");
@@ -2442,7 +2442,7 @@ export async function processDueFollowUps(env: AssistEnv): Promise<void> {
                 (SELECT m.created_at FROM messages m WHERE m.id=o.evidence_message_id AND m.customer_id=e.customer_id AND m.assistant_id=e.assistant_id LIMIT 1) AS evidence_message_at,
                 c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,c.last_sender_id,
                 a.status AS assistant_status,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
-                p.automatic_enabled,p.timezone,p.quiet_start_hour,p.quiet_end_hour,
+                p.automatic_enabled,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id AND m.role='user') AS last_customer_message_at,
                 (SELECT m.id FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS latest_message_id,
                 (SELECT m.role FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS latest_message_role,
@@ -2475,7 +2475,7 @@ export async function processDueFollowUps(env: AssistEnv): Promise<void> {
         ).bind(now,row.opportunity_id,row.customer_id,row.assistant_id).run();
         continue;
       }
-      const defaultWindowDeadline=Number(row.evidence_message_at||0)+86400;
+
       if (String(row.trigger_type)==="automatic"&&missesDefaultFollowUpWindow(Number(row.evidence_message_at||0),now,now,Number(row.explicit_timing)===1)) {
         await ownerActionForFollowUp(env,row,"default_follow_up_window_expired");
         continue;
@@ -2488,18 +2488,7 @@ export async function processDueFollowUps(env: AssistEnv): Promise<void> {
         await ownerActionForFollowUp(env,row,String(row.sender_state));
         continue;
       }
-      if (isQuietHour(now,String(row.timezone||"UTC"),row.quiet_start_hour,row.quiet_end_hour)) {
-        if (String(row.trigger_type)==="automatic"&&Number(row.explicit_timing)!==1&&Number(row.evidence_message_at||0)>0&&now+3600>defaultWindowDeadline) {
-          await ownerActionForFollowUp(env,row,"quiet_hours_exceed_default_follow_up_window");
-          continue;
-        }
-        const next=now+3600;
-        await env.DB.batch([
-          env.DB.prepare("UPDATE follow_up_events SET status='scheduled',scheduled_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'").bind(next,now,row.id,row.customer_id,row.assistant_id),
-          env.DB.prepare("UPDATE conversation_opportunities SET next_action_at=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'").bind(next,now,row.opportunity_id,row.customer_id,row.assistant_id),
-        ]);
-        continue;
-      }
+
       if (row.latest_message_id && String(row.latest_message_id)!==String(row.evidence_message_id)) {
         await finishFollowUpEvent(env.DB,String(row.id),String(row.customer_id),String(row.assistant_id),"superseded","conversation_changed_before_delivery");
         await env.DB.prepare("UPDATE conversation_opportunities SET status='active',next_action_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled'")
