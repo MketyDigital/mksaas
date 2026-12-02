@@ -2255,8 +2255,14 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
                 m.role AS source_role,m.content AS source_content,m.created_at AS source_created_at,
                 (SELECT m2.id FROM messages m2 WHERE m2.conversation_id=fc.conversation_id AND m2.role IN ('user','human')
                  ORDER BY m2.created_at DESC,m2.id DESC LIMIT 1) AS latest_external_activity_id,
+                (SELECT group_concat(recent.content,char(10)) FROM (
+                   SELECT substr(mt.content,1,400) AS content FROM messages mt
+                   WHERE mt.customer_id=fc.customer_id AND mt.assistant_id=fc.assistant_id
+                     AND mt.conversation_id=fc.conversation_id AND mt.role IN ('user','human','assistant')
+                   ORDER BY mt.created_at DESC,mt.id DESC LIMIT 20
+                 ) recent) AS recent_timing_context,
                 c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
-                a.*,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
+                a.*,a.status AS assistant_status,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
                 p.automatic_enabled,p.timezone,p.quiet_start_hour,p.quiet_end_hour,p.default_delay_minutes
          FROM follow_up_candidates fc
          JOIN messages m ON m.id=fc.message_id AND m.customer_id=fc.customer_id AND m.assistant_id=fc.assistant_id
@@ -2267,7 +2273,7 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
          WHERE fc.id=? AND fc.customer_id=? AND fc.assistant_id=? LIMIT 1`,
       ).bind(claimed.id,claimed.customer_id,claimed.assistant_id).first<any>();
       if (!row || Number(row.conversation_followups_enabled) !== 1 || Number(row.followups_enabled) !== 1
-        || Number(row.reminders_opt_out || 0) || !["user", "human"].includes(String(row.source_role))) {
+        || Number(row.reminders_opt_out || 0) || !["user", "human"].includes(String(row.source_role)) || String(row.assistant_status)!=="active") {
         await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"ignored");
         continue;
       }
@@ -2301,6 +2307,10 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
         "SELECT status FROM follow_up_candidates WHERE id=? AND customer_id=? AND assistant_id=? LIMIT 1",
       ).bind(claimed.id,claimed.customer_id,claimed.assistant_id).first<any>();
       if (candidateState?.status!=="processing") continue;
+      if ("paused" in analysisResult && analysisResult.paused) {
+        await finishFollowUpCandidate(env.DB,String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"ignored","automation_paused");
+        continue;
+      }
       const currentPolicy=await env.DB.prepare(
         `SELECT fp.conversation_followups_enabled,p.enabled,p.automatic_enabled,c.reminders_opt_out
          FROM feature_policy fp JOIN follow_up_policies p ON p.customer_id=fp.customer_id AND p.assistant_id=?
@@ -2354,7 +2364,7 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
         continue;
       }
       const messageAt = Number(row.source_created_at || now);
-      const explicitTiming = analysis.explicitTiming && hasExplicitFollowUpTiming(String(row.source_content||""));
+      const explicitTiming = analysis.explicitTiming && hasExplicitFollowUpTiming(String(row.recent_timing_context||row.source_content||""));
       let dueAt = followUpDueAt({
         messageAt,
         now,
