@@ -1,12 +1,12 @@
 # Mkety Assist — Conversation Intelligence & Automated Follow-Ups
 
-**Status:** Approved implementation plan; Assist-only implementation in progress
+**Status:** Implemented in PR #517 and merged; production release correction is in PR #518
 **Repository:** `MketyDigital/mksaas`  
 **Base branch:** `main`  
 **Feature branch:** `feat/assist-conversation-intelligence-followups`  
 **Application boundary:** `customer-apps/assist/` only  
 **Document owner:** Assist engineering  
-**Release posture:** Feature-flagged, staged rollout; no production deployment or merge authorised by this document
+**Release posture:** Follow-up entitlement and automatic sending remain default-off. The first guarded deploy applied migrations 0051–0052 and deployed the Worker, but inference acceptance failed on a retired Workers AI fallback. Migration 0053 and updated acceptance checks address that release blocker; verify the latest deployment workflow before any customer enablement.
 
 ---
 
@@ -650,14 +650,15 @@ The feature is ready for release only when:
 14. No unapproved paid dependency has been introduced.
 15. The full diff remains inside `customer-apps/assist/`.
 
-## 19. Next-session execution instruction
+## 19. Deployment and continuation
 
-Begin with Phase 0 against the latest branch state. Do not start by rewriting the reminder engine or changing Telegram integrations.
+PR #517 contains the Assist-only implementation. The first guarded production run deployed its Worker and applied migrations 0051–0052, but failed inference acceptance because one enabled fallback model had been retired and the Gemma vision probe returned no answer. The failure skipped the later health and proof steps.
 
-Produce a precise audit and file-by-file plan, then implement incrementally. Preserve existing Assist functionality and reuse its current infrastructure. If a new paid resource or out-of-boundary change appears necessary, stop and request approval with a costed explanation.
+PR #518 adds migration 0053 to disable that retired target and synchronize legacy route summaries. Its acceptance probe checks the configured global Workers AI routes and uses Gemma's supported non-thinking mode for vision. The latest `Mkety Assist Deploy` workflow run is authoritative for whether production acceptance completed.
 
-**Approved direction:** feature plan and implementation approach.  
-**Not authorised:** production deployment, remote migrations, merge to `main`, changes outside `customer-apps/assist/`, or provisioning additional paid resources.
+Keep customer entitlement, per-assistant analysis and automatic sending disabled until the privacy notice and authorization, controlled Telegram delivery cases, and D1/Worker/inference usage measurements are reviewed. Preserve the Assist-only boundary and reuse current infrastructure; do not add paid resources without approval.
+
+**Authorization:** The user explicitly authorized merging and running the guarded production deployment workflow on 2026-12-02. This authorization does not enable follow-ups for customer accounts or approve unrelated infrastructure changes.
 
 ---
 

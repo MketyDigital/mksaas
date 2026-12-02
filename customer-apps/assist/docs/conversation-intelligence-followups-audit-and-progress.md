@@ -2,7 +2,7 @@
 
 **Branch:** `feat/assist-conversation-intelligence-followups`  
 **Scope:** `customer-apps/assist/`  
-**Production state:** Not deployed; migration not applied remotely; feature remains disabled by default.
+**Production state:** PR #517 is merged. Its first guarded production run deployed the Worker and applied migrations 0051–0052, then failed inference acceptance on a retired Workers AI fallback and the Gemma vision probe. The health and final proof steps were skipped. Follow-up processing and automatic sending remain disabled by default. PR #518 retires the stale route and corrects the acceptance probe; the latest deployment run is the source of truth for release status.
 
 ## Existing system audit
 
@@ -30,6 +30,7 @@
 
 - `migrations/0051_conversation_followups.sql`
 - `migrations/0052_follow_up_owner_notifications.sql`
+- `migrations/0053_retire_deprecated_workers_ai_fallback.sql`
 - `src/conversation/followups.ts`
 - `src/runtime.ts`
 - `src/index.ts`
@@ -37,18 +38,17 @@
 - `scripts/follow-ups.test.mjs`
 - `scripts/follow-up-notifications.test.mjs`
 - `scripts/conversation-context.test.mjs`
+- `scripts/check-production-acceptance.mjs`
 - `docs/conversation-intelligence-followups-implementation-plan.md`
 - `docs/conversation-intelligence-followups-audit-and-progress.md`
 
-## Release gates still required
+## Release gates and customer activation
 
-- The current PR head passed all 217 unit tests, all 27 focused context/follow-up/notification tests, security isolation, production acceptance, Node syntax checks, `git diff --check`, and an in-memory SQLite application of all 53 migrations with zero foreign-key violations. The migration smoke check verified that `follow_up_action` is accepted by the owner preference table.
-- `npm run check:all`, operator UI parsing and TypeScript type-checking remain blocked because this checkout has no TypeScript package or `tsc` binary. Live conversation-quality validation requires `ASSIST_ACCEPTANCE_FILE`, which is not present. Wrangler is also unavailable, so no Worker dry-run was possible. No paid live inference or real Telegram delivery probe was run.
-- Before release, rerun the full checks with the repository's pinned dependencies and Wrangler, provide the conversation-quality acceptance fixture, and run controlled tests for credit exhaustion, unsupported routes, duplicate/concurrent scheduling, opt-out, new-message supersession, Telegram 429/blocked bot, Business rights loss/expiry, and reminder regression.
-- Add/verify the privacy disclosure and customer authorisation for conversation analysis and the configured AI provider before enabling the Operator entitlement for any customer.
-- Exercise model-credit exhaustion, unsupported route, duplicate webhook, concurrency, opt-out, new-message supersession, Telegram 429, blocked bot, Business rights loss, Business 24-hour expiry and existing-reminder regression in the Assist test environment.
-- Measure actual D1 rows read/written, Worker CPU, inference tokens and credit/provider-cost attribution from a controlled test. No account usage baseline is available in the repository snapshot.
-- Review the final Git diff on GitHub; do not merge, deploy or apply the migration remotely without separate authorisation.
+- PR #517 passed 217 Assist unit tests, security-isolation and production-acceptance contracts, hosted type-check/build/lint, and an in-memory smoke of the 53 migrations then present. Migrations 0051–0052 were applied by the first production run. Migration 0053 retires the expired fallback and synchronizes route summaries; acceptance probes test active configured Workers AI targets and Gemma vision output.
+- The local checkout has no TypeScript package or `tsc`, so local operator UI parsing and type-checking are unavailable. Hosted CI type-checks and parses the production bundle. The first production inference endpoint ran bounded provider probes and all four synthetic conversation cases passed, but the overall gate failed on the retired fallback and vision probe. No customer follow-up or real Telegram delivery probe was sent.
+- Before enabling the Operator entitlement for any customer, verify privacy disclosure and customer authorisation for conversation analysis and the configured AI provider. Keep customer entitlement, per-assistant analysis and automatic sending off until approved.
+- Before customer activation, exercise credit exhaustion, unsupported routes, duplicate webhook/concurrent scheduling, opt-out, new-message supersession, Telegram 429/blocked bot, Business rights loss/24-hour expiry, and reminder regression in the Assist test environment.
+- The user explicitly authorized merge and the guarded deployment workflow. Before enabling customer follow-ups, measure D1 reads/writes, Worker CPU, inference tokens, and MKredit/provider-cost attribution from a controlled test; the repository snapshot has no usage baseline.
 
 ## Known implementation limits to resolve before release
 
