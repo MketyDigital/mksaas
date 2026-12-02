@@ -557,10 +557,6 @@ export async function handleRuntimeApi(
         }
       }
       const now = unix();
-  await env.DB.prepare(
-    `UPDATE follow_up_candidates SET status='ignored',last_error='replaced_by_newer_activity',updated_at=?
-     WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='pending'`,
-  ).bind(now,input.customerId,input.assistantId,input.conversationId).run();
       await env.DB.prepare(
         `INSERT INTO knowledge_items
          (id,customer_id,collection_id,r2_key,title,mime_type,status,content_text,metadata_json,error_code,retry_count,created_at,updated_at)
