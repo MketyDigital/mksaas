@@ -215,3 +215,23 @@ test("testReasoningEffortScalesForComplexRequestsWithinProviderSupport", async (
   assert.equal(selectReasoningEffort({ provider: "openai", model: "gpt-5.1", userText: "A?" }), "low");
   assert.equal(selectReasoningEffort({ provider: "openai-compatible", model: "gpt-5.1", userText: "A? B?" }), null);
 });
+
+
+test("follow-up knowledge query is built from recent customer turns when there is no current turn", async () => {
+  const { buildKnowledgeQuery } = await getKnowledgeHelpers();
+  const query = buildKnowledgeQuery("", [
+    { role: "user", content: "Can you tell me the price of the blue backpack?" },
+    { role: "assistant", content: "I can check that for you." },
+    { role: "user", content: "I would like to order one." },
+  ]);
+  assert.match(query, /price of the blue backpack/i);
+  assert.match(query, /would like to order one/i);
+});
+
+test("follow-up analysis retrieves relevant knowledge with a 6000-character cap", async () => {
+  const runtime = await readFile(new URL("../src/runtime.ts", import.meta.url), "utf8");
+  const runAssistant = runtime.slice(runtime.indexOf("async function runAssistant"), runtime.indexOf("async function normalizeTelegramMessage"));
+  assert.match(runAssistant, /input\.responseMode === "follow_up_analysis"\s*\? Math\.min\(configuredKnowledgeBudget, 6000\)/);
+  assert.match(runAssistant, /buildKnowledgeQuery\(input\.responseMode === "follow_up_analysis" \? ""/);
+  assert.match(runAssistant, /assistant\.knowledge_enabled\s*\? await retrieveKnowledge/);
+});
