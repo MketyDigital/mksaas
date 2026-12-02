@@ -440,6 +440,7 @@ jobs:
           fi
           echo 'Selected SMTP provider test through ZITADEL succeeded.'
 
+      # Activation markers still pass through the SMTP test above; this step runs only after that test succeeds.
       - name: Create/update and activate selected provider
         if: steps.smtp.outputs.ready == 'true' && steps.smtp_test.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.activate_provider == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[zitadel-email-activate]')))
         shell: bash
