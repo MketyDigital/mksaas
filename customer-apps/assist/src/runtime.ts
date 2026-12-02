@@ -2000,7 +2000,7 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
         return { retry: true, delaySeconds };
       }
       responseFailure = String(response.error || "inference_failed").slice(0, 500);
-      responseText = response.userMessage;
+      responseText = response.userMessage || "I could not complete that request just now. Please try again shortly.";
     } else {
       responseText = response.text;
     }
