@@ -23,10 +23,11 @@ const settlementJournal = await read("src/billing/settlement-journal.ts");
 const inferenceSettlement = await read("src/billing/inference-settlement.ts");
 const reasoningProvider = await read("src/providers/reasoning.ts");
 const routeReadiness = await read("src/providers/route-readiness.ts");
-const [migration34, migration35, migration36] = await Promise.all([
+const [migration34, migration35, migration36, migration53] = await Promise.all([
   read("migrations/0034_idempotent_inference_attempts.sql"),
   read("migrations/0035_webhook_processing_lease.sql"),
   read("migrations/0036_assist_reasoning_reconciliation.sql"),
+  read("migrations/0053_retire_deprecated_workers_ai_fallback.sql"),
 ]);
 
 assert.match(index,/password_hash/);
@@ -73,8 +74,12 @@ assert.match(m27,/model_route_targets/);
 assert.match(m27,/provider_input_cost_micros_per_million/);
 assert.match(m28,/@cf\/google\/gemma-4-26b-a4b-it/);
 assert.match(m28,/@cf\/zai-org\/glm-5\.3-flash/);
-assert.match(index,/role: "primary", model: "@cf\/google\/gemma-4-26b-a4b-it"/);
-assert.match(index,/role: "fallback", model: "@cf\/zai-org\/glm-5\.3-flash"/);
+assert.match(index,/configuredWorkers/);
+assert.match(index,/workerVisionModels = configuredWorkers/);
+assert.match(index,/chat_template_kwargs: \{ enable_thinking: false \}/);
+assert.match(index,/ok: \/red\|square\/i\.test\(text\)/);
+assert.match(migration53,/SET enabled=0,updated_at=unixepoch\(\)/);
+assert.match(migration53,/provider_model='@cf\/zai-org\/glm-5\.3-flash'/);
 assert.match(runtime,/mediaRouteTargets/);
 assert.match(runtime,/mkety-media-vision/);
 assert.match(runtime,/mkety-media-speech/);

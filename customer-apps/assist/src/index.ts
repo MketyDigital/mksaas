@@ -420,16 +420,33 @@ function acceptanceText(result: any): string {
 async function handleInferenceAcceptance(request: Request, env: Env) {
   requireDeployProbe(request, env);
   const results: any[] = [];
+  const targetRows = await env.DB.prepare(
+    `SELECT t.scope_key,t.alias,t.position,t.provider,t.provider_model,t.provider_connection_id,t.enabled,
+            t.provider_input_cost_micros_per_million,t.provider_output_cost_micros_per_million,
+            pc.status AS provider_connection_status,pc.validated_at AS provider_connection_validated_at
+     FROM model_route_targets t LEFT JOIN provider_connections pc ON pc.id=t.provider_connection_id
+     ORDER BY t.scope_key,t.position`,
+  ).all<any>();
+  const configuredTargets = (targetRows.results ?? []).filter((target: any) =>
+    String(target.scope_key).startsWith("global:") && target.provider === "workers-ai" && Number(target.enabled) === 1
+  );
+  const configuredWorkers = (aliases: string[]) => [...new Set(configuredTargets
+    .filter((target: any) => aliases.includes(String(target.alias)))
+    .map((target: any) => String(target.provider_model).trim())
+    .filter(Boolean))].map((model) => ({ role: "configured", model }));
   const workerModels = [
-    { role: "primary", model: "@cf/google/gemma-4-26b-a4b-it" },
-    { role: "fallback", model: "@cf/zai-org/glm-5.3-flash" },
+    ...configuredWorkers(["mkety-fast", "mkety-smart", "mkety-reasoning"]),
   ];
+  const workerVisionModels = configuredWorkers(["mkety-vision", "mkety-media-vision"]);
+  const workerGenerationOptions = (model: string) => model === "@cf/google/gemma-4-26b-a4b-it"
+    ? { chat_template_kwargs: { enable_thinking: false } }
+    : { reasoning_effort: "low" };
   for (const worker of workerModels) {
     try {
       const output = await env.AI.run(worker.model, {
         messages: [{ role: "user", content: "Reply only with MKETY_ASSIST_READY" }],
         max_completion_tokens: 256,
-        reasoning_effort: "low",
+        ...workerGenerationOptions(worker.model),
       });
       const text = acceptanceText(output);
       results.push({ provider: "workers-ai", role: worker.role, model: worker.model, ok: text.length > 0, returnedText: text.slice(0,80) });
@@ -439,18 +456,18 @@ async function handleInferenceAcceptance(request: Request, env: Env) {
   }
 
   const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP8z0AaYCJR/aiGUQ1DSAMAQC4BH2bjRnMAAAAASUVORK5CYII=";
-  for (const worker of workerModels) {
+  for (const worker of workerVisionModels) {
     try {
       const output = await env.AI.run(worker.model, {
         messages: [{
           role: "user",
           content: [
-            { type: "text", text: "An image is attached. Reply with a short acknowledgement of the image." },
+            { type: "text", text: "What are the object's shape and color? Reply in two words." },
             { type: "image_url", image_url: { url: `data:image/png;base64,${tinyPng}` } },
           ],
         }],
         max_completion_tokens: 256,
-        reasoning_effort: "low",
+        ...workerGenerationOptions(worker.model),
       });
       const text = acceptanceText(output);
       const usage = output?.usage || output?.result?.usage || null;
@@ -458,7 +475,7 @@ async function handleInferenceAcceptance(request: Request, env: Env) {
         provider: "workers-ai-vision",
         role: worker.role,
         model: worker.model,
-        ok: text.length > 0,
+        ok: /red|square/i.test(text),
         returnedText: text.slice(0,80),
         usageAvailable: Boolean(usage),
       });
@@ -475,7 +492,7 @@ async function handleInferenceAcceptance(request: Request, env: Env) {
           { role: "user", content: "CUSTOMER MESSAGE: What is shown here?\nATTACHED IMAGE ANALYSIS: A small solid red square is visible.\nReply in one short sentence." },
         ],
         max_completion_tokens: 256,
-        reasoning_effort: "low",
+        ...workerGenerationOptions(worker.model),
       });
       const text = acceptanceText(output);
       results.push({
@@ -512,13 +529,6 @@ async function handleInferenceAcceptance(request: Request, env: Env) {
     results.push({ provider: row.provider, model: row.default_model, connectionStatus: row.status, reachable, ...probe });
   }
 
-  const targetRows = await env.DB.prepare(
-    `SELECT t.scope_key,t.alias,t.position,t.provider,t.provider_model,t.provider_connection_id,t.enabled,
-            t.provider_input_cost_micros_per_million,t.provider_output_cost_micros_per_million,
-            pc.status AS provider_connection_status,pc.validated_at AS provider_connection_validated_at
-     FROM model_route_targets t LEFT JOIN provider_connections pc ON pc.id=t.provider_connection_id
-     ORDER BY t.scope_key,t.position`,
-  ).all<any>();
   // Acceptance must use the same provider-derived estimates and modality floors
   // as runtime billing; the stored columns can be empty when a public offer is
   // the source of the effective rate.
@@ -564,7 +574,7 @@ async function handleInferenceAcceptance(request: Request, env: Env) {
   ) ?? routeTargets.find((target: any) =>
     ["mkety-smart","mkety-fast","mkety-reasoning"].includes(String(target.alias)) && Number(target.enabled) === 1
   );
-  const qualityModel = String(qualityTarget?.provider_model || workerModels[0].model);
+  const qualityModel = String(qualityTarget?.provider_model || workerModels[0]?.model || "unconfigured");
   const qualityProvider = String(qualityTarget?.provider || "workers-ai");
   const qualityInputCost = Number(qualityTarget?.provider_input_cost_micros_per_million || 0);
   const qualityOutputCost = Number(qualityTarget?.provider_output_cost_micros_per_million || 0);
@@ -603,9 +613,9 @@ async function handleInferenceAcceptance(request: Request, env: Env) {
     model: qualityModel,
     costRatesAvailable: qualityCostRatesAvailable,
   };
-  const workersOk = workerModels.every((worker) => results.some((item) => item.provider === "workers-ai" && item.model === worker.model && item.ok));
-  const workersVisionOk = workerModels.every((worker) => results.some((item) => item.provider === "workers-ai-vision" && item.model === worker.model && item.ok));
-  const workersImageReplyOk = workerModels.every((worker) => results.some((item) => item.provider === "workers-ai-image-reply" && item.model === worker.model && item.ok));
+  const workersOk = workerModels.length > 0 && workerModels.every((worker) => results.some((item) => item.provider === "workers-ai" && item.model === worker.model && item.ok));
+  const workersVisionOk = workerVisionModels.length > 0 && workerVisionModels.every((worker) => results.some((item) => item.provider === "workers-ai-vision" && item.model === worker.model && item.ok));
+  const workersImageReplyOk = workerModels.length > 0 && workerModels.every((worker) => results.some((item) => item.provider === "workers-ai-image-reply" && item.model === worker.model && item.ok));
   const azureOk = results.some((item) => item.provider === "azure-foundry" && (item.ok || item.reachable));
   const vertexOk = results.some((item) => item.provider === "vertex" && (item.ok || item.reachable));
   const ok = workersOk && workersVisionOk && workersImageReplyOk && azureOk && vertexOk && azureLunaTextOk && azureLunaVisionOk && conversationQualityResult.ok;
