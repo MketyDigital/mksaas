@@ -21,7 +21,7 @@ import { mediaUsageEconomics } from "./billing/media-economics";
 import { deriveCustomerBaseRates, deriveCustomerMediaBaseRates } from "./billing/provider-derived-pricing";
 import { prepareUsageLimitFollowup } from "./handoff/usage-limit-followup";
 import { processOwnerCreditAlertOutbox as processCreditAlertOutbox } from "./billing/credit-alerts";
-import { followUpDueAt, hasExplicitFollowUpTiming, isFollowUpOptOut, mayContainFollowUpSignal, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
+import { followUpDueAt, hasExplicitFollowUpTiming, isFollowUpOptOut, mayContainFollowUpSignal, missesDefaultFollowUpWindow, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
 import {
   RetryableInferenceError,
   claimModelCapacity,
@@ -2374,34 +2374,37 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
       });
       // Quiet hours are respected without repeated writes: move the due time in one-hour steps.
       for (let n=0;n<24 && isQuietHour(dueAt,String(row.timezone||"UTC"),row.quiet_start_hour,row.quiet_end_hour);n++) dueAt += 3600;
-      const status = Number(currentPolicy.automatic_enabled) === 1 ? "scheduled" : "owner_action_required";
+      const defaultWindowDeadline = messageAt + 86400;
+      const defaultWindowExpired = !explicitTiming && (now >= defaultWindowDeadline || dueAt > defaultWindowDeadline);
+      const status = Number(currentPolicy.automatic_enabled) === 1 && !defaultWindowExpired ? "scheduled" : "owner_action_required";
+      const blockedReason = defaultWindowExpired ? "default_follow_up_window_expired" : null;
       const opportunityId = existing ? String(existing.id) : id("opp");
       await env.DB.batch([
         existing
           ? env.DB.prepare(
               `UPDATE conversation_opportunities SET category=?,explanation=?,confidence=?,evidence_message_id=?,last_analysed_message_id=?,
-               status=?,draft_text=?,next_action_at=?,explicit_timing=?,blocked_reason=NULL,resolution_reason=NULL,resolved_at=NULL,updated_at=?
+               status=?,draft_text=?,next_action_at=?,explicit_timing=?,blocked_reason=?,resolution_reason=NULL,resolved_at=NULL,updated_at=?
                WHERE id=? AND customer_id=? AND assistant_id=?`,
             ).bind(analysis.category,analysis.explanation,analysis.confidence,row.message_id,row.message_id,status,analysis.draft,
-              status === "scheduled" ? dueAt : null,explicitTiming?1:0,now,opportunityId,row.customer_id,row.assistant_id)
+              status === "scheduled" ? dueAt : null,explicitTiming?1:0,blockedReason,now,opportunityId,row.customer_id,row.assistant_id)
           : env.DB.prepare(
               `INSERT INTO conversation_opportunities
                (id,customer_id,assistant_id,conversation_id,category,explanation,confidence,evidence_message_id,last_analysed_message_id,
-                status,draft_text,next_action_at,attempt_count,explicit_timing,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
+                status,draft_text,next_action_at,attempt_count,explicit_timing,blocked_reason,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`,
             ).bind(opportunityId,row.customer_id,row.assistant_id,row.conversation_id,analysis.category,analysis.explanation,
               analysis.confidence,row.message_id,row.message_id,status,analysis.draft,status === "scheduled" ? dueAt : null,
-              explicitTiming?1:0,now,now),
+              explicitTiming?1:0,blockedReason,now,now),
         env.DB.prepare(
           `UPDATE follow_up_events SET status='superseded',updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')`,
         ).bind(now,opportunityId,row.customer_id,row.assistant_id),
         env.DB.prepare(
           `INSERT INTO follow_up_events
-           (id,customer_id,assistant_id,conversation_id,opportunity_id,attempt_number,trigger_type,status,scheduled_at,draft_text,idempotency_key,created_at,updated_at)
-           VALUES (?,?,?,?,?,?,'automatic',?,?,?,?,?,?)`,
+           (id,customer_id,assistant_id,conversation_id,opportunity_id,attempt_number,trigger_type,status,scheduled_at,draft_text,idempotency_key,blocked_reason,created_at,updated_at)
+           VALUES (?,?,?,?,?,?,'automatic',?,?,?,?,?,?,?)`,
         ).bind(id("fue"),row.customer_id,row.assistant_id,row.conversation_id,opportunityId,Number(existing?.attempt_count||0)+1,
           status === "scheduled" ? "scheduled" : "owner_action_required",dueAt,analysis.draft,
-          `analysis:${String(claimed.id)}`,now,now),
+          `analysis:${String(claimed.id)}`,blockedReason,now,now),
       ]);
       if (status === "owner_action_required") {
         await notifyLinkedOwners(env, String(row.customer_id), String(row.assistant_id), "follow_up_action",
@@ -2436,6 +2439,7 @@ export async function processDueFollowUps(env: AssistEnv): Promise<void> {
     try {
       const row = await env.DB.prepare(
         `SELECT e.*,o.status AS opportunity_status,o.draft_text AS opportunity_draft,o.attempt_count,o.explicit_timing,o.evidence_message_id,
+                (SELECT m.created_at FROM messages m WHERE m.id=o.evidence_message_id AND m.customer_id=e.customer_id AND m.assistant_id=e.assistant_id LIMIT 1) AS evidence_message_at,
                 c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,c.last_sender_id,
                 a.status AS assistant_status,fp.conversation_followups_enabled,p.enabled AS followups_enabled,
                 p.automatic_enabled,p.timezone,p.quiet_start_hour,p.quiet_end_hour,
@@ -2471,6 +2475,11 @@ export async function processDueFollowUps(env: AssistEnv): Promise<void> {
         ).bind(now,row.opportunity_id,row.customer_id,row.assistant_id).run();
         continue;
       }
+      const defaultWindowDeadline=Number(row.evidence_message_at||0)+86400;
+      if (String(row.trigger_type)==="automatic"&&missesDefaultFollowUpWindow(Number(row.evidence_message_at||0),now,now,Number(row.explicit_timing)===1)) {
+        await ownerActionForFollowUp(env,row,"default_follow_up_window_expired");
+        continue;
+      }
       if (Number(row.automatic_enabled)!==1&&String(row.trigger_type)!=="owner_now") {
         await ownerActionForFollowUp(env,row,"automatic_sending_disabled");
         continue;
@@ -2480,6 +2489,10 @@ export async function processDueFollowUps(env: AssistEnv): Promise<void> {
         continue;
       }
       if (isQuietHour(now,String(row.timezone||"UTC"),row.quiet_start_hour,row.quiet_end_hour)) {
+        if (String(row.trigger_type)==="automatic"&&Number(row.explicit_timing)!==1&&Number(row.evidence_message_at||0)>0&&now+3600>defaultWindowDeadline) {
+          await ownerActionForFollowUp(env,row,"quiet_hours_exceed_default_follow_up_window");
+          continue;
+        }
         const next=now+3600;
         await env.DB.batch([
           env.DB.prepare("UPDATE follow_up_events SET status='scheduled',scheduled_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'").bind(next,now,row.id,row.customer_id,row.assistant_id),
