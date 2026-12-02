@@ -147,7 +147,7 @@ The engine should:
 1. Identify a genuine opportunity.
 2. Retrieve only the context needed for the decision.
 3. Generate a relevant, natural message using Assist's configured model route.
-4. Apply the Assistant's follow-up policy and timezone/quiet hours.
+4. Apply the Assistant's follow-up delay and any clear customer-requested or business-committed timing. Send at the scheduled time even when it falls within reminder quiet hours; existing reminder quiet-hour behavior remains unchanged.
 5. Schedule the next action.
 6. Reassess the opportunity and channel immediately before delivery.
 7. Deliver through the Assistant's existing eligible Telegram connection.
