@@ -350,7 +350,7 @@ export async function prepareFirstPartyMailTestRoutes(
       .set({ status: 'routing_ready', mxStatus: 'verified', updatedAt: new Date() })
       .where(eq(mailDomains.id, ingress.id));
 
-    const routeResults = await Promise.all(
+    const routeSettledResults = await Promise.allSettled(
       root.rows.map(
         async (
           mailbox,
@@ -407,6 +407,9 @@ export async function prepareFirstPartyMailTestRoutes(
         },
       ),
     );
+    const routeFailure = routeSettledResults.find((result) => result.status === 'rejected');
+    if (routeFailure?.status === 'rejected') throw routeFailure.reason;
+    const routeResults = routeSettledResults.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
     const routeError = routeResults.find((result) => result.status === 'error');
     if (routeError?.status === 'error') return fail(routeError.code);
     const prepared = routeResults
