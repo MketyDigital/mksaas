@@ -6,8 +6,8 @@ describe('first-party Zoho-to-Mail ingress aliases', () => {
       configuredTenantId: 'reserved-tenant',
       targetTenantId: 'reserved-tenant',
       mailboxAddress: 'support@mkety.com',
-      ingressDomain: 'mail.mkety.com',
-    })).toEqual({ ingressAddress: 'support@mail.mkety.com', mailboxAddress: 'support@mkety.com' });
+      ingressDomain: 'inbound-test.mkety.com',
+    })).toEqual({ ingressAddress: 'support@inbound-test.mkety.com', mailboxAddress: 'support@mkety.com' });
   });
 
   it.each([
@@ -22,7 +22,7 @@ describe('first-party Zoho-to-Mail ingress aliases', () => {
       configuredTenantId: 'reserved-tenant',
       targetTenantId: 'reserved-tenant',
       mailboxAddress: 'info@mkety.com',
-      ingressDomain: 'mail.mkety.com',
+      ingressDomain: 'inbound-test.mkety.com',
       ...override,
     };
     expect(resolveFirstPartyIngressAlias(input)).toBeNull();

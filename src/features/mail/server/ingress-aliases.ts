@@ -1,5 +1,5 @@
 const ROOT_DOMAIN = 'mkety.com';
-const FIRST_PARTY_INGRESS_DOMAIN = 'mail.mkety.com';
+const FIRST_PARTY_INGRESS_DOMAIN = 'inbound-test.mkety.com';
 
 export function resolveFirstPartyIngressAlias(input: {
   configuredTenantId: string;

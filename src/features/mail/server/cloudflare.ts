@@ -189,6 +189,11 @@ export async function getCloudflareEmailRoutingDns(zoneId:string){
   return Array.isArray(payload?.result)?payload.result as Array<{type?:string;name?:string;content?:string;priority?:number}>:[];
 }
 
+export async function getCloudflareDnsRecordsAtName(zoneId:string,name:string){
+  const payload=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(name)}&per_page=100`);
+  return Array.isArray(payload?.result)?payload.result as CloudflareDnsRecord[]:[];
+}
+
 export async function getPublicCloudflareDnsRecords(name:string,type:string){
   const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'},cache:'no-store'});
   if(!response.ok) throw new Error('Public DNS verification is unavailable.');

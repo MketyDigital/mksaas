@@ -8,7 +8,11 @@ import {
   removeFirstPartyMailTestRoutes,
   rollbackFirstPartyMailRootRouting,
 } from '@/features/mail/server/mail-cutover-actions';
-import { REQUIRED_ROOT_MAILBOXES } from '@/features/mail/server/mail-cutover-readiness';
+import {
+  FIRST_PARTY_MAIL_TEST_DOMAIN,
+  getFirstPartyMailTestLocalPart,
+  REQUIRED_ROOT_MAILBOXES,
+} from '@/features/mail/server/mail-cutover-readiness';
 import { getFirstPartyMailTenantId } from '@/features/mail/server/runtime-config';
 import { Button } from '@/shared/components/ui';
 import { db } from '@/shared/db/cloudflare';
@@ -53,7 +57,29 @@ const checks = [
   },
 ] as const;
 
-export async function FirstPartyMailCutoverPanel({ tenant }: { tenant: string }) {
+const testRouteFeedback: Record<string, string> = {
+  'test-domain': 'The isolated test domain could not be claimed in the first-party Mail workspace. No root DNS was changed.',
+  'test-domain-claimed': 'The isolated test domain is already assigned to another workspace, so setup stopped safely.',
+  'test-dns-conflict': 'DNS already contains a conflicting CNAME, NS, non-Cloudflare MX, or incompatible SPF record for the test subdomain. Resolve that subdomain conflict before retrying; root mail DNS was not targeted.',
+  'test-routing-provider': 'Cloudflare could not enable Email Routing for the isolated test subdomain. Check the Mail Cloudflare token permissions and Cloudflare Email Routing status, then retry.',
+  'test-dns-pending': 'Cloudflare has not published its expected MX records in the zone yet. Wait briefly, then click Prepare test routes again.',
+  'test-dns-propagating': 'Cloudflare created the test-subdomain MX records, but public DNS is not resolving them yet. Wait a few minutes, then click Prepare test routes again; no test addresses were activated.',
+  'test-no-mailboxes': 'No active root mailboxes were found to receive these tests. Add or activate the intended mailbox first.',
+  'test-address-conflict': 'A test address conflicts with an existing mailbox or a different target. No conflicting address was activated.',
+  'test-route-pending': 'Cloudflare could not finish creating one or more recipient routes. Retry Prepare test routes; any completed routes are safe to reuse.',
+};
+
+export async function FirstPartyMailCutoverPanel({
+  tenant,
+  feedback,
+  testRoutes,
+  testRoutesRemoved,
+}: {
+  tenant: string;
+  feedback?: string | null;
+  testRoutes?: string | null;
+  testRoutesRemoved?: string | null;
+}) {
   const tenantId = getFirstPartyMailTenantId().trim();
   const domain = tenantId
     ? await db.query.mailDomains.findFirst({
@@ -123,13 +149,31 @@ export async function FirstPartyMailCutoverPanel({ tenant }: { tenant: string })
       <div className="space-y-2 rounded-lg border p-3">
         <p className="font-semibold">Temporary inbound test routes</p>
         <p className="text-xs text-muted-foreground">
-          These exact Cloudflare routes are on <code>mail.mkety.com</code> only and map to the root mailboxes. Send test
-          messages directly to them; no Zoho forwarding is involved.
+          These exact Cloudflare routes use the isolated <code>{FIRST_PARTY_MAIL_TEST_DOMAIN}</code> subdomain and map to
+          the root mailboxes. The <code>mail.mkety.com</code> app hostname and root-domain Zoho MX stay untouched.
         </p>
         <p className="text-xs text-muted-foreground">
-          {addresses.map((address) => `test-mkety-${address.split('@')[0].slice(0, 100)}@mail.mkety.com`).join(', ') ||
-            'Provision active root mailboxes to prepare test routes.'}
+          {addresses
+            .map((address) => `${getFirstPartyMailTestLocalPart(address.split('@')[0])}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`)
+            .join(', ') || 'Provision active root mailboxes to prepare test routes.'}
         </p>
+        {feedback && testRouteFeedback[feedback] ? (
+          <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs" role="status">
+            {testRouteFeedback[feedback]}
+          </p>
+        ) : null}
+        {testRoutes ? (
+          <p className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs" role="status">
+            Prepared {testRoutes} inbound test route{testRoutes === '1' ? '' : 's'}. Send a new message to each listed
+            address and verify it appears in the corresponding Mkety Mail inbox.
+          </p>
+        ) : null}
+        {testRoutesRemoved ? (
+          <p className="rounded-md border p-3 text-xs" role="status">
+            Removed {testRoutesRemoved} inbound test route{testRoutesRemoved === '1' ? '' : 's'}. The isolated DNS
+            configuration remains in place; root MX is unchanged.
+          </p>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <form action={prepareFirstPartyMailTestRoutes.bind(null, tenant)}>
             <Button size="sm" type="submit" variant="outline">

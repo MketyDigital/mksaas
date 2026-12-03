@@ -17,6 +17,11 @@ describe('mail domain provisioning safety', () => {
     expect(getMailDomainProvisioningPolicy('mail.mkety.com', true)).toEqual({ allowed: true, configureRouting: false, configureSending: true });
   });
 
+  it('reserves the isolated inbound test subdomain for the guarded cutover action', () => {
+    expect(getMailDomainProvisioningPolicy('inbound-test.mkety.com')).toEqual({ allowed: false, configureRouting: false, configureSending: false });
+    expect(getMailDomainProvisioningPolicy('inbound-test.mkety.com', true)).toEqual({ allowed: false, configureRouting: false, configureSending: false });
+  });
+
   it('only recognizes the reserved sender under the configured first-party tenant', () => {
     expect(isFirstPartyMailDomain('mail.mkety.com', 'reserved-tenant', 'reserved-tenant')).toBe(true);
     expect(isFirstPartyMailDomain('mail.mkety.com', 'customer-tenant', 'reserved-tenant')).toBe(false);

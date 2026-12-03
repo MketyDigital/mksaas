@@ -46,6 +46,12 @@ export function shouldCreatePerMailboxWorkerRule(domain: string, isFirstPartyTen
 
 export function getMailDomainProvisioningPolicy(domain: string, isFirstPartyTenant = false): MailDomainProvisioningPolicy {
   const normalized = normalizeName(domain);
+  if (normalized === 'inbound-test.mkety.com') {
+    // This reserved ingress-only hostname is provisioned by the first-party
+    // cutover action, which verifies the DNS scope before enabling routing.
+    return { allowed: false, configureRouting: false, configureSending: false };
+  }
+
   if (normalized === 'mkety.com') {
     return isFirstPartyTenant
       ? { allowed: true, configureRouting: false, configureSending: true }
