@@ -31,6 +31,12 @@ export const REQUIRED_ROOT_MAILBOXES = [
   'support@mkety.com',
 ];
 
+export const FIRST_PARTY_MAIL_TEST_DOMAIN = 'inbound-test.mkety.com';
+
+export function getFirstPartyMailTestLocalPart(localPart: string) {
+  return `test-mkety-${localPart.trim().slice(0, 53)}`;
+}
+
 export function normalizeCloudflareMxTarget(value: string) {
   const parts = value.trim().split(/\s+/);
   const target = (parts.at(-1) || '').toLowerCase().replace(/\.$/, '');

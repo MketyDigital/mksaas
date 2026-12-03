@@ -102,6 +102,9 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   const adminAction = typeof query.adminAction === 'string' ? query.adminAction : null;
   const adminMessage = typeof query.adminMessage === 'string' ? query.adminMessage : null;
   const adminReference = typeof query.adminReference === 'string' ? query.adminReference : null;
+  const mailCutoverFeedback = typeof query.mailCutoverError === 'string' ? query.mailCutoverError : null;
+  const testRoutes = typeof query.testRoutes === 'string' ? query.testRoutes : null;
+  const testRoutesRemoved = typeof query.testRoutesRemoved === 'string' ? query.testRoutesRemoved : null;
   await requirePlatformControlAccess(tenant);
 
   const moduleAliases: Record<string, string> = {
@@ -630,7 +633,14 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
               <CardTitle>First-party mail migration and cutover</CardTitle>
               <CardDescription>Move the single Zoho hello mailbox into Mkety Mail, then cut over the full @mkety.com domain after acceptance checks pass.</CardDescription>
             </CardHeader>
-            <CardContent><FirstPartyMailCutoverPanel tenant={tenant} /></CardContent>
+            <CardContent>
+              <FirstPartyMailCutoverPanel
+                tenant={tenant}
+                feedback={mailCutoverFeedback}
+                testRoutes={testRoutes}
+                testRoutesRemoved={testRoutesRemoved}
+              />
+            </CardContent>
           </Card>
           <Card className="rounded-2xl border-primary/20">
             <CardHeader>

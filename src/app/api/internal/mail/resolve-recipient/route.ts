@@ -45,7 +45,7 @@ export async function POST(request:Request){
       }
     }
     const firstPartyTenantId=getFirstPartyMailTenantId().trim();
-    const reservedFirstPartyDomain=domain.tenantId===firstPartyTenantId&&['mkety.com','mail.mkety.com'].includes(domainName);
+    const reservedFirstPartyDomain=domain.tenantId===firstPartyTenantId&&['mkety.com','mail.mkety.com','inbound-test.mkety.com'].includes(domainName);
     if(!mailbox&&!reservedFirstPartyDomain){
       mailbox=await db.query.mailMailboxes.findFirst({
         where:and(eq(mailMailboxes.tenantId,domain.tenantId),eq(mailMailboxes.domainId,domain.id),eq(mailMailboxes.catchAll,true),eq(mailMailboxes.status,'active')),

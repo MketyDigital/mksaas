@@ -1,6 +1,7 @@
 import {
   evaluateMailCutoverCompletion,
   evaluateMailCutoverReadiness,
+  getFirstPartyMailTestLocalPart,
   type MailCutoverCheck,
   normalizeCloudflareMxTarget,
   REQUIRED_ROOT_MAILBOXES,
@@ -41,6 +42,11 @@ const readyInput = {
 };
 
 describe('first-party Mail root cutover gates', () => {
+  test('generates a test recipient that stays within the 64-character email local-part limit', () => {
+    expect(getFirstPartyMailTestLocalPart('hello')).toBe('test-mkety-hello');
+    expect(getFirstPartyMailTestLocalPart('x'.repeat(128))).toHaveLength(64);
+  });
+
   test('accepts only an MX target under the exact Cloudflare mail domain', () => {
     expect(normalizeCloudflareMxTarget('10 route1.mx.cloudflare.net.')).toBe('route1.mx.cloudflare.net');
     expect(normalizeCloudflareMxTarget('attacker.example route1.mx.cloudflare.net.attacker.example')).toBe('');
