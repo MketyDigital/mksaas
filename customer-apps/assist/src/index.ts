@@ -167,8 +167,8 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    await processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); });
     await Promise.all([
+      processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); }),
       processDueReminders(env),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),

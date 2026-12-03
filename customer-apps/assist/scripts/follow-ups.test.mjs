@@ -16,6 +16,18 @@ test("the prefilter catches plausible intent and opt-out without deciding opport
   assert.equal(mayContainFollowUpSignal("Thanks for the quick reply."), false);
   assert.equal(isFollowUpOptOut("Please don't contact me about this again."), true);
   assert.equal(isFollowUpOptOut("Can you explain how I can stop a subscription?"), false);
+  assert.equal(isFollowUpOptOut("Don't contact me before Friday about the quote."), false);
+  assert.equal(isFollowUpOptOut("Please stop contacting me about the quote."), true);
+  assert.equal(isFollowUpOptOut("I do not wish to be contacted again."), true);
+  assert.equal(isFollowUpOptOut("No more messages, please."), true);
+  assert.equal(isFollowUpOptOut("Wait until I reach out to you."), false);
+});
+
+test("natural customer deferrals are eligible for contextual review", () => {
+  for (const text of ["I will get back to you", "I'll let you know", "I need to check with my partner", "I'm still deciding", "I need some time", "Let me think it over", "I want to talk it over", "Come back to me next week", "I joined successfully", "I have subscribed", "I paid already", "Everything is sorted", "I need more time", "Let me think", "I need to sleep on it", "I need to talk with my wife", "I will confirm tomorrow", "I'm in", "I completed signup", "The transaction was successful", "I received my order", "Everything is all set"]) {
+    assert.equal(mayContainFollowUpSignal(text), true, text);
+  }
+  assert.equal(mayContainFollowUpSignal("Have a good evening."), false);
 });
 
 test("explicit later timing is required to exceed the 24-hour default cap", () => {
@@ -25,6 +37,8 @@ test("explicit later timing is required to exceed the 24-hour default cap", () =
   }));
   assert.equal(later?.delayHours, 168);
   assert.equal(hasExplicitFollowUpTiming("Please remind me next week."), true);
+  assert.equal(hasExplicitFollowUpTiming("Please follow up by Friday."), true);
+  assert.equal(hasExplicitFollowUpTiming("Check in later today."), true);
 
   const notExplicit = parseFollowUpAnalysis(JSON.stringify({
     should_follow_up: true, category: "purchase_interest", explanation: "The customer asked for a quote.",
