@@ -1,4 +1,6 @@
 const API='https://api.cloudflare.com/client/v4';
+const CF_REQUEST_TIMEOUT_MS=12_000;
+const PUBLIC_DNS_REQUEST_TIMEOUT_MS=8_000;
 
 function env(){
   // Mail's app-host runtime has a dedicated, zone-scoped credential. Never
@@ -14,6 +16,7 @@ async function cfFetch(path:string,init:RequestInit={}){
   const response=await fetch(API+path,{
     ...init,
     headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(init.headers||{})},
+    signal:init.signal??AbortSignal.timeout(CF_REQUEST_TIMEOUT_MS),
   });
   const payload=await response.json().catch(()=>null) as {
     success?:boolean;
@@ -195,7 +198,7 @@ export async function getCloudflareDnsRecordsAtName(zoneId:string,name:string){
 }
 
 export async function getPublicCloudflareDnsRecords(name:string,type:string){
-  const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'},cache:'no-store'});
+  const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'},cache:'no-store',signal:AbortSignal.timeout(PUBLIC_DNS_REQUEST_TIMEOUT_MS)});
   if(!response.ok) throw new Error('Public DNS verification is unavailable.');
   const payload=await response.json() as {Answer?:Array<{name?:string;type?:number;data?:string}>};
   const codes:Record<number,string>={1:'A',5:'CNAME',15:'MX',16:'TXT',28:'AAAA'};
@@ -288,7 +291,7 @@ export async function getPublicCloudflareSendingDns(records:CloudflareSendingDns
   const answers=await Promise.all(unique.map(async(record)=>{
     const type=String(record.type||'').toUpperCase();
     const name=String(record.name||'');
-    const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'}});
+    const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'},cache:'no-store',signal:AbortSignal.timeout(PUBLIC_DNS_REQUEST_TIMEOUT_MS)});
     if(!response.ok) throw new Error('Public DNS verification is unavailable.');
     const payload=await response.json() as {Answer?:Array<{name?:string;type?:number;data?:string}>};
     return (payload.Answer||[]).flatMap((answer)=>answer.type&&answer.name&&answer.data&&typeCodes[answer.type]?[
