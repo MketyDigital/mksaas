@@ -203,179 +203,224 @@ export async function recordFirstPartyMailCutoverCheck(opsTenantSlug: string, fo
   redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
 }
 
-export async function prepareFirstPartyMailTestRoutes(opsTenantSlug: string) {
-  const actor = await requireMailOps(opsTenantSlug);
-  const root = await getFirstPartyRoot(opsTenantSlug);
-  if (!root.rows.length)
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-no-mailboxes`);
+export type MailTestRouteActionState =
+  | { status: 'idle' }
+  | { status: 'success'; count: number }
+  | { status: 'error'; code: string; reference?: string };
 
-  const workspace = await db.query.mailWorkspaces.findFirst({
-    where: eq(mailWorkspaces.tenantId, root.tenant.id),
-  });
-  if (!workspace)
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-domain`);
-
-  let ingress = await db.query.mailDomains.findFirst({
-    where: eq(mailDomains.domain, FIRST_PARTY_MAIL_TEST_DOMAIN),
-  });
-  if (ingress && (ingress.tenantId !== root.tenant.id || ingress.workspaceId !== workspace.id))
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-domain-claimed`);
-
-  if (!ingress) {
-    const [created] = await db
-      .insert(mailDomains)
-      .values({
-        tenantId: root.tenant.id,
-        workspaceId: workspace.id,
-        domain: FIRST_PARTY_MAIL_TEST_DOMAIN,
-        status: 'pending',
-        cloudflareZoneId: root.domain.cloudflareZoneId,
-        sendingEnabled: false,
-        routingEnabled: false,
-        spfStatus: 'pending',
-        dkimStatus: 'pending',
-        dmarcStatus: 'pending',
-        mxStatus: 'pending',
-      })
-      .onConflictDoNothing()
-      .returning();
-    ingress =
-      created ||
-      (await db.query.mailDomains.findFirst({ where: eq(mailDomains.domain, FIRST_PARTY_MAIL_TEST_DOMAIN) }));
-  }
-  if (!ingress || ingress.tenantId !== root.tenant.id || !ingress.cloudflareZoneId)
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-domain`);
-
-  let existingDns: Awaited<ReturnType<typeof getCloudflareDnsRecordsAtName>>;
-  try {
-    existingDns = await getCloudflareDnsRecordsAtName(ingress.cloudflareZoneId, FIRST_PARTY_MAIL_TEST_DOMAIN);
-  } catch {
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-routing-provider`);
-  }
-  if (existingDns.some((record) => ['CNAME', 'NS'].includes(String(record.type || '').toUpperCase())))
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-dns-conflict`);
-
-  const currentMx = existingDns.filter((record) => String(record.type || '').toUpperCase() === 'MX');
-  const cloudflareMxRecords = currentMx.filter((record) => normalizeCloudflareMxTarget(String(record.content || '')));
-  const existingSpf = existingDns.filter(
-    (record) => String(record.type || '').toUpperCase() === 'TXT' &&
-      String(record.content || '').replaceAll('"', '').trim().toLowerCase().startsWith('v=spf1'),
-  );
-  if (
-    (currentMx.length && cloudflareMxRecords.length !== currentMx.length) ||
-    existingSpf.some((record) => !String(record.content || '').replaceAll('"', '').toLowerCase().includes('_spf.mx.cloudflare.net'))
-  )
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-dns-conflict`);
-
-  if (cloudflareMxRecords.length < 3) {
+export async function prepareFirstPartyMailTestRoutes(
+  opsTenantSlug: string,
+  _previousState: MailTestRouteActionState,
+  _formData: FormData,
+): Promise<MailTestRouteActionState> {
+  void _previousState;
+  void _formData;
+  const actionPath = `/ops/${opsTenantSlug}/platform-control/mail-operations`;
+  let actorId: string | null = null;
+  let rootDomainId: string | null = null;
+  let tenantId: string | null = null;
+  const fail = (code: string, reference?: string): MailTestRouteActionState => {
     try {
-      await enableCloudflareEmailRouting(ingress.cloudflareZoneId, FIRST_PARTY_MAIL_TEST_DOMAIN);
+      revalidatePath(actionPath);
     } catch {
-      redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-routing-provider`);
+      // Keep returning the action feedback if cache invalidation fails.
     }
-  }
-
-  let provisionedDns: Awaited<ReturnType<typeof getCloudflareDnsRecordsAtName>>;
+    return reference ? { status: 'error', code, reference } : { status: 'error', code };
+  };
   try {
-    provisionedDns = await getCloudflareDnsRecordsAtName(ingress.cloudflareZoneId, FIRST_PARTY_MAIL_TEST_DOMAIN);
-  } catch {
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-routing-provider`);
-  }
-  const provisionedMx = provisionedDns.filter((record) => String(record.type || '').toUpperCase() === 'MX');
-  const enabledMx = provisionedMx.filter((record) => normalizeCloudflareMxTarget(String(record.content || '')));
-  if (enabledMx.length < 3 || enabledMx.length !== provisionedMx.length)
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-dns-pending`);
-
-  let publicMx = [] as Array<{ type?: string; name?: string; content?: string }>;
-  try {
-    publicMx = await getPublicCloudflareDnsRecords(FIRST_PARTY_MAIL_TEST_DOMAIN, 'MX');
-  } catch {
-    // DNS publication can lag Cloudflare's zone update; keep the route unready
-    // and let the operator retry without creating addresses that cannot work.
-  }
-  const publicDnsReady = enabledMx.every((expected) =>
-    publicMx.some((record) =>
-      String(record.content || '').trim().toLowerCase().replace(/\.$/, '') ===
-      String(expected.content || '').trim().toLowerCase().replace(/\.$/, ''),
-    ),
-  );
-
-  await db
-    .update(mailDomains)
-    .set({
-      status: publicDnsReady ? 'routing_ready' : 'routing_pending',
-      routingEnabled: true,
-      sendingEnabled: false,
-      mxStatus: publicDnsReady ? 'verified' : 'pending',
-      cloudflareZoneId: root.domain.cloudflareZoneId,
-      updatedAt: new Date(),
-    })
-    .where(eq(mailDomains.id, ingress.id));
-  if (!publicDnsReady)
-    redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-dns-propagating`);
-
-  const prepared: string[] = [];
-  for (const mailbox of root.rows) {
-    const localPart = getFirstPartyMailTestLocalPart(mailbox.address.slice(0, mailbox.address.indexOf('@')));
-    const address = `${localPart}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`;
-    const conflictingMailbox = await db.query.mailMailboxes.findFirst({
-      where: and(
-        eq(mailMailboxes.tenantId, root.tenant.id),
-        eq(mailMailboxes.domainId, ingress.id),
-        eq(mailMailboxes.localPart, localPart),
-      ),
+  
+    const actor = await requireMailOps(opsTenantSlug);
+    actorId = actor.userId;
+    const root = await getFirstPartyRoot(opsTenantSlug);
+    rootDomainId = root.domain.id;
+    tenantId = root.tenant.id;
+    if (!root.rows.length)
+      return fail('test-no-mailboxes');
+  
+    const workspace = await db.query.mailWorkspaces.findFirst({
+      where: eq(mailWorkspaces.tenantId, root.tenant.id),
     });
-    if (conflictingMailbox)
-      redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-address-conflict`);
-    const [created] = await db
-      .insert(mailMailboxIngressAliases)
-      .values({
-        tenantId: root.tenant.id,
-        mailboxId: mailbox.id,
-        domainId: ingress.id,
-        localPart,
-        status: 'pending',
-        createdByUserId: actor.userId,
-      })
-      .onConflictDoNothing({ target: [mailMailboxIngressAliases.domainId, mailMailboxIngressAliases.localPart] })
-      .returning({ id: mailMailboxIngressAliases.id, mailboxId: mailMailboxIngressAliases.mailboxId });
-    const alias =
-      created ||
-      (await db.query.mailMailboxIngressAliases.findFirst({
-        where: and(
-          eq(mailMailboxIngressAliases.tenantId, root.tenant.id),
-          eq(mailMailboxIngressAliases.domainId, ingress.id),
-          eq(mailMailboxIngressAliases.localPart, localPart),
-        ),
-      }));
-    if (!alias || alias.mailboxId !== mailbox.id)
-      redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-address-conflict`);
-    try {
-      await createCloudflareEmailWorkerRule(ingress.cloudflareZoneId, address);
-      await db
-        .update(mailMailboxIngressAliases)
-        .set({ status: 'active', updatedAt: new Date() })
-        .where(eq(mailMailboxIngressAliases.id, alias.id));
-      prepared.push(address);
-    } catch {
-      await db
-        .update(mailMailboxIngressAliases)
-        .set({ status: 'pending', updatedAt: new Date() })
-        .where(eq(mailMailboxIngressAliases.id, alias.id));
-      redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?mailCutoverError=test-route-pending`);
+    if (!workspace)
+      return fail('test-domain');
+  
+    let ingress = await db.query.mailDomains.findFirst({
+      where: eq(mailDomains.domain, FIRST_PARTY_MAIL_TEST_DOMAIN),
+    });
+    if (ingress && (ingress.tenantId !== root.tenant.id || ingress.workspaceId !== workspace.id))
+      return fail('test-domain-claimed');
+  
+    if (!ingress) {
+      const [created] = await db
+        .insert(mailDomains)
+        .values({
+          tenantId: root.tenant.id,
+          workspaceId: workspace.id,
+          domain: FIRST_PARTY_MAIL_TEST_DOMAIN,
+          status: 'pending',
+          cloudflareZoneId: root.domain.cloudflareZoneId,
+          sendingEnabled: false,
+          routingEnabled: false,
+          spfStatus: 'pending',
+          dkimStatus: 'pending',
+          dmarcStatus: 'pending',
+          mxStatus: 'pending',
+        })
+        .onConflictDoNothing()
+        .returning();
+      ingress =
+        created ||
+        (await db.query.mailDomains.findFirst({ where: eq(mailDomains.domain, FIRST_PARTY_MAIL_TEST_DOMAIN) }));
     }
+    if (!ingress || ingress.tenantId !== root.tenant.id || !ingress.cloudflareZoneId)
+      return fail('test-domain');
+  
+    let existingDns: Awaited<ReturnType<typeof getCloudflareDnsRecordsAtName>>;
+    try {
+      existingDns = await getCloudflareDnsRecordsAtName(ingress.cloudflareZoneId, FIRST_PARTY_MAIL_TEST_DOMAIN);
+    } catch {
+      return fail('test-routing-provider');
+    }
+    if (existingDns.some((record) => ['CNAME', 'NS'].includes(String(record.type || '').toUpperCase())))
+      return fail('test-dns-conflict');
+  
+    const currentMx = existingDns.filter((record) => String(record.type || '').toUpperCase() === 'MX');
+    const cloudflareMxRecords = currentMx.filter((record) => normalizeCloudflareMxTarget(String(record.content || '')));
+    const existingSpf = existingDns.filter(
+      (record) => String(record.type || '').toUpperCase() === 'TXT' &&
+        String(record.content || '').replaceAll('"', '').trim().toLowerCase().startsWith('v=spf1'),
+    );
+    if (
+      (currentMx.length && cloudflareMxRecords.length !== currentMx.length) ||
+      existingSpf.some((record) => !String(record.content || '').replaceAll('"', '').toLowerCase().includes('_spf.mx.cloudflare.net'))
+    )
+      return fail('test-dns-conflict');
+  
+    if (cloudflareMxRecords.length < 3) {
+      try {
+        await enableCloudflareEmailRouting(ingress.cloudflareZoneId, FIRST_PARTY_MAIL_TEST_DOMAIN);
+      } catch {
+        return fail('test-routing-provider');
+      }
+    }
+  
+    let provisionedDns: Awaited<ReturnType<typeof getCloudflareDnsRecordsAtName>>;
+    try {
+      provisionedDns = await getCloudflareDnsRecordsAtName(ingress.cloudflareZoneId, FIRST_PARTY_MAIL_TEST_DOMAIN);
+    } catch {
+      return fail('test-routing-provider');
+    }
+    const provisionedMx = provisionedDns.filter((record) => String(record.type || '').toUpperCase() === 'MX');
+    const enabledMx = provisionedMx.filter((record) => normalizeCloudflareMxTarget(String(record.content || '')));
+    if (enabledMx.length < 3 || enabledMx.length !== provisionedMx.length)
+      return fail('test-dns-pending');
+  
+    let publicMx = [] as Array<{ type?: string; name?: string; content?: string }>;
+    try {
+      publicMx = await getPublicCloudflareDnsRecords(FIRST_PARTY_MAIL_TEST_DOMAIN, 'MX');
+    } catch {
+      // DNS publication can lag Cloudflare's zone update; keep the route unready
+      // and let the operator retry without creating addresses that cannot work.
+    }
+    const publicDnsReady = enabledMx.every((expected) =>
+      publicMx.some((record) =>
+        String(record.content || '').trim().toLowerCase().replace(/\.$/, '') ===
+        String(expected.content || '').trim().toLowerCase().replace(/\.$/, ''),
+      ),
+    );
+  
+    await db
+      .update(mailDomains)
+      .set({
+        status: publicDnsReady ? 'routing_ready' : 'routing_pending',
+        routingEnabled: true,
+        sendingEnabled: false,
+        mxStatus: publicDnsReady ? 'verified' : 'pending',
+        cloudflareZoneId: root.domain.cloudflareZoneId,
+        updatedAt: new Date(),
+      })
+      .where(eq(mailDomains.id, ingress.id));
+    if (!publicDnsReady)
+      return fail('test-dns-propagating');
+  
+    const prepared: string[] = [];
+    for (const mailbox of root.rows) {
+      const localPart = getFirstPartyMailTestLocalPart(mailbox.address.slice(0, mailbox.address.indexOf('@')));
+      const address = `${localPart}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`;
+      const conflictingMailbox = await db.query.mailMailboxes.findFirst({
+        where: and(
+          eq(mailMailboxes.tenantId, root.tenant.id),
+          eq(mailMailboxes.domainId, ingress.id),
+          eq(mailMailboxes.localPart, localPart),
+        ),
+      });
+      if (conflictingMailbox)
+        return fail('test-address-conflict');
+      const [created] = await db
+        .insert(mailMailboxIngressAliases)
+        .values({
+          tenantId: root.tenant.id,
+          mailboxId: mailbox.id,
+          domainId: ingress.id,
+          localPart,
+          status: 'pending',
+          createdByUserId: actor.userId,
+        })
+        .onConflictDoNothing({ target: [mailMailboxIngressAliases.domainId, mailMailboxIngressAliases.localPart] })
+        .returning({ id: mailMailboxIngressAliases.id, mailboxId: mailMailboxIngressAliases.mailboxId });
+      const alias =
+        created ||
+        (await db.query.mailMailboxIngressAliases.findFirst({
+          where: and(
+            eq(mailMailboxIngressAliases.tenantId, root.tenant.id),
+            eq(mailMailboxIngressAliases.domainId, ingress.id),
+            eq(mailMailboxIngressAliases.localPart, localPart),
+          ),
+        }));
+      if (!alias || alias.mailboxId !== mailbox.id)
+        return fail('test-address-conflict');
+      try {
+        await createCloudflareEmailWorkerRule(ingress.cloudflareZoneId, address);
+        await db
+          .update(mailMailboxIngressAliases)
+          .set({ status: 'active', updatedAt: new Date() })
+          .where(eq(mailMailboxIngressAliases.id, alias.id));
+        prepared.push(address);
+      } catch {
+        await db
+          .update(mailMailboxIngressAliases)
+          .set({ status: 'pending', updatedAt: new Date() })
+          .where(eq(mailMailboxIngressAliases.id, alias.id));
+        return fail('test-route-pending');
+      }
+    }
+    await logAuditEvent({
+      actorId: actor.userId,
+      action: 'mail.first_party_test_routes.prepared',
+      entityType: 'mail_domain',
+      entityId: ingress.id,
+      metadata: { tenantId: root.tenant.id, domain: FIRST_PARTY_MAIL_TEST_DOMAIN, count: prepared.length },
+    });
+    revalidatePath(actionPath);
+    return { status: 'success', count: prepared.length };
+  
+  } catch {
+    const reference = `mtr-${globalThis.crypto.randomUUID().slice(0, 12)}`;
+    if (actorId && rootDomainId && tenantId) {
+      try {
+        await logAuditEvent({
+          actorId,
+          action: 'mail.first_party_test_routes.failed',
+          entityType: 'mail_domain',
+          entityId: rootDomainId,
+          metadata: { tenantId, domain: FIRST_PARTY_MAIL_TEST_DOMAIN, reference },
+        });
+      } catch {
+        // The safe reference remains visible even if audit persistence is unavailable.
+      }
+    }
+    return fail('test-unexpected', reference);
   }
-  await logAuditEvent({
-    actorId: actor.userId,
-    action: 'mail.first_party_test_routes.prepared',
-    entityType: 'mail_domain',
-    entityId: ingress.id,
-    metadata: { tenantId: root.tenant.id, domain: FIRST_PARTY_MAIL_TEST_DOMAIN, count: prepared.length },
-  });
-  revalidatePath(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
-  redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?testRoutes=${prepared.length}`);
 }
-
 export async function removeFirstPartyMailTestRoutes(opsTenantSlug: string) {
   const actor = await requireMailOps(opsTenantSlug);
   const root = await getFirstPartyRoot(opsTenantSlug);

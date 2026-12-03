@@ -1,9 +1,9 @@
 import { and, desc, eq, ne } from 'drizzle-orm';
 
+import { FirstPartyMailTestRoutesForm } from '@/features/mail/components/FirstPartyMailTestRoutesForm';
 import {
   activateFirstPartyMailRootRouting,
   completeFirstPartyMailCutover,
-  prepareFirstPartyMailTestRoutes,
   recordFirstPartyMailCutoverCheck,
   removeFirstPartyMailTestRoutes,
   rollbackFirstPartyMailRootRouting,
@@ -21,6 +21,7 @@ import {
   mailDomainCutovers,
   mailDomains,
   mailMailboxes,
+  mailMailboxIngressAliases,
   mailMigrationRuns,
 } from '@/shared/db/schema';
 
@@ -56,18 +57,6 @@ const checks = [
     detail: 'Run an IMAP delta for hello@mkety.com and enter the completed migration run ID as evidence.',
   },
 ] as const;
-
-const testRouteFeedback: Record<string, string> = {
-  'test-domain': 'The isolated test domain could not be claimed in the first-party Mail workspace. No root DNS was changed.',
-  'test-domain-claimed': 'The isolated test domain is already assigned to another workspace, so setup stopped safely.',
-  'test-dns-conflict': 'DNS already contains a conflicting CNAME, NS, non-Cloudflare MX, or incompatible SPF record for the test subdomain. Resolve that subdomain conflict before retrying; root mail DNS was not targeted.',
-  'test-routing-provider': 'Cloudflare could not enable Email Routing for the isolated test subdomain. Check the Mail Cloudflare token permissions and Cloudflare Email Routing status, then retry.',
-  'test-dns-pending': 'Cloudflare has not published its expected MX records in the zone yet. Wait briefly, then click Prepare test routes again.',
-  'test-dns-propagating': 'Cloudflare created the test-subdomain MX records, but public DNS is not resolving them yet. Wait a few minutes, then click Prepare test routes again; no test addresses were activated.',
-  'test-no-mailboxes': 'No active root mailboxes were found to receive these tests. Add or activate the intended mailbox first.',
-  'test-address-conflict': 'A test address conflicts with an existing mailbox or a different target. No conflicting address was activated.',
-  'test-route-pending': 'Cloudflare could not finish creating one or more recipient routes. Retry Prepare test routes; any completed routes are safe to reuse.',
-};
 
 export async function FirstPartyMailCutoverPanel({
   tenant,
@@ -114,6 +103,20 @@ export async function FirstPartyMailCutoverPanel({
           ),
         )
     : [];
+  const testDomain = tenantId
+    ? await db.query.mailDomains.findFirst({
+        where: and(eq(mailDomains.tenantId, tenantId), eq(mailDomains.domain, FIRST_PARTY_MAIL_TEST_DOMAIN)),
+      })
+    : null;
+  const activeTestRoutes = testDomain
+    ? await db.query.mailMailboxIngressAliases.findMany({
+        where: and(
+          eq(mailMailboxIngressAliases.tenantId, tenantId),
+          eq(mailMailboxIngressAliases.domainId, testDomain.id),
+          eq(mailMailboxIngressAliases.status, 'active'),
+        ),
+      })
+    : [];
   const checksSaved = cutover
     ? await db.query.mailDomainCutoverChecks.findMany({
         where: and(eq(mailDomainCutoverChecks.tenantId, tenantId), eq(mailDomainCutoverChecks.cutoverId, cutover.id)),
@@ -135,7 +138,12 @@ export async function FirstPartyMailCutoverPanel({
         <strong>State:</strong> {cutover?.state ?? 'inventory'} · <strong>Root routing:</strong>{' '}
         {domain?.routingEnabled ? 'active' : 'not active'}
       </p>
-      <p className="text-xs text-muted-foreground"><strong>Root sending authentication:</strong> {domain?.sendingEnabled ? `enabled · SPF ${domain.spfStatus} · DKIM ${domain.dkimStatus} · DMARC ${domain.dmarcStatus}` : 'not ready'}</p>
+      <p className="text-xs text-muted-foreground">
+        <strong>Root sending authentication:</strong>{' '}
+        {domain?.sendingEnabled
+          ? `enabled · SPF ${domain.spfStatus} · DKIM ${domain.dkimStatus} · DMARC ${domain.dmarcStatus}`
+          : 'not ready'}
+      </p>
       <div className="space-y-1">
         <p className="font-medium">Required independent root mailboxes</p>
         <p className="text-muted-foreground">
@@ -149,25 +157,20 @@ export async function FirstPartyMailCutoverPanel({
       <div className="space-y-2 rounded-lg border p-3">
         <p className="font-semibold">Temporary inbound test routes</p>
         <p className="text-xs text-muted-foreground">
-          These exact Cloudflare routes use the isolated <code>{FIRST_PARTY_MAIL_TEST_DOMAIN}</code> subdomain and map to
-          the root mailboxes. The <code>mail.mkety.com</code> app hostname and root-domain Zoho MX stay untouched.
+          These exact Cloudflare routes use the isolated <code>{FIRST_PARTY_MAIL_TEST_DOMAIN}</code> subdomain and map
+          to the root mailboxes. The <code>mail.mkety.com</code> app hostname and root-domain Zoho MX stay untouched.
         </p>
         <p className="text-xs text-muted-foreground">
           {addresses
-            .map((address) => `${getFirstPartyMailTestLocalPart(address.split('@')[0])}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`)
+            .map(
+              (address) => `${getFirstPartyMailTestLocalPart(address.split('@')[0])}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`,
+            )
             .join(', ') || 'Provision active root mailboxes to prepare test routes.'}
         </p>
-        {feedback && testRouteFeedback[feedback] ? (
-          <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs" role="status">
-            {testRouteFeedback[feedback]}
-          </p>
-        ) : null}
-        {testRoutes ? (
-          <p className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs" role="status">
-            Prepared {testRoutes} inbound test route{testRoutes === '1' ? '' : 's'}. Send a new message to each listed
-            address and verify it appears in the corresponding Mkety Mail inbox.
-          </p>
-        ) : null}
+        <p className="text-xs" role="status">
+          Saved setup: {activeTestRoutes.length} of {addresses.length} routes active · Cloudflare test-domain MX{' '}
+          {testDomain?.mxStatus ?? 'not configured'}
+        </p>
         {testRoutesRemoved ? (
           <p className="rounded-md border p-3 text-xs" role="status">
             Removed {testRoutesRemoved} inbound test route{testRoutesRemoved === '1' ? '' : 's'}. The isolated DNS
@@ -175,11 +178,7 @@ export async function FirstPartyMailCutoverPanel({
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <form action={prepareFirstPartyMailTestRoutes.bind(null, tenant)}>
-            <Button size="sm" type="submit" variant="outline">
-              Prepare test routes
-            </Button>
-          </form>
+          <FirstPartyMailTestRoutesForm initialFeedback={feedback} initialTestRoutes={testRoutes} tenant={tenant} />
           <form action={removeFirstPartyMailTestRoutes.bind(null, tenant)}>
             <Button size="sm" type="submit" variant="outline">
               Remove test routes
