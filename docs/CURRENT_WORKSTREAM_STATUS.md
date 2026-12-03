@@ -3,6 +3,14 @@
 **Updated:** 2026-11-29 (Mail production and read-only Cloudflare diagnostics refreshed; other live production details remain as last verified on 2026-11-03)
 **Verified main:** `a604ceeb7bb659b8a33f6104ab1919cdbf127d7b`
 
+## Assist standalone follow-up audit
+
+- The follow-up portal now includes recent analysis activity alongside opportunities. A qualifying Telegram conversation can show pending analysis, a skipped or failed assessment, an owner-review draft, or an automatic schedule.
+- Follow-up analysis treats “I will get back to you” and similar natural deferrals as an open decision, recommends one gentle check-in at the configured delay, and checks the full conversation for prior context. Clear opt-outs suppress outreach. Confirmed joins, subscriptions, payment, resolved support requests and other completed outcomes suppress follow-up unless a separate need remains.
+- Follow-up candidates carry through neutral closing messages while analysis is pending. A short quiet period coalesces new turns. Telegram Business manual replies respect their existing automation pause before analysis runs. The saved assistant delay sets the schedule when there is no explicit later timing.
+- Owner and admin review can queue a draft-only assessment of an existing Assist conversation, including a conversation from before automatic follow-ups were enabled. Migration 0054 adds the review-only candidate flag. Saved contacts without a conversation and unselected historical chats do not enter this flow.
+- These changes are scoped to Assist. Production deployment and an authenticated Telegram-to-portal acceptance check remain pending.
+
 ## Current production truth
 
 - The `mkety.com` public production cutover was completed previously. Routine code or content edits do not require another cutover. Do not rerun `CUTOVER MKETY PUBLIC` unless an actual public-domain migration is proposed and explicitly authorized.
