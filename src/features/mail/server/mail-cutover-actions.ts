@@ -273,6 +273,8 @@ export async function prepareFirstPartyMailTestRoutes(
     }
     if (!ingress || ingress.tenantId !== root.tenant.id || !ingress.cloudflareZoneId)
       return fail('test-domain');
+    const testZoneId = ingress.cloudflareZoneId;
+    if (!testZoneId) return fail('test-domain');
   
     let existingDns: Awaited<ReturnType<typeof getCloudflareDnsRecordsAtName>>;
     try {
@@ -389,7 +391,7 @@ export async function prepareFirstPartyMailTestRoutes(
             }));
           if (!alias || alias.mailboxId !== mailbox.id) return { status: 'error', code: 'test-address-conflict' };
           try {
-            await createCloudflareEmailWorkerRule(ingress.cloudflareZoneId, address);
+            await createCloudflareEmailWorkerRule(testZoneId, address);
             await db
               .update(mailMailboxIngressAliases)
               .set({ status: 'active', updatedAt: new Date() })
