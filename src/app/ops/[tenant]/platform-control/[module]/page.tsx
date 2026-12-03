@@ -248,9 +248,6 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       ) : null}
 
 
-Warning: truncated output (original token count: 5476)
-Total output lines: 250
-
       {isBillingLedger ? (
         <Card className="rounded-2xl border-primary/20">
           <CardHeader>
@@ -367,7 +364,24 @@ Total output lines: 250
                   <div className="mt-3 grid gap-4 sm:grid-cols-2">
                     <label className="text-sm font-medium text-foreground">
                       Operations / safety reserve %
-                      <input className="mt-1 w-full rounded-lg border bg…476 tokens truncated…red by the customer contract.</p>
+                      <input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" defaultValue="10" min={0} max={99.99} name="operationsReservePercent" step="0.01" type="number" />
+                      <span className="mt-1 block text-xs font-normal text-muted-foreground">Keeps part of the managed provider-cost envelope unallocated for retries, tools, rounding and operating variance.</span>
+                    </label>
+                    <label className="text-sm font-medium text-foreground">
+                      Customer rate multiplier %
+                      <input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" defaultValue="100" min={100} max={1000} name="customerRateMultiplierPercent" step="0.01" type="number" />
+                      <span className="mt-1 block text-xs font-normal text-muted-foreground">100% means Mkety usage rates start at the verified provider-cost basis. Increase only when the customer contract intentionally includes a higher internal usage-rate multiplier. This is internal only.</span>
+                    </label>
+                  </div>
+                  <p className="mt-3">Provider cost envelope, reserve, provider pricing, rate multiplier and credit-unit conversion are confidential Mkety commercial controls. Customers see only their price/top-ups, credit balance, usage, available features and resulting Mkety model rates.</p>
+                </details>
+                <label className="text-sm font-medium lg:col-span-2">
+                  Description
+                  <textarea className="mt-1 w-full rounded-lg border bg-background px-3 py-2" maxLength={2000} name="description" rows={3} />
+                </label>
+                <div className="lg:col-span-2">
+                  <p className="text-sm font-medium">Included capabilities</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Enterprise AI base access is always included. Add only capabilities covered by the customer contract.</p>
                   <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {ENTERPRISE_AI_CONTRACT_ENTITLEMENTS.map((entitlement) => (
                       <label className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs" key={entitlement}>
