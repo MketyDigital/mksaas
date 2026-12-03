@@ -1,4 +1,23 @@
 const API='https://api.cloudflare.com/client/v4';
+const CF_REQUEST_TIMEOUT_MS=12_000;
+const PUBLIC_DNS_REQUEST_TIMEOUT_MS=8_000;
+
+function withRequestTimeout<T>(
+  timeoutMs:number,
+  externalSignal:AbortSignal|null|undefined,
+  operation:(signal:AbortSignal)=>Promise<T>,
+){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  (timer as unknown as {unref?:()=>void}).unref?.();
+  const abort=()=>controller.abort();
+  if(externalSignal?.aborted) abort();
+  else externalSignal?.addEventListener('abort',abort,{once:true});
+  return operation(controller.signal).finally(()=>{
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort',abort);
+  });
+}
 
 function env(){
   // Mail's app-host runtime has a dedicated, zone-scoped credential. Never
@@ -11,24 +30,27 @@ function env(){
 async function cfFetch(path:string,init:RequestInit={}){
   const {token}=env();
   if(!token) throw new Error('Cloudflare mail automation is not configured.');
-  const response=await fetch(API+path,{
-    ...init,
-    headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(init.headers||{})},
+  return withRequestTimeout(CF_REQUEST_TIMEOUT_MS,init.signal,async(signal)=>{
+    const response=await fetch(API+path,{
+      ...init,
+      headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(init.headers||{})},
+      signal,
+    });
+    const payload=await response.json().catch(()=>null) as {
+      success?:boolean;
+      errors?:Array<{message?:string;code?:number}>;
+      result?:unknown;
+    }|null;
+    if(!response.ok||payload?.success===false){
+      const error=new Error('Cloudflare API request failed.') as Error&{httpStatus?:number;providerCode?:number};
+      error.name='CloudflareApiError';
+      error.httpStatus=response.status;
+      const providerCode=payload?.errors?.[0]?.code;
+      if(typeof providerCode==='number') error.providerCode=providerCode;
+      throw error;
+    }
+    return payload;
   });
-  const payload=await response.json().catch(()=>null) as {
-    success?:boolean;
-    errors?:Array<{message?:string;code?:number}>;
-    result?:unknown;
-  }|null;
-  if(!response.ok||payload?.success===false){
-    const error=new Error('Cloudflare API request failed.') as Error&{httpStatus?:number;providerCode?:number};
-    error.name='CloudflareApiError';
-    error.httpStatus=response.status;
-    const providerCode=payload?.errors?.[0]?.code;
-    if(typeof providerCode==='number') error.providerCode=providerCode;
-    throw error;
-  }
-  return payload;
 }
 
 type CloudflareDnsRecord={
@@ -195,11 +217,15 @@ export async function getCloudflareDnsRecordsAtName(zoneId:string,name:string){
 }
 
 export async function getPublicCloudflareDnsRecords(name:string,type:string){
-  const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'},cache:'no-store'});
-  if(!response.ok) throw new Error('Public DNS verification is unavailable.');
-  const payload=await response.json() as {Answer?:Array<{name?:string;type?:number;data?:string}>};
-  const codes:Record<number,string>={1:'A',5:'CNAME',15:'MX',16:'TXT',28:'AAAA'};
-  return (payload.Answer||[]).flatMap((answer)=>answer.type&&answer.name&&answer.data&&codes[answer.type]?[{type:codes[answer.type],name:answer.name,content:answer.data}]:[]);
+  return withRequestTimeout(PUBLIC_DNS_REQUEST_TIMEOUT_MS,undefined,async(signal)=>{
+    const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{
+      headers:{accept:'application/dns-json'},cache:'no-store',signal,
+    });
+    if(!response.ok) throw new Error('Public DNS verification is unavailable.');
+    const payload=await response.json() as {Answer?:Array<{name?:string;type?:number;data?:string}>};
+    const codes:Record<number,string>={1:'A',5:'CNAME',15:'MX',16:'TXT',28:'AAAA'};
+    return (payload.Answer||[]).flatMap((answer)=>answer.type&&answer.name&&answer.data&&codes[answer.type]?[{type:codes[answer.type],name:answer.name,content:answer.data}]:[]);
+  });
 }
 
 export async function createCloudflareEmailWorkerRule(zoneId:string,address:string,workerName='mkety-mail-ingress'){
@@ -288,12 +314,16 @@ export async function getPublicCloudflareSendingDns(records:CloudflareSendingDns
   const answers=await Promise.all(unique.map(async(record)=>{
     const type=String(record.type||'').toUpperCase();
     const name=String(record.name||'');
-    const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{headers:{accept:'application/dns-json'}});
-    if(!response.ok) throw new Error('Public DNS verification is unavailable.');
-    const payload=await response.json() as {Answer?:Array<{name?:string;type?:number;data?:string}>};
-    return (payload.Answer||[]).flatMap((answer)=>answer.type&&answer.name&&answer.data&&typeCodes[answer.type]?[
-      {type:typeCodes[answer.type],name:answer.name,content:answer.data},
-    ]:[]);
+    return withRequestTimeout(PUBLIC_DNS_REQUEST_TIMEOUT_MS,undefined,async(signal)=>{
+      const response=await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,{
+        headers:{accept:'application/dns-json'},cache:'no-store',signal,
+      });
+      if(!response.ok) throw new Error('Public DNS verification is unavailable.');
+      const payload=await response.json() as {Answer?:Array<{name?:string;type?:number;data?:string}>};
+      return (payload.Answer||[]).flatMap((answer)=>answer.type&&answer.name&&answer.data&&typeCodes[answer.type]?[
+        {type:typeCodes[answer.type],name:answer.name,content:answer.data},
+      ]:[]);
+    });
   }));
   return answers.flat();
 }

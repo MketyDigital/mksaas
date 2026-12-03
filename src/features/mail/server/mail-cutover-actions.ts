@@ -273,6 +273,8 @@ export async function prepareFirstPartyMailTestRoutes(
     }
     if (!ingress || ingress.tenantId !== root.tenant.id || !ingress.cloudflareZoneId)
       return fail('test-domain');
+    const testZoneId = ingress.cloudflareZoneId;
+    if (!testZoneId) return fail('test-domain');
   
     let existingDns: Awaited<ReturnType<typeof getCloudflareDnsRecordsAtName>>;
     try {
@@ -314,12 +316,24 @@ export async function prepareFirstPartyMailTestRoutes(
     if (enabledMx.length < 3 || enabledMx.length !== provisionedMx.length)
       return fail('test-dns-pending');
   
+    await db
+      .update(mailDomains)
+      .set({
+        status: 'routing_pending',
+        routingEnabled: true,
+        sendingEnabled: false,
+        mxStatus: 'pending',
+        cloudflareZoneId: root.domain.cloudflareZoneId,
+        updatedAt: new Date(),
+      })
+      .where(eq(mailDomains.id, ingress.id));
+
     let publicMx = [] as Array<{ type?: string; name?: string; content?: string }>;
     try {
       publicMx = await getPublicCloudflareDnsRecords(FIRST_PARTY_MAIL_TEST_DOMAIN, 'MX');
     } catch {
-      // DNS publication can lag Cloudflare's zone update; keep the route unready
-      // and let the operator retry without creating addresses that cannot work.
+      // A bounded public DNS lookup can lag Cloudflare's zone update. Keep the
+      // isolated domain in routing_pending and return a retryable result.
     }
     const publicDnsReady = enabledMx.every((expected) =>
       publicMx.some((record) =>
@@ -327,72 +341,80 @@ export async function prepareFirstPartyMailTestRoutes(
         String(expected.content || '').trim().toLowerCase().replace(/\.$/, ''),
       ),
     );
-  
-    await db
-      .update(mailDomains)
-      .set({
-        status: publicDnsReady ? 'routing_ready' : 'routing_pending',
-        routingEnabled: true,
-        sendingEnabled: false,
-        mxStatus: publicDnsReady ? 'verified' : 'pending',
-        cloudflareZoneId: root.domain.cloudflareZoneId,
-        updatedAt: new Date(),
-      })
-      .where(eq(mailDomains.id, ingress.id));
+
     if (!publicDnsReady)
       return fail('test-dns-propagating');
-  
-    const prepared: string[] = [];
-    for (const mailbox of root.rows) {
-      const localPart = getFirstPartyMailTestLocalPart(mailbox.address.slice(0, mailbox.address.indexOf('@')));
-      const address = `${localPart}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`;
-      const conflictingMailbox = await db.query.mailMailboxes.findFirst({
-        where: and(
-          eq(mailMailboxes.tenantId, root.tenant.id),
-          eq(mailMailboxes.domainId, ingress.id),
-          eq(mailMailboxes.localPart, localPart),
-        ),
-      });
-      if (conflictingMailbox)
-        return fail('test-address-conflict');
-      const [created] = await db
-        .insert(mailMailboxIngressAliases)
-        .values({
-          tenantId: root.tenant.id,
-          mailboxId: mailbox.id,
-          domainId: ingress.id,
-          localPart,
-          status: 'pending',
-          createdByUserId: actor.userId,
-        })
-        .onConflictDoNothing({ target: [mailMailboxIngressAliases.domainId, mailMailboxIngressAliases.localPart] })
-        .returning({ id: mailMailboxIngressAliases.id, mailboxId: mailMailboxIngressAliases.mailboxId });
-      const alias =
-        created ||
-        (await db.query.mailMailboxIngressAliases.findFirst({
-          where: and(
-            eq(mailMailboxIngressAliases.tenantId, root.tenant.id),
-            eq(mailMailboxIngressAliases.domainId, ingress.id),
-            eq(mailMailboxIngressAliases.localPart, localPart),
-          ),
-        }));
-      if (!alias || alias.mailboxId !== mailbox.id)
-        return fail('test-address-conflict');
-      try {
-        await createCloudflareEmailWorkerRule(ingress.cloudflareZoneId, address);
-        await db
-          .update(mailMailboxIngressAliases)
-          .set({ status: 'active', updatedAt: new Date() })
-          .where(eq(mailMailboxIngressAliases.id, alias.id));
-        prepared.push(address);
-      } catch {
-        await db
-          .update(mailMailboxIngressAliases)
-          .set({ status: 'pending', updatedAt: new Date() })
-          .where(eq(mailMailboxIngressAliases.id, alias.id));
-        return fail('test-route-pending');
-      }
-    }
+
+    await db
+      .update(mailDomains)
+      .set({ status: 'routing_ready', mxStatus: 'verified', updatedAt: new Date() })
+      .where(eq(mailDomains.id, ingress.id));
+
+    const routeSettledResults = await Promise.allSettled(
+      root.rows.map(
+        async (
+          mailbox,
+        ): Promise<
+          | { status: 'prepared'; address: string }
+          | { status: 'error'; code: 'test-address-conflict' | 'test-route-pending' }
+        > => {
+          const localPart = getFirstPartyMailTestLocalPart(mailbox.address.slice(0, mailbox.address.indexOf('@')));
+          const address = `${localPart}@${FIRST_PARTY_MAIL_TEST_DOMAIN}`;
+          const conflictingMailbox = await db.query.mailMailboxes.findFirst({
+            where: and(
+              eq(mailMailboxes.tenantId, root.tenant.id),
+              eq(mailMailboxes.domainId, ingress.id),
+              eq(mailMailboxes.localPart, localPart),
+            ),
+          });
+          if (conflictingMailbox) return { status: 'error', code: 'test-address-conflict' };
+          const [created] = await db
+            .insert(mailMailboxIngressAliases)
+            .values({
+              tenantId: root.tenant.id,
+              mailboxId: mailbox.id,
+              domainId: ingress.id,
+              localPart,
+              status: 'pending',
+              createdByUserId: actor.userId,
+            })
+            .onConflictDoNothing({ target: [mailMailboxIngressAliases.domainId, mailMailboxIngressAliases.localPart] })
+            .returning({ id: mailMailboxIngressAliases.id, mailboxId: mailMailboxIngressAliases.mailboxId });
+          const alias =
+            created ||
+            (await db.query.mailMailboxIngressAliases.findFirst({
+              where: and(
+                eq(mailMailboxIngressAliases.tenantId, root.tenant.id),
+                eq(mailMailboxIngressAliases.domainId, ingress.id),
+                eq(mailMailboxIngressAliases.localPart, localPart),
+              ),
+            }));
+          if (!alias || alias.mailboxId !== mailbox.id) return { status: 'error', code: 'test-address-conflict' };
+          try {
+            await createCloudflareEmailWorkerRule(testZoneId, address);
+            await db
+              .update(mailMailboxIngressAliases)
+              .set({ status: 'active', updatedAt: new Date() })
+              .where(eq(mailMailboxIngressAliases.id, alias.id));
+            return { status: 'prepared', address };
+          } catch {
+            await db
+              .update(mailMailboxIngressAliases)
+              .set({ status: 'pending', updatedAt: new Date() })
+              .where(eq(mailMailboxIngressAliases.id, alias.id));
+            return { status: 'error', code: 'test-route-pending' };
+          }
+        },
+      ),
+    );
+    const routeFailure = routeSettledResults.find((result) => result.status === 'rejected');
+    if (routeFailure?.status === 'rejected') throw routeFailure.reason;
+    const routeResults = routeSettledResults.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+    const routeError = routeResults.find((result) => result.status === 'error');
+    if (routeError?.status === 'error') return fail(routeError.code);
+    const prepared = routeResults
+      .filter((result): result is { status: 'prepared'; address: string } => result.status === 'prepared')
+      .map((result) => result.address);
     await logAuditEvent({
       actorId: actor.userId,
       action: 'mail.first_party_test_routes.prepared',
