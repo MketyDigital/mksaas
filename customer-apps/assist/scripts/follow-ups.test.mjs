@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  classifyFollowUpAnalysisFailure,
   followUpDueAt,
+  followUpRetryAt,
   hasExplicitFollowUpTiming,
+  isClearCustomerDeferral,
   isFollowUpOptOut,
   missesDefaultFollowUpWindow,
   mayContainFollowUpSignal,
@@ -24,10 +27,18 @@ test("the prefilter catches plausible intent and opt-out without deciding opport
 });
 
 test("natural customer deferrals are eligible for contextual review", () => {
-  for (const text of ["I will get back to you", "I'll let you know", "I need to check with my partner", "I'm still deciding", "I need some time", "Let me think it over", "I want to talk it over", "Come back to me next week", "I joined successfully", "I have subscribed", "I paid already", "Everything is sorted", "I need more time", "Let me think", "I need to sleep on it", "I need to talk with my wife", "I will confirm tomorrow", "I'm in", "I completed signup", "The transaction was successful", "I received my order", "Everything is all set"]) {
+  for (const text of ["I will get back to you", "I will get back to you shortly", "I'll let you know", "I need to check with my partner", "I'm still deciding", "I need some time", "Let me think it over", "I want to talk it over", "Come back to me next week", "I joined successfully", "I have subscribed", "I paid already", "Everything is sorted", "I need more time", "Let me think", "I need to sleep on it", "I need to talk with my wife", "I will confirm tomorrow", "I'm in", "I completed signup", "The transaction was successful", "I received my order", "Everything is all set"]) {
     assert.equal(mayContainFollowUpSignal(text), true, text);
   }
   assert.equal(mayContainFollowUpSignal("Have a good evening."), false);
+});
+
+test("clear natural deferrals bypass only the confidence review gate", () => {
+  assert.equal(isClearCustomerDeferral("I will get back to you shortly"), true);
+  assert.equal(isClearCustomerDeferral("I'll let you know after I speak with my partner"), true);
+  assert.equal(isClearCustomerDeferral("Let me have a little time to think"), true);
+  assert.equal(isClearCustomerDeferral("I have subscribed successfully"), false);
+  assert.equal(isClearCustomerDeferral("Please stop contacting me"), false);
 });
 
 test("explicit later timing is required to exceed the 24-hour default cap", () => {
@@ -61,11 +72,22 @@ test("quiet-hour or scheduler delays never send a default follow-up after 24 hou
   assert.equal(missesDefaultFollowUpWindow(messageAt, messageAt + 86400, messageAt + 30 * 86400, true), false);
 });
 
-test("invalid and low-confidence analyses fail closed; Telegram retry_after is bounded", () => {
+test("low-confidence drafts remain reviewable while invalid output and unsafe retries are rejected", () => {
   assert.equal(parseFollowUpAnalysis("not json"), null);
   assert.equal(parseFollowUpAnalysis(JSON.stringify({
-    should_follow_up: true, confidence: 0.2, draft: "Hello", explanation: "maybe", delay_hours: 3,
+    should_follow_up: true, confidence: 0.9, draft: "", explanation: "Open request", delay_hours: 3,
   })), null);
+  const lowConfidence = parseFollowUpAnalysis(JSON.stringify({
+    should_follow_up: true, confidence: 0.2, draft: "Hello", explanation: "maybe", delay_hours: 3,
+  }));
+  assert.equal(lowConfidence?.confidence, 0.2);
+  assert.equal(classifyFollowUpAnalysisFailure({error:"available_credits"}), "insufficient_mkredit");
+  assert.equal(classifyFollowUpAnalysisFailure({error:"monthly_provider_budget"}), "provider_budget_reached");
+  assert.equal(classifyFollowUpAnalysisFailure({retryable:true}), "provider_temporarily_unavailable");
+  assert.equal(classifyFollowUpAnalysisFailure({responseInvalid:true}), "invalid_model_response");
+  assert.equal(followUpRetryAt(100, 60, 1), 160);
+  assert.equal(followUpRetryAt(100, 999, 1), 220);
+  assert.equal(followUpRetryAt(100, 60, 2), null);
   assert.equal(parseTelegramRetryAfter({ parameters: { retry_after: 12 } }), 12);
   assert.equal(parseTelegramRetryAfter({ parameters: { retry_after: 999_999 } }), 86_400);
   assert.equal(parseTelegramRetryAfter({}), null);

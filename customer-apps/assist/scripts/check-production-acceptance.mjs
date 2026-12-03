@@ -36,7 +36,7 @@ assert.match(runtime,/automationPaused/);
 assert.match(handoff,/pauseCustomer/);
 assert.match(runtime,/model target failed; trying next ordered fallback/);
 assert.doesNotMatch(runtime,/if \(!classified\.retryable\) throw error/);
-assert.match(runtime,/responseFailure = String\(response\.error \|\| "inference_failed"\)/);
+assert.match(runtime,/responseFailure = String\(responseError \|\| "inference_failed"\)/);
 assert.match(runtime,/"UPDATE reply_jobs SET status='delivered',external_delivery_id=\?,last_error=NULL,completed_at=\?,locked_at=NULL,updated_at=\? WHERE id=\?"/);
 assert.match(runtime,/batched_into:/);
 assert.match(runtime,/Customer message \$\{index \+ 1\}/);

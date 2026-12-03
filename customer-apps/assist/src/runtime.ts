@@ -21,7 +21,7 @@ import { mediaUsageEconomics } from "./billing/media-economics";
 import { deriveCustomerBaseRates, deriveCustomerMediaBaseRates } from "./billing/provider-derived-pricing";
 import { prepareUsageLimitFollowup } from "./handoff/usage-limit-followup";
 import { processOwnerCreditAlertOutbox as processCreditAlertOutbox } from "./billing/credit-alerts";
-import { followUpDueAt, hasExplicitFollowUpTiming, isFollowUpOptOut, mayContainFollowUpSignal, missesDefaultFollowUpWindow, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
+import { classifyFollowUpAnalysisFailure, followUpDueAt, followUpRetryAt, hasExplicitFollowUpTiming, isClearCustomerDeferral, isFollowUpOptOut, mayContainFollowUpSignal, missesDefaultFollowUpWindow, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
 import {
   RetryableInferenceError,
   claimModelCapacity,
@@ -837,9 +837,15 @@ export async function handleRuntimeApi(
     const analyses = await env.DB.prepare(
       `SELECT f.id,f.assistant_id,a.name AS assistant_name,f.conversation_id,f.status,f.due_at,f.updated_at,
               CASE
+                WHEN f.status='failed' AND f.last_error IN (
+                  'insufficient_mkredit','provider_budget_reached','model_unavailable','account_policy_unavailable',
+                  'billing_attention_required','provider_result_pending','provider_temporarily_unavailable','invalid_model_response',
+                  'analysis_unavailable'
+                ) THEN f.last_error
                 WHEN f.status='failed' THEN 'analysis_unavailable'
+                WHEN f.last_error='provider_retry_pending' THEN 'provider_retry_pending'
                 WHEN f.last_error IN ('automation_paused','ineligible','policy_or_opt_out_changed',
-                                      'newer_customer_or_human_activity','no_follow_up_recommended') THEN f.last_error
+                                      'newer_customer_or_human_activity','no_follow_up_recommended','low_confidence_review') THEN f.last_error
               END AS reason
        FROM follow_up_candidates f
        JOIN assistants a ON a.id=f.assistant_id AND a.customer_id=f.customer_id
@@ -1697,10 +1703,12 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     return json({ ok: true, remindersOptedOut: false });
   }
 
+  let followUpCandidateQueued = false;
   await recordFollowUpActivity(env, {
     customerId: String(assistant.customer_id), assistantId, conversationId: String(conversation.id),
     messageId: userMessageId, role: "user", text: inbound.text || inbound.mediaContext || "",
-  }).catch((error) => console.warn("follow-up activity could not be recorded", { conversationId: conversation.id, error: String(error).slice(0, 180) }));
+  }).then((queued) => { followUpCandidateQueued = queued; })
+    .catch((error) => console.warn("follow-up activity could not be recorded", { conversationId: conversation.id, error: String(error).slice(0, 180) }));
 
   if (assistant.human_handoff_enabled && shouldRequestHuman(inbound.text)) {
     await openHandoff(env.DB, assistant.customer_id, assistantId, conversation.id, inbound.text);
@@ -1743,7 +1751,12 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   }
 
   try {
-    await env.REPLY_QUEUE.send({ jobId }, { delaySeconds });
+    const followUpScope = followUpCandidateQueued ? {
+      customerId: String(assistant.customer_id),
+      assistantId,
+      conversationId: String(conversation.id),
+    } : undefined;
+    await env.REPLY_QUEUE.send(followUpScope ? { jobId, followUpScope } : { jobId }, { delaySeconds });
   } catch (error) {
     await env.DB.prepare(
       "UPDATE reply_jobs SET last_error=?,last_enqueued_at=NULL,updated_at=? WHERE id=? AND status='pending'",
@@ -1779,7 +1792,7 @@ export async function processInboundQueue(batch: any, env: AssistEnv): Promise<v
   }
 }
 
-export async function processReplyQueue(batch: any, env: AssistEnv): Promise<void> {
+export async function processReplyQueue(batch: any, env: AssistEnv, context?: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
   for (const message of batch.messages ?? []) {
     const jobId = String(message?.body?.jobId || "");
     if (!jobId) {
@@ -1789,7 +1802,24 @@ export async function processReplyQueue(batch: any, env: AssistEnv): Promise<voi
     try {
       const outcome = await processReplyJob(env, jobId);
       if (outcome.retry) message.retry?.({ delaySeconds: outcome.delaySeconds });
-      else message.ack?.();
+      else {
+        message.ack?.();
+        const scope = message?.body?.followUpScope;
+        if (outcome.delivered && scope && typeof scope.customerId === "string" && typeof scope.assistantId === "string"
+          && typeof scope.conversationId === "string" && scope.customerId.length <= 160
+          && scope.assistantId.length <= 160 && scope.conversationId.length <= 160) {
+          const analysis = processFollowUpCandidates(env, {
+            customerId: scope.customerId,
+            assistantId: scope.assistantId,
+            conversationId: scope.conversationId,
+            processImmediately: true,
+          }).catch((error) => {
+            console.error("follow-up analysis dispatch failed", classifyFollowUpAnalysisFailure({error}));
+          });
+          if (context?.waitUntil) context.waitUntil(analysis);
+          else await analysis;
+        }
+      }
     } catch (error) {
       const classified = classifyRetryableError(error);
       const delaySeconds = classified.retryable ? classified.retryAfterSeconds : 30;
@@ -1871,7 +1901,7 @@ export async function inspectStaleAttemptProjections(env: AssistEnv): Promise<vo
   }
 }
 
-async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: boolean; delaySeconds: number }> {
+async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: boolean; delaySeconds: number; delivered?: boolean }> {
   const now = unix();
   let job = await env.DB.prepare(
     `SELECT r.*,a.name,a.status AS assistant_status,a.model_alias,a.memory_enabled,a.human_delay_enabled,
@@ -1885,7 +1915,9 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
   ).bind(jobId).first<any>();
   if (!job) return { retry: false, delaySeconds: 0 };
   const isHumanReply = String(job.delivery_role || "assistant") === "human";
-  if (["delivered","failed","superseded","cancelled"].includes(String(job.status))) return { retry: false, delaySeconds: 0 };
+  if (["delivered","failed","superseded","cancelled"].includes(String(job.status))) {
+    return { retry: false, delaySeconds: 0, delivered: String(job.status) === "delivered" };
+  }
 
   if (Number(job.due_at || 0) > now) return { retry: true, delaySeconds: Math.max(1, Number(job.due_at) - now) };
 
@@ -2045,14 +2077,17 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
     });
 
     if (!response.ok) {
-      if (response.retryable) {
-        const delaySeconds = Math.max(1, Math.min(86400, Number(response.retryAfterSeconds || 5)));
+      const responseError = "error" in response ? response.error : undefined;
+      const responseRetryable = "retryable" in response && Boolean(response.retryable);
+      if (responseRetryable) {
+        const retryAfterSeconds = "retryAfterSeconds" in response ? response.retryAfterSeconds : undefined;
+        const delaySeconds = Math.max(1, Math.min(86400, Number(retryAfterSeconds || 5)));
         await env.DB.prepare(
           "UPDATE reply_jobs SET status='retry',last_error=?,due_at=?,locked_at=NULL,updated_at=? WHERE id=?",
-        ).bind(String(response.error || response.userMessage).slice(0, 500), unix() + delaySeconds, unix(), job.id).run();
+        ).bind(String(responseError || response.userMessage).slice(0, 500), unix() + delaySeconds, unix(), job.id).run();
         return { retry: true, delaySeconds };
       }
-      responseFailure = String(response.error || "inference_failed").slice(0, 500);
+      responseFailure = String(responseError || "inference_failed").slice(0, 500);
       responseText = response.userMessage || "I could not complete that request just now. Please try again shortly.";
     } else {
       responseText = response.text;
@@ -2109,7 +2144,7 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
       "UPDATE reply_jobs SET status='delivered',external_delivery_id=?,last_error=NULL,completed_at=?,locked_at=NULL,updated_at=? WHERE id=?",
     ).bind(deliveryId, unix(), unix(), job.id),
   ]);
-  return { retry: false, delaySeconds: 0 };
+  return { retry: false, delaySeconds: 0, delivered: true };
 }
 
 export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): Promise<void> {
@@ -2235,14 +2270,14 @@ export async function processDueReminders(env: AssistEnv): Promise<void> {
 
 async function recordFollowUpActivity(env: AssistEnv, input: {
   customerId: string; assistantId: string; conversationId: string; messageId: string; role: string; text: string; resumeAt?: number;
-}) {
-  if (input.role !== "user" && input.role !== "human") return;
+}): Promise<boolean> {
+  if (input.role !== "user" && input.role !== "human") return false;
   const enabled = await env.DB.prepare(
     `SELECT fp.conversation_followups_enabled,p.enabled
      FROM feature_policy fp JOIN follow_up_policies p ON p.customer_id=fp.customer_id
      WHERE fp.customer_id=? AND p.assistant_id=? LIMIT 1`,
   ).bind(input.customerId,input.assistantId).first<any>();
-  if (!enabled || Number(enabled.conversation_followups_enabled)!==1 || Number(enabled.enabled)!==1) return;
+  if (!enabled || Number(enabled.conversation_followups_enabled)!==1 || Number(enabled.enabled)!==1) return false;
   const now = unix();
   const recentState=await env.DB.prepare(
     `SELECT
@@ -2261,13 +2296,14 @@ async function recordFollowUpActivity(env: AssistEnv, input: {
   ).bind(input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
     input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
     input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId).first<any>();
-  if (String(recentState?.opportunity_status||"")==="paused") return;
+  if (String(recentState?.opportunity_status||"")==="paused") return false;
   const activeOpportunityId=recentState?.opportunity_id?String(recentState.opportunity_id):null;
   const pendingCandidate=["pending","processing"].includes(String(recentState?.last_candidate_status||""));
-  if (!activeOpportunityId && !pendingCandidate && !mayContainFollowUpSignal(input.text)) return;
+  const failedCandidate = String(recentState?.last_candidate_status || "") === "failed";
+  if (!activeOpportunityId && !pendingCandidate && !failedCandidate && !mayContainFollowUpSignal(input.text)) return false;
   if (!activeOpportunityId && !pendingCandidate && recentState?.last_candidate_status === "analysed"
     && recentState.last_candidate_error !== "no_follow_up_recommended"
-    && Number(recentState?.last_candidate_at || 0) > now - 21600) return;
+    && Number(recentState?.last_candidate_at || 0) > now - 21600) return false;
   const dueAt = Math.max(now + 60, input.resumeAt ?? 0);
   const replacePending = env.DB.prepare(
     `UPDATE follow_up_candidates SET status='ignored',last_error='replaced_by_newer_activity',updated_at=?
@@ -2293,25 +2329,41 @@ async function recordFollowUpActivity(env: AssistEnv, input: {
   ).bind(id("fuc"), input.customerId, input.assistantId, input.conversationId, input.messageId, dueAt, now, now,
     pendingCandidate && Number(recentState.last_candidate_owner_review) === 1 ? 1 : 0));
   await env.DB.batch(statements);
+  return true;
 }
 
-export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
+export async function processFollowUpCandidates(env: AssistEnv, scope?: {
+  customerId: string;
+  assistantId: string;
+  conversationId: string;
+  processImmediately?: boolean;
+}): Promise<void> {
   const now = unix();
+  const processImmediately = Boolean(scope?.processImmediately && scope.customerId && scope.assistantId && scope.conversationId);
+  const scopeSql = scope ? " AND customer_id=? AND assistant_id=? AND conversation_id=?" : "";
+  const scopeBindings = scope ? [scope.customerId, scope.assistantId, scope.conversationId] : [];
+  const candidateStateSql = processImmediately
+    ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
+    : "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
+  const candidateStateBindings = processImmediately ? [now - 300] : [now, now - 300];
   await env.DB.prepare(
     `UPDATE follow_up_candidates SET status='failed',last_error='analysis_outcome_unknown',claimed_at=NULL,updated_at=?
-     WHERE status='processing' AND claimed_at<? AND attempts>=2`,
-  ).bind(now,now-300).run();
+     WHERE status='processing' AND claimed_at<? AND attempts>=2${scopeSql}`,
+  ).bind(now,now-300,...scopeBindings).run();
   const rows = await env.DB.prepare(
     `SELECT id,customer_id,assistant_id FROM follow_up_candidates
-     WHERE (status='pending' AND due_at<=?)
-        OR (status='processing' AND claimed_at<? AND attempts<2)
+     WHERE ${candidateStateSql}${scopeSql}
      ORDER BY due_at ASC,created_at ASC LIMIT 5`,
-  ).bind(now, now - 300).all<any>();
+  ).bind(...candidateStateBindings, ...scopeBindings).all<any>();
   for (const item of rows.results ?? []) {
+    const claimStateSql = processImmediately
+      ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
+      : "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
+    const claimStateBindings = processImmediately ? [now - 300] : [now, now - 300];
     const claimed = await env.DB.prepare(
       `UPDATE follow_up_candidates SET status='processing',claimed_at=?,attempts=attempts+1,updated_at=?
-       WHERE id=? AND customer_id=? AND assistant_id=? AND ((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2)) RETURNING *`,
-    ).bind(now, now, item.id,item.customer_id,item.assistant_id,now,now - 300).first<any>();
+       WHERE id=? AND customer_id=? AND assistant_id=? AND ${claimStateSql} RETURNING *`,
+    ).bind(now, now, item.id,item.customer_id,item.assistant_id, ...claimStateBindings).first<any>();
     if (!claimed) continue;
     try {
       const row = await env.DB.prepare(
@@ -2405,12 +2457,35 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
       }
       const analysis = analysisResult.ok ? parseFollowUpAnalysis(analysisResult.text) : null;
       if (!analysis) {
+        const resultError = "error" in analysisResult ? analysisResult.error : undefined;
+        const resultRetryable = "retryable" in analysisResult && Boolean(analysisResult.retryable);
+        const resultRetryAfter = "retryAfterSeconds" in analysisResult ? analysisResult.retryAfterSeconds : 30;
+        const failureReason = classifyFollowUpAnalysisFailure({
+          error: resultError,
+          retryable: resultRetryable,
+          responseInvalid: analysisResult.ok,
+        });
+        // A malformed structured answer is often a one-off provider formatting
+        // issue. Give it the same single bounded retry as a transient transport
+        // failure instead of immediately surfacing an unavailable analysis.
+        const retryableFailure = analysisResult.ok || resultRetryable;
+        const retryAt = retryableFailure
+          ? followUpRetryAt(now, resultRetryAfter, Number(claimed.attempts || 0))
+          : null;
+        if (retryAt !== null) {
+          await env.DB.prepare(
+            `UPDATE follow_up_candidates SET status='pending',due_at=?,claimed_at=NULL,
+             last_error='provider_retry_pending',updated_at=?
+             WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'`,
+          ).bind(retryAt, now, claimed.id, claimed.customer_id, claimed.assistant_id).run();
+          continue;
+        }
         if (existing) {
           await env.DB.batch([
             env.DB.prepare(
-              `UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason='follow_up_analysis_unavailable',updated_at=?
+              `UPDATE conversation_opportunities SET status='owner_action_required',next_action_at=NULL,blocked_reason=?,updated_at=?
                WHERE id=? AND customer_id=? AND assistant_id=? AND status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required')`,
-            ).bind(now,existing.id,row.customer_id,row.assistant_id),
+            ).bind(failureReason,now,existing.id,row.customer_id,row.assistant_id),
             env.DB.prepare(
               `UPDATE follow_up_events SET status='superseded',updated_at=? WHERE opportunity_id=? AND customer_id=? AND assistant_id=? AND status IN ('scheduled','processing','blocked','owner_action_required')`,
             ).bind(now,existing.id,row.customer_id,row.assistant_id),
@@ -2420,7 +2495,7 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
             conversationId:String(row.conversation_id),reason:"follow_up_analysis_unavailable",draft:"",allowSend:false,
           }).catch(()=>undefined);
         }
-        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed", "analysis_unavailable");
+        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed", failureReason);
         continue;
       }
       if (!analysis.shouldFollowUp) {
@@ -2449,8 +2524,13 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
       });
       const defaultWindowExpired = missesDefaultFollowUpWindow(messageAt,now,dueAt,explicitTiming);
       const ownerReviewOnly = Number(row.owner_review_only) === 1;
-      const status = !ownerReviewOnly && Number(currentPolicy.automatic_enabled) === 1 && !defaultWindowExpired ? "scheduled" : "owner_action_required";
-      const blockedReason = ownerReviewOnly ? "owner_requested_review" : defaultWindowExpired ? "default_follow_up_window_expired" : null;
+      const lowConfidenceReview = analysis.confidence < 0.65 && !isClearCustomerDeferral(String(row.source_content || ""));
+      const status = !ownerReviewOnly && !lowConfidenceReview && Number(currentPolicy.automatic_enabled) === 1 && !defaultWindowExpired ? "scheduled" : "owner_action_required";
+      const blockedReason = ownerReviewOnly ? "owner_requested_review"
+        : lowConfidenceReview ? "low_confidence_review"
+        : defaultWindowExpired ? "default_follow_up_window_expired"
+        : Number(currentPolicy.automatic_enabled) !== 1 ? "automatic_sending_disabled"
+        : null;
       const opportunityId = existing ? String(existing.id) : id("opp");
       const eventId = id("fue");
       await env.DB.batch([
@@ -2484,13 +2564,26 @@ export async function processFollowUpCandidates(env: AssistEnv): Promise<void> {
         await notifyFollowUpAction(env, {
           eventId, customerId: String(row.customer_id), assistantId: String(row.assistant_id),
           assistantName: String(row.name || "your assistant"), conversationId: String(row.conversation_id),
-          reason: defaultWindowExpired ? "default_follow_up_window_expired" : "automatic_sending_disabled",
+          reason: String(blockedReason || "automatic_sending_disabled"),
           draft: analysis.draft, allowSend: true,
         }).catch(()=>undefined);
       }
       await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"analysed");
     } catch (error) {
-      await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed", String(error instanceof Error ? error.message : error).slice(0,180));
+      const classified = classifyRetryableError(error);
+      const retryAt = classified.retryable
+        ? followUpRetryAt(now, classified.retryAfterSeconds, Number(claimed.attempts || 0))
+        : null;
+      if (retryAt !== null) {
+        await env.DB.prepare(
+          `UPDATE follow_up_candidates SET status='pending',due_at=?,claimed_at=NULL,
+           last_error='provider_retry_pending',updated_at=?
+           WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'`,
+        ).bind(retryAt, now, claimed.id, claimed.customer_id, claimed.assistant_id).run();
+      } else {
+        await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed",
+          classifyFollowUpAnalysisFailure({error, retryable:classified.retryable, responseInvalid:false}));
+      }
     }
   }
 }
@@ -2825,6 +2918,7 @@ function followUpOwnerReasonLabel(reason:string) {
   const labels:Record<string,string>={
     default_follow_up_window_expired:"The default 24-hour follow-up window elapsed before automatic delivery.",
     automatic_sending_disabled:"Automatic sending is off for this assistant.",
+    low_confidence_review:"A draft was prepared, but the model was not confident enough to schedule it automatically.",
     business_connection_disabled:"The Telegram Business connection is disabled.",
     business_reply_right_missing:"The Telegram Business connection does not currently allow replies.",
     business_reply_window_expired:"Telegram Business no longer permits a reply in this conversation.",
@@ -3504,7 +3598,7 @@ async function runAssistant(input: {
      ORDER BY mr.version DESC LIMIT 1`,
   ).bind(assistant.model_alias, unix()).first<any>();
   const route = await resolveModelRoute(env.DB, assistant.customer_id, assistant.model_alias);
-  if (!rate || !route) return { ok: false as const, userMessage: "This assistant’s model is temporarily unavailable." };
+  if (!rate || !route) return { ok: false as const, error: "model_route_unavailable", userMessage: "This assistant’s model is temporarily unavailable." };
   Object.assign(rate, deriveCustomerBaseRates(rate));
 
   const prompt = await loadPublishedPromptSnapshot(env.CONTEXT_CACHE, String(assistant.customer_id), String(assistant.id), async () => {
@@ -3580,9 +3674,9 @@ async function runAssistant(input: {
      FROM commercial_policy cp JOIN customers c ON c.id=cp.customer_id
      WHERE cp.customer_id=? LIMIT 1`,
   ).bind(assistant.customer_id).first<any>();
-  if (!commercial) return { ok: false as const, userMessage: "This assistant’s commercial policy is unavailable." };
+  if (!commercial) return { ok: false as const, error: "commercial_policy_unavailable", userMessage: "This assistant’s commercial policy is unavailable." };
   if (commercial.billing_status === "past_due" && commercial.grace_until && unix() > parseInt(String(commercial.grace_until), 10)) {
-    return { ok: false as const, userMessage: "This account’s subscription needs attention before the assistant can continue." };
+    return { ok: false as const, error: "account_billing_past_due", userMessage: "This account’s subscription needs attention before the assistant can continue." };
   }
 
   const multiplierBps = normalizeRateMultiplierBps(commercial.rate_multiplier_bps);

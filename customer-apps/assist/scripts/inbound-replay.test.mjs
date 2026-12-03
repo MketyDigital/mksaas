@@ -49,5 +49,6 @@ test("testTransientQueueRetryIsBounded", async () => {
   assert.match(delivery, /attempts=attempts\+1/);
   assert.match(delivery, /Number\(job\.attempts \|\| 0\) > Number\(job\.max_attempts \|\| 20\)/);
   assert.match(delivery, /Math\.min\(600, 30 \* Math\.max\(1, Number\(job\.attempts \|\| 1\)\)\)/);
-  assert.match(delivery, /Math\.min\(86400, Number\(response\.retryAfterSeconds \|\| 5\)\)/);
+  assert.match(delivery, /Math\.min\(86400, Number\(retryAfterSeconds \|\| 5\)\)/);
+  assert.match(delivery, /"retryable" in response && Boolean\(response\.retryable\)/);
 });

@@ -178,9 +178,9 @@ export default {
     ]);
   },
 
-  async queue(batch: any, env: Env): Promise<void> {
+  async queue(batch: any, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue === "mkety-assist-inbound") await processInboundQueue(batch, env);
-    else await processReplyQueue(batch, env);
+    else await processReplyQueue(batch, env, ctx);
   },
 };
 
