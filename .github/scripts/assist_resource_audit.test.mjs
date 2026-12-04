@@ -111,16 +111,21 @@ test('Assist config identifies its own Worker, queues and Durable Object without
   assert.equal(Boolean(config.containers?.length), false);
 });
 
-test('workflow only reads secrets in the main-branch manual audit job and runs no deploy step', () => {
+test('workflow only reads secrets on trusted main for manual or audit-definition push runs, never on PRs', () => {
   const workflow = fs.readFileSync(new URL('../workflows/mkety-assist-cloudflare-resource-audit.yml', import.meta.url), 'utf8');
   assert.match(workflow, /workflow_dispatch:/);
-  assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow, /if: github\.event_name == 'pull_request'/);
-  assert.match(workflow, /if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /push:\s*\n\s*branches: \[main\]\s*\n\s*paths:\s*\n\s*- \.github\/scripts\/assist_resource_audit\.mjs\s*\n\s*- \.github\/workflows\/mkety-assist-cloudflare-resource-audit\.yml/);
+  const verify = workflow.slice(workflow.indexOf('  verify:'), workflow.indexOf('  audit:'));
+  const audit = workflow.slice(workflow.indexOf('  audit:'));
+  assert.match(verify, /if: github\.event_name == 'pull_request'/);
+  assert.doesNotMatch(verify, /secrets\.|CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID/);
+  assert.match(audit, /if: github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'push'\)/);
+  assert.match(audit, /ref: main/);
+  assert.match(audit, /AUDIT_WINDOW_DAYS: .*inputs\.window_days \|\| '7'/);
+  assert.match(audit, /retention-days: 90/);
   assert.match(workflow, /contents: read/);
   assert.doesNotMatch(workflow, /wrangler deploy|d1 execute|queues create|\bDELETE\s+.*cloudflare/i);
   assert.doesNotMatch(workflow, /REPORT_PATH:\s*\$\{\{\s*runner\.temp/);
-  assert.match(workflow, /CLOUDFLARE_API_TOKEN/);
-  assert.match(workflow, /CLOUDFLARE_ACCOUNT_ID/);
+  assert.match(audit, /CLOUDFLARE_API_TOKEN/);
+  assert.match(audit, /CLOUDFLARE_ACCOUNT_ID/);
 });
-
