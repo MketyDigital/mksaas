@@ -100,11 +100,27 @@ export function buildDurableObjectQuery() {
   }`;
 }
 
+// SettlementJournal is SQLite-backed. Legacy KV storage groups do not
+// accept scriptName; use the SQL storage dataset and resolved namespace ID.
 export function buildDurableObjectStorageQuery() {
-  return `query AssistDurableObjectStorageAudit($accountTag: String!, $scriptName: String!, $start: Date!, $end: Date!) {
+  return `query AssistDurableObjectStorageAudit($accountTag: String!, $namespaceId: String!, $start: Date!, $end: Date!) {
     viewer { accounts(filter: {accountTag: $accountTag}) {
-      durableObjectsStorageGroups(limit: 1000, filter: {scriptName: $scriptName, date_geq: $start, date_leq: $end}) {
+      durableObjectsSqlStorageGroups(limit: 1000, filter: {namespaceId: $namespaceId, date_geq: $start, date_leq: $end}) {
+        dimensions { date }
         max { storedBytes }
+      }
+    } }
+  }`;
+}
+
+// Keep these measurements independent from the established requests/CPU query:
+// a provider schema or entitlement error must not hide otherwise valid totals.
+export function buildDurableObjectStorageIOQuery() {
+  return `query AssistDurableObjectStorageIOAudit($accountTag: String!, $namespaceId: String!, $start: Date!, $end: Date!) {
+    viewer { accounts(filter: {accountTag: $accountTag}) {
+      durableObjectsPeriodicGroups(limit: 1000, filter: {namespaceId: $namespaceId, date_geq: $start, date_leq: $end}) {
+        dimensions { date }
+        sum { rowsRead rowsWritten }
       }
     } }
   }`;
@@ -249,7 +265,8 @@ export async function runAudit({ token, account, days, configPath = '../../custo
       const classes = await Promise.all(namespaces.map(async ({ className, namespaceId }) => ({
         className,
         analytics: await optional(() => graph(buildDurableObjectQuery(), { accountTag: account, namespaceId, start: startDate, end: endDate }, token)),
-        storage: await optional(() => graph(buildDurableObjectStorageQuery(), { accountTag: account, scriptName: config.name, start: startDate, end: endDate }, token)),
+        storage: await optional(() => graph(buildDurableObjectStorageQuery(), { accountTag: account, namespaceId, start: startDate, end: endDate }, token)),
+        storageIO: await optional(() => graph(buildDurableObjectStorageIOQuery(), { accountTag: account, namespaceId, start: startDate, end: endDate }, token)),
       })));
       return classes;
     }),
@@ -301,7 +318,7 @@ export async function runAudit({ token, account, days, configPath = '../../custo
       'D1 query signatures are value-redacted before the report is written.',
       'Configured queues missing from the Cloudflare queue list are reported, not created or changed.',
       ...(missingQueues.length ? [`Queue resources missing from Cloudflare inventory: ${missingQueues.join(', ')}`] : []),
-      'Durable Object usage analytics shows requests, periodic CPU and storage by Assist namespace/class. Cloudflare usage data does not expose a durable-object instance lifetime list; SettlementJournal is request driven with no application WebSocket or timer loop.',
+      'Durable Object usage analytics shows requests and periodic CPU; SQL storage reports daily peak bytes and SQLite row reads/writes independently by the resolved Assist namespace. Do not add daily byte peaks to estimate storage. Cloudflare usage data does not expose a durable-object instance lifetime list; SettlementJournal is request driven with no application WebSocket or timer loop.',
       'The report does not change queue retry policy, cron cadence, database indexes, or Worker settings.',
     ],
   };
