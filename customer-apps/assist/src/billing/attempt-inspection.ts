@@ -29,8 +29,9 @@ function projectionUpdate(db:D1Database,row:InspectionRow,attempt:AttemptInspect
   const api=row.workload_type==="api_key";
   const table=api?"workload_inference_attempt_index":"inference_attempt_index";
   const guard=api?"attempt_id=? AND customer_id=? AND workload_type='api_key' AND workload_id=?":"attempt_id=? AND customer_id=? AND assistant_id=?";
-  const identity=[row.attempt_id,row.customer_id,api?row.workload_id:row.assistant_id,row.status,row.updated_at,row.inspection_not_before];
-  const where=`${guard} AND status=? AND updated_at=? AND inspection_not_before=?`;
+  const identity=[row.attempt_id,row.customer_id,api?row.workload_id:row.assistant_id,row.status,row.updated_at,row.inspection_not_before,
+    row.provider,row.model,row.input_units,row.output_units,row.reasoning_units,row.provider_cost_micros,row.rate_snapshot_json,row.requested_reasoning_mode,row.applied_reasoning_mode];
+  const where=`${guard} AND status=? AND updated_at=? AND inspection_not_before=? AND provider IS ? AND model IS ? AND input_units IS ? AND output_units IS ? AND reasoning_units IS ? AND provider_cost_micros IS ? AND rate_snapshot_json IS ? AND requested_reasoning_mode IS ? AND applied_reasoning_mode IS ?`;
   const due=nextAttemptInspection(attempt?.status??null,now);
   if(!attempt||!statuses.has(attempt.status))return db.prepare(`UPDATE ${table} SET inspection_not_before=? WHERE ${where}`).bind(due,...identity);
   const m=attempt.result?.metadata;
