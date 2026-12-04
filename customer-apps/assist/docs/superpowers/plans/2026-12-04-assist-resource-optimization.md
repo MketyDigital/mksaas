@@ -49,3 +49,8 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - Stale follow-up delivery recovery uses a partial processing-lease index; ambiguous deliveries remain owner-review-only and are never resent blindly.
 - Include reminder due_at in the existing read so terminal failure can preserve its non-null original due date without a failed write. Keep reminder delivery timing unchanged.
 - Forward migration 0058 and query-plan, tenant-isolation, eligibility and tie-break regression tests. No history deleted.
+
+### Eighth checkpoint: demand-driven customer portal reads
+- Dashboard now requests five relevant datasets instead of twelve; other sections load only their own data. Team, usage checkout history, raw API settings, and settings panels retain their existing dedicated loaders without an unused duplicate team request.
+- Navigation refreshes the chosen section, discards stale in-flight responses, and waits for conversation rendering before opening a follow-up message. Dashboard assistant management obtains knowledge on demand. Backend tenant/authorization checks unchanged.
+- Browser-source execution tests cover request counts and out-of-order navigation responses. Existing static UI acceptance gates still apply.
