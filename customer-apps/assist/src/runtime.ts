@@ -1,3 +1,4 @@
+import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
 import { recoverDueReplyJobs } from "./queues/recovery";
 import { inspectDueAttemptProjections } from "./billing/attempt-inspection";
 import { pauseAssistant, pauseCustomer, resolveAutomationState, returnToAi, takeOverConversation } from "./handoff/service";
@@ -2140,7 +2141,7 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
 export async function processDueReminders(env: AssistEnv): Promise<void> {
   const now = unix();
   const rows = await env.DB.prepare(
-    `SELECT r.id,r.customer_id,r.assistant_id,r.conversation_id,r.payload_json,r.attempts,r.max_attempts,
+    `SELECT r.id,r.customer_id,r.assistant_id,r.conversation_id,r.due_at,r.payload_json,r.attempts,r.max_attempts,
             c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
             COALESCE(p.enabled,1) AS policy_enabled,COALESCE(p.timezone,'UTC') AS policy_timezone,
             p.quiet_start_hour,p.quiet_end_hour
@@ -2220,30 +2221,10 @@ async function recordFollowUpActivity(env: AssistEnv, input: {
   customerId: string; assistantId: string; conversationId: string; messageId: string; role: string; text: string; resumeAt?: number;
 }): Promise<boolean> {
   if (input.role !== "user" && input.role !== "human") return false;
-  const enabled = await env.DB.prepare(
-    `SELECT fp.conversation_followups_enabled,p.enabled
-     FROM feature_policy fp JOIN follow_up_policies p ON p.customer_id=fp.customer_id
-     WHERE fp.customer_id=? AND p.assistant_id=? LIMIT 1`,
-  ).bind(input.customerId,input.assistantId).first<any>();
-  if (!enabled || Number(enabled.conversation_followups_enabled)!==1 || Number(enabled.enabled)!==1) return false;
+  const recentState = await env.DB.prepare(FOLLOW_UP_ACTIVITY_SQL)
+    .bind(input.customerId,input.assistantId,input.conversationId).first<any>();
+  if (!recentState) return false;
   const now = unix();
-  const recentState=await env.DB.prepare(
-    `SELECT
-       (SELECT o.id FROM conversation_opportunities o WHERE o.customer_id=? AND o.assistant_id=? AND o.conversation_id=?
-         AND o.status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1) AS opportunity_id,
-       (SELECT o.status FROM conversation_opportunities o WHERE o.customer_id=? AND o.assistant_id=? AND o.conversation_id=?
-         AND o.status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1) AS opportunity_status,
-       (SELECT f.status FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_status,
-       (SELECT f.owner_review_only FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_owner_review,
-       (SELECT f.last_error FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_error,
-       (SELECT f.created_at FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_at`,
-  ).bind(input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
-    input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
-    input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId).first<any>();
   if (String(recentState?.opportunity_status||"")==="paused") return false;
   const activeOpportunityId=recentState?.opportunity_id?String(recentState.opportunity_id):null;
   const pendingCandidate=["pending","processing"].includes(String(recentState?.last_candidate_status||""));
@@ -2294,15 +2275,21 @@ export async function processFollowUpCandidates(env: AssistEnv, scope?: {
     ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
     : "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
   const candidateStateBindings = processImmediately ? [now - 300] : [now, now - 300];
-  await env.DB.prepare(
-    `UPDATE follow_up_candidates SET status='failed',last_error='analysis_outcome_unknown',claimed_at=NULL,updated_at=?
-     WHERE status='processing' AND claimed_at<? AND attempts>=2${scopeSql}`,
-  ).bind(now,now-300,...scopeBindings).run();
-  const rows = await env.DB.prepare(
-    `SELECT id,customer_id,assistant_id FROM follow_up_candidates
-     WHERE ${candidateStateSql}${scopeSql}
-     ORDER BY due_at ASC,created_at ASC LIMIT 5`,
-  ).bind(...candidateStateBindings, ...scopeBindings).all<any>();
+  // One D1 roundtrip even when the queue is empty; keep individual claims
+  // immediately before processing so later candidates do not expire in a batch.
+  const [,rows] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `UPDATE follow_up_candidates SET status='failed',last_error='analysis_outcome_unknown',claimed_at=NULL,updated_at=?
+       WHERE id IN (SELECT id FROM follow_up_candidates
+         WHERE status='processing' AND claimed_at<? AND attempts>=2${scopeSql}
+         ORDER BY claimed_at,id LIMIT 100)`,
+    ).bind(now,now-300,...scopeBindings),
+    env.DB.prepare(
+      `SELECT id,customer_id,assistant_id FROM follow_up_candidates
+       WHERE ${candidateStateSql}${scopeSql}
+       ORDER BY due_at ASC,created_at ASC LIMIT 5`,
+    ).bind(...candidateStateBindings,...scopeBindings),
+  ]);
   for (const item of rows.results ?? []) {
     const claimStateSql = processImmediately
       ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
@@ -2689,8 +2676,7 @@ export async function processDueFollowUps(env: AssistEnv, onlyEventId?: string, 
   // Reconcile a small batch at a time so this scheduled path stays bounded.
   if(!onlyEventId){
     const stale=await env.DB.prepare(
-      `SELECT id,customer_id,assistant_id,opportunity_id FROM follow_up_events
-       WHERE status='processing' AND claimed_at<? ORDER BY claimed_at ASC LIMIT 10`,
+      STALE_FOLLOW_UP_DELIVERIES_SQL,
     ).bind(now-300).all<any>();
     for(const item of stale.results??[]){
       const changed=await env.DB.batch([

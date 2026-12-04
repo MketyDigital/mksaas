@@ -42,3 +42,10 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - Regression checks cover maintenance cadence and indexed lease selection.
 
 - CI exposed SQLite choosing the existing status index for the processing-lease branch. The production due query now uses disjoint UNION ALL branches and explicitly selects the active lease index for processing rows. Test the actual production query plan, due eligibility and ordering, not an isolated hypothetical query.
+
+### Seventh checkpoint: follow-up and reminder read budget
+- Replace two D1 calls and six repeated scalar lookups on eligible conversation activity with one scoped eligibility/latest-state query. One index matches latest candidate and preserves rowid tie-breaking.
+- Batch scheduled candidate failure housekeeping and due selection, bound abandoned-candidate cleanup to 100 rows per run, retain individual fresh claims immediately before analysis.
+- Stale follow-up delivery recovery uses a partial processing-lease index; ambiguous deliveries remain owner-review-only and are never resent blindly.
+- Include reminder due_at in the existing read so terminal failure can preserve its non-null original due date without a failed write. Keep reminder delivery timing unchanged.
+- Forward migration 0058 and query-plan, tenant-isolation, eligibility and tie-break regression tests. No history deleted.
