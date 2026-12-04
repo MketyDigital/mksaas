@@ -28,3 +28,9 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - Settlement inspection uses one transactional multi-key get and at most one multi-key put per scoped batch. This reduces storage API calls, not necessarily billable rows; settled or unchanged rows are never rewritten by inspection.
 - Checkout status watcher reads only the exact customer/reference, avoids hidden-tab reads and overlapping calls, backs off from 5 to 15 to 30 seconds, and expires after 30 minutes even on errors. No provider verification or credit-settlement semantics changed.
 - Tests cover the new bounded paths. No production changes or measured savings claimed before CI and deployment.
+
+### Fifth checkpoint: Telegram intake and session validation
+- New or retryable webhook event claims use one conditional UPSERT RETURNING; terminal duplicates and active leases remain untouched. Original receipt timestamps preserved.
+- Authenticated Telegram transport health writes no longer run on queue replay; identical healthy state writes are capped to one per minute, with immediate recovery from an unhealthy state.
+- Portal session validation reads tenant-scoped access controls in the same query. Only expiry normalization uses the existing separate read; revoked, expired, inactive and non-active controls remain enforced.
+- Added SQLite webhook replay/lease regression and source guard tests. Exact-head CI and production verification remain required.

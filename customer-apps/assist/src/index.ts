@@ -3587,14 +3587,19 @@ async function requireSession(request: Request, env: Env, customerId: string): P
   if (!token) return null;
   const now = unix();
   const row = await env.DB.prepare(
-    `SELECT s.user_id,s.customer_id,u.email,cu.role FROM sessions s
+    `SELECT s.user_id,s.customer_id,u.email,cu.role,ac.state AS control_state,ac.expires_at AS control_expires_at FROM sessions s
      JOIN users u ON u.id=s.user_id
      JOIN customer_users cu ON cu.user_id=s.user_id AND cu.customer_id=s.customer_id
+     LEFT JOIN account_controls ac ON ac.customer_id=s.customer_id AND ac.user_id=s.user_id
      WHERE s.token_hash=? AND s.customer_id=? AND s.expires_at>? AND s.revoked_at IS NULL AND u.status='active' LIMIT 1`,
   ).bind(await sha256(token), customerId, now).first<any>();
   if (!row) return null;
-  const control = await effectiveAccountControl(env.DB, customerId, String(row.user_id));
-  if (control.state !== "active") return null;
+  const expiresAt = Number(row.control_expires_at || 0);
+  if (expiresAt && expiresAt <= now) {
+    // Preserve expiry normalization; only expired controls need a second read.
+    const control = await effectiveAccountControl(env.DB, customerId, String(row.user_id));
+    if (control.state !== "active") return null;
+  } else if (row.control_state && row.control_state !== "active") return null;
   return { userId: row.user_id, customerId: row.customer_id, role: row.role, email: row.email };
 }
 

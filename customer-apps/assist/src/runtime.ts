@@ -12,7 +12,7 @@ import { archiveAssistant, deleteAssistant, listAssistantVersions, normalizeMont
 import { assembleAssistantContext, buildKnowledgeQuery, capKnowledgeSnippets, conversationHistoryTurn, selectCompletionBudget, selectReasoningEffort } from "./conversation/context";
 import { emptyConversationMemory, summarizeArchivedMessages, type ConversationMemory } from "./conversation/memory";
 import { contextCacheKey, loadPublishedPromptSnapshot, readContextSnapshot, writeContextSnapshot, writePublishedPromptSnapshot } from "./conversation/context-cache";
-import { enqueueInboundUpdate, replayInboundUpdate } from "./queues/inbound";
+import { claimInboundEvent, enqueueInboundUpdate, replayInboundUpdate } from "./queues/inbound";
 import { attemptIdFor, settlementJournalStub } from "./billing/settlement-journal";
 import { reserveInference, releaseInferenceReservation, settleInference } from "./billing/inference-settlement";
 import { createHumanApprovalAction, createHumanApprovalRequest, decideHumanApproval, findHumanApprovalAction, humanOpsActorCan, normalizeHumanOpsPermission, normalizeApprovalRequest, parseHumanDecisionCall, recordHumanApprovalReply } from "./human-approvals";
@@ -1477,15 +1477,21 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     if (!webhookSecret || !constantTimeEqual(supplied, webhookSecret)) return json({ error: "not_found" }, 404);
   }
 
-  await env.DB.prepare(
-    `INSERT INTO channel_health(customer_id,assistant_id,channel,status,last_checked_at,last_success_at,last_error)
-     VALUES (?,?,?,'healthy',?,?,NULL)
-     ON CONFLICT(customer_id,assistant_id,channel) DO UPDATE SET status='healthy',last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_error=NULL`,
-  ).bind(assistant.customer_id, assistantId, "telegram", unix(), unix()).run();
-
   const update = await readJson(request);
   const updateId = String(update.update_id ?? "");
   if (!updateId) return json({ ok: true });
+  // Only authenticated intake is evidence of transport health. Queue replay
+  // must not duplicate the heartbeat or make an inactive transport look live.
+  if (!replayed) {
+    const checkedAt = unix();
+    await env.DB.prepare(
+      `INSERT INTO channel_health(customer_id,assistant_id,channel,status,last_checked_at,last_success_at,last_error)
+       VALUES (?,?,?,'healthy',?,?,NULL)
+       ON CONFLICT(customer_id,assistant_id,channel) DO UPDATE SET status='healthy',last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_error=NULL
+       WHERE channel_health.status!='healthy' OR channel_health.last_error IS NOT NULL
+          OR COALESCE(channel_health.last_success_at,0)<=excluded.last_success_at-60`,
+    ).bind(assistant.customer_id, assistantId, "telegram", checkedAt, checkedAt).run();
+  }
   if (update.callback_query) {
     await processHumanApprovalTelegramCallback(env, assistantId, update.callback_query).catch(() => undefined);
     return json({ ok: true, callback: true });
@@ -1502,15 +1508,8 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
 
   const webhookSource = `telegram:${assistantId}`;
   const receivedAt = unix();
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO webhook_events (id,source,external_event_id,status,received_at) VALUES (?,?,?,?,?)",
-  ).bind(id("wh"), webhookSource, updateId, "received", receivedAt).run();
-  const claim = await env.DB.prepare(
-    `UPDATE webhook_events SET status='processing',processing_at=?
-     WHERE source=? AND external_event_id=?
-       AND (status IN ('received','error') OR (status='processing' AND COALESCE(processing_at,0)<?))`,
-  ).bind(receivedAt, webhookSource, updateId, receivedAt - 60).run();
-  if (!claim.meta.changes) {
+  const claimed = await claimInboundEvent(env.DB, id("wh"), webhookSource, updateId, receivedAt);
+  if (!claimed) {
     const existingEvent = await env.DB.prepare(
       "SELECT status FROM webhook_events WHERE source=? AND external_event_id=? LIMIT 1",
     ).bind(webhookSource, updateId).first<any>();
