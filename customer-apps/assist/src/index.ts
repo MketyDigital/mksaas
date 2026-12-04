@@ -172,7 +172,7 @@ export default {
       processDueReminders(env),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
-      recoverReplyJobs(env),
+      recoverReplyJobs(env,_controller.scheduledTime),
       inspectStaleAttemptProjections(env),
       syncTelegramBusinessWebhookCapabilities(env),
     ]);

@@ -10,3 +10,10 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - Initial attempt projection INSERT/conditional UPSERT RETURNING replaces three sequential D1 calls on fresh attempts; conflict path still verifies exact reservation and request hash. Provider dispatch remains fail-closed on projection failure. No billing rules changed.
 - Test scoped batching, due-index plan, missing entries, concurrent settlement, identity conflicts, replay, audit timestamps and settled exclusion in SQLite. Deployment requires full Assist type-check/unit/static gates and D1 migration before Worker release.
 - Remaining audit: queue/reply recovery, cron maintenance cadence and indexes, Telegram capability retry backoff, context/cache, owner alert outbox, D1/DO actual usage measurement. No claim of completion or production savings until verified.
+
+
+### Second checkpoint: queue fallback and maintenance
+- Recovery reserves due rows atomically in D1 using one bounded UPDATE RETURNING, after resetting up to 100 expired processing locks in the same batch. No extra per-success write or overlapping duplicate recovery claim. Normal queue delivery/retry stays unchanged; fallback waits 120 seconds after due/last enqueue unless never enqueued or recovering a processing lease. Failure retains bounded fallback eligibility and cannot overwrite progressed/terminal jobs.
+- New active-only expression/lease indexes and active Telegram channel index in migration 0056. No terminal history removal.
+- Expired prompt cache physical deletion once per 15 scheduled minutes; read-time TTL stays enforced. Failed Telegram capability synchronization has 15-minute retry interval; a newly modified channel remains immediately eligible. Same authenticated webhook logic and active-channel checks.
+- Regression tests cover queue eligibility, duplicate recovery, ambiguous send and cache pruning. Remaining: production deployment and measured D1/DO usage, context caching/read paths, remaining schedulers and financial backlog evidence.

@@ -1,3 +1,4 @@
+import { recoverDueReplyJobs } from "./queues/recovery";
 import { inspectDueAttemptProjections } from "./billing/attempt-inspection";
 import { pauseAssistant, pauseCustomer, resolveAutomationState, returnToAi, takeOverConversation } from "./handoff/service";
 import { mayUseFallback } from "./providers/validation";
@@ -1832,31 +1833,8 @@ export async function processReplyQueue(batch: any, env: AssistEnv, context?: { 
   }
 }
 
-export async function recoverReplyJobs(env: AssistEnv): Promise<void> {
-  const now = unix();
-  await env.DB.prepare(
-    "UPDATE reply_jobs SET status='retry',locked_at=NULL,due_at=?,updated_at=? WHERE status='processing' AND locked_at IS NOT NULL AND locked_at<?",
-  ).bind(now, now, now - 300).run();
-
-  const rows = await env.DB.prepare(
-    `SELECT id,due_at FROM reply_jobs
-     WHERE status IN ('pending','retry') AND due_at<=?
-       AND (last_enqueued_at IS NULL OR last_enqueued_at<?)
-     ORDER BY due_at ASC LIMIT 100`,
-  ).bind(now, now - 30).all<any>();
-
-  for (const row of rows.results ?? []) {
-    try {
-      await env.REPLY_QUEUE.send({ jobId: String(row.id) }, { delaySeconds: Math.max(0, Number(row.due_at || now) - now) });
-      await env.DB.prepare("UPDATE reply_jobs SET last_enqueued_at=?,updated_at=? WHERE id=?")
-        .bind(now, now, row.id).run();
-    } catch (error) {
-      await env.DB.prepare("UPDATE reply_jobs SET last_error=?,updated_at=? WHERE id=?")
-        .bind(`requeue_failed:${String(error instanceof Error ? error.message : error).slice(0, 300)}`, now, row.id).run();
-    }
-  }
-
-  await env.DB.prepare("DELETE FROM prompt_cache WHERE expires_at<?").bind(now).run();
+export async function recoverReplyJobs(env: AssistEnv, scheduledAtMs = Date.now()): Promise<void> {
+  await recoverDueReplyJobs(env.DB,env.REPLY_QUEUE,unix(),scheduledAtMs);
 }
 
 export async function inspectStaleAttemptProjections(env: AssistEnv): Promise<void> {
@@ -2110,14 +2088,16 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
 }
 
 export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): Promise<void> {
+  const now = unix();
   const rows = await env.DB.prepare(
     `SELECT ch.customer_id,ch.assistant_id
      FROM assistant_channels ch
-     LEFT JOIN telegram_webhook_capabilities twc ON twc.assistant_id=ch.assistant_id
+     LEFT JOIN telegram_webhook_capabilities twc ON twc.assistant_id=ch.assistant_id AND twc.customer_id=ch.customer_id
      WHERE ch.channel='telegram' AND ch.status='active'
        AND COALESCE(twc.version,0)<2
+       AND (twc.last_synced_at IS NULL OR twc.last_synced_at<=? OR ch.updated_at>twc.last_synced_at)
      ORDER BY ch.updated_at ASC LIMIT 25`,
-  ).all<any>();
+  ).bind(now-900).all<any>();
 
   for (const row of rows.results ?? []) {
     const assistantId = String(row.assistant_id);
