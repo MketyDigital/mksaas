@@ -1,3 +1,4 @@
+import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
 import { finishOperatorOidc, startOperatorOidc } from "./operator-oidc";
@@ -174,7 +175,7 @@ export default {
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),
       inspectStaleAttemptProjections(env),
-      syncTelegramBusinessWebhookCapabilities(env),
+      ...(shouldSyncTelegramCapabilities(_controller.scheduledTime) ? [syncTelegramBusinessWebhookCapabilities(env)] : []),
     ]);
   },
 

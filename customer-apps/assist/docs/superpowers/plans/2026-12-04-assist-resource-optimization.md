@@ -34,3 +34,9 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - Authenticated Telegram transport health writes no longer run on queue replay; identical healthy state writes are capped to one per minute, with immediate recovery from an unhealthy state.
 - Portal session validation reads tenant-scoped access controls in the same query. Only expiry normalization uses the existing separate read; revoked, expired, inactive and non-active controls remain enforced.
 - Added SQLite webhook replay/lease regression and source guard tests. Exact-head CI and production verification remain required.
+
+### Sixth checkpoint: bounded background maintenance
+- Successful direct Telegram registration records the current webhook capability version in the same D1 batch. Legacy repair scans every five scheduled minutes, not every minute; direct registration and inbound traffic are not delayed. Existing 15-minute failure backoff remains.
+- API-key usage timestamp writes are monotonic and skip unchanged or older seconds. No usage-event or billing accounting change.
+- Add forward-only 0057 partial index for expired processing leases in owner credit alerts. No historical rows deleted.
+- Regression checks cover maintenance cadence and indexed lease selection.

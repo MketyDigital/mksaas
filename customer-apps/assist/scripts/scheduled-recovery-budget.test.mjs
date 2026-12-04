@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { recoverDueReplyJobs, REPLY_RECOVERY_DUE, shouldPrunePromptCache } from "../src/queues/recovery.ts";
+import { recoverDueReplyJobs, REPLY_RECOVERY_DUE, shouldPrunePromptCache, shouldSyncTelegramCapabilities } from "../src/queues/recovery.ts";
 function makeDb(){
  const sqlite=new DatabaseSync(":memory:");
  sqlite.exec(`CREATE TABLE reply_jobs(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,status TEXT,due_at INTEGER,last_enqueued_at INTEGER,locked_at INTEGER,updated_at INTEGER,last_error TEXT);
@@ -55,4 +55,16 @@ test("cache housekeeping is independent of queue recovery and only runs every fi
  await recoverDueReplyJobs(db,{async send(){}},now,15*60_000);
  assert.equal(sqlite.prepare("SELECT cache_key FROM prompt_cache").get().cache_key,"current");
  sqlite.close();
+});
+
+test("legacy Telegram repair runs every five minutes, not on every scheduled tick",()=>{
+ assert.equal(shouldSyncTelegramCapabilities(4*60_000),false);
+ assert.equal(shouldSyncTelegramCapabilities(5*60_000),true);
+ assert.equal(shouldSyncTelegramCapabilities(6*60_000),false);
+ assert.equal(shouldSyncTelegramCapabilities(10*60_000),true);
+ const index=readFileSync(new URL("../src/index.ts",import.meta.url),"utf8");
+ const runtime=readFileSync(new URL("../src/runtime.ts",import.meta.url),"utf8");
+ assert.match(index,/shouldSyncTelegramCapabilities\(_controller\.scheduledTime\)/);
+ assert.match(runtime,/INSERT INTO telegram_webhook_capabilities\(assistant_id,customer_id,version,last_synced_at,last_error\)\s+VALUES \(\?,\?,2,\?,NULL\)/);
+ assert.match(runtime,/last_used_at IS NULL OR last_used_at<\?/);
 });

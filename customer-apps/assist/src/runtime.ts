@@ -1337,6 +1337,13 @@ export async function handleRuntimeApi(
       await env.DB.batch([
         upsertSecret(env.DB, customer.customerId, assistantId, "telegram_bot_token", encryptedToken, now),
         upsertSecret(env.DB, customer.customerId, assistantId, "telegram_webhook_secret", encryptedWebhookSecret, now),
+        // Registration already used the current allowed_updates set; record
+        // it in the same transaction so the repair job need not repeat it.
+        env.DB.prepare(
+          `INSERT INTO telegram_webhook_capabilities(assistant_id,customer_id,version,last_synced_at,last_error)
+           VALUES (?,?,2,?,NULL)
+           ON CONFLICT(assistant_id) DO UPDATE SET customer_id=excluded.customer_id,version=excluded.version,last_synced_at=excluded.last_synced_at,last_error=NULL`,
+        ).bind(assistantId,customer.customerId,now),
         env.DB.prepare(
           `INSERT INTO assistant_channels (id,customer_id,assistant_id,channel,external_id,status,config_json,created_at,updated_at)
            VALUES (?,?,?,?,?,?,?,?,?)
@@ -4011,8 +4018,8 @@ async function handleRawModelApiInference(
       await journal.markAttemptSettled({ ...identity, settlementId: reservation.id });
       await updateAttemptProjection(env.DB, { ...identity, status: "settled", resolved: true });
     }));
-    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=? AND customer_id=?")
-      .bind(now, key.id, customer.customerId).run();
+    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=? AND customer_id=? AND (last_used_at IS NULL OR last_used_at<?)")
+      .bind(now, key.id, customer.customerId, now).run();
     return json({
       id: `chatcmpl_${crypto.randomUUID().replace(/-/g, "")}`, object: "chat.completion", created: now, model: alias,
       choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
@@ -4246,7 +4253,8 @@ export async function handleApiKeyInference(
         .markAttemptSettled({ customerId: customer.customerId, assistantId, attemptId, settlementId: reservation.id });
       await updateAttemptProjection(env.DB, { customerId: customer.customerId, assistantId, attemptId, status: "settled", resolved: true });
     }));
-    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=?").bind(now, key.id).run();
+    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=? AND customer_id=? AND (last_used_at IS NULL OR last_used_at<?)")
+      .bind(now, key.id, customer.customerId, now).run();
     return json({
       id: `chatcmpl_${crypto.randomUUID().replace(/-/g, "")}`,
       object: "chat.completion",

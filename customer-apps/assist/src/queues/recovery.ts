@@ -42,3 +42,8 @@ export async function recoverDueReplyJobs(db:D1Database,queue:ReplyQueue,now:num
   }
   return {claimed:(claimed.results??[]).length,enqueued,failed};
 }
+
+/** Legacy webhook capability repair is maintenance, not inbound delivery. */
+export function shouldSyncTelegramCapabilities(scheduledAtMs:number):boolean {
+  return Number.isFinite(scheduledAtMs)&&Math.floor(scheduledAtMs/60_000)%5===0;
+}

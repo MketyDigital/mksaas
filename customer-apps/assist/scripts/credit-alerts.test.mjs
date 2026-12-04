@@ -25,6 +25,7 @@ function makeDbWithAlertMigration() {
   assert.equal(existsSync(migrationUrl), true, "owner credit alert migration should exist");
   const migration = readFileSync(migrationUrl, "utf8");
   db.exec(migration);
+  db.exec(readFileSync(new URL("../migrations/0057_credit_alert_lease_index.sql", import.meta.url),"utf8"));
   return db;
 }
 
@@ -208,5 +209,13 @@ test("critical crossing suppresses and disarms soft until a real refill clears b
     addLedger(db, "led_funding_refill", atoms(30_000), atoms(39_000), "topup");
     addLedger(db, "led_soft_after_refill", -atoms(30_000), atoms(9_000));
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM owner_credit_alert_outbox WHERE alert_level='soft'").get().n, 1);
+  } finally { db.close(); }
+});
+
+test("expired owner alert lease lookup uses the active-only index",()=>{
+  const db=makeDbWithAlertMigration();
+  try {
+    const plan=db.prepare("EXPLAIN QUERY PLAN SELECT id FROM owner_credit_alert_outbox WHERE status='processing' AND lease_expires_at<=?").all(1000);
+    assert.ok(plan.some(r=>String(r.detail).includes("idx_owner_credit_alert_processing_lease")));
   } finally { db.close(); }
 });
