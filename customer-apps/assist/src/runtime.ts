@@ -1,3 +1,4 @@
+import { inspectDueAttemptProjections } from "./billing/attempt-inspection";
 import { pauseAssistant, pauseCustomer, resolveAutomationState, returnToAi, takeOverConversation } from "./handoff/service";
 import { mayUseFallback } from "./providers/validation";
 import { planReasoningTargets, providerReasoningOptions, reasoningCapabilities, type ReasoningFallbackPolicy, type ReasoningMode } from "./providers/reasoning";
@@ -1859,46 +1860,7 @@ export async function recoverReplyJobs(env: AssistEnv): Promise<void> {
 }
 
 export async function inspectStaleAttemptProjections(env: AssistEnv): Promise<void> {
-  const cutoff = unix() - 60;
-  const rows = await env.DB.prepare(
-    `SELECT attempt_id,customer_id,assistant_id FROM inference_attempt_index
-     WHERE status IN ('started','unknown_outcome','result_recorded') AND updated_at<?
-     ORDER BY updated_at ASC LIMIT 50`,
-  ).bind(cutoff).all<any>();
-  const workloadRows = await env.DB.prepare(
-    `SELECT attempt_id,customer_id,workload_type,workload_id,status,updated_at
-     FROM workload_inference_attempt_index WHERE status IN ('started','unknown_outcome','result_recorded') AND updated_at<?
-     ORDER BY updated_at ASC LIMIT 50`,
-  ).bind(cutoff).all<any>();
-  for (const row of [...(rows.results ?? []), ...(workloadRows.results ?? [])]) {
-    const isWorkload = row.workload_type === "api_key";
-    const identity = isWorkload
-      ? { attemptId: String(row.attempt_id), customerId: String(row.customer_id), workloadType: "api_key" as const, workloadId: String(row.workload_id) }
-      : { attemptId: String(row.attempt_id), customerId: String(row.customer_id), assistantId: String(row.assistant_id) };
-    try {
-      const journal = settlementJournalStub(env.SETTLEMENT_JOURNAL, identity.customerId,
-        isWorkload ? String(row.workload_id) : String(row.assistant_id), isWorkload ? "api_key" : "assistant");
-      let attempt = await journal.getAttempt(identity);
-      if (!attempt) continue;
-      if (attempt.status === "started" && Date.now() - attempt.updatedAt > 5 * 60_000) {
-        attempt = await journal.markAttemptUnknown(identity);
-      }
-      if (["started", "unknown_outcome", "result_recorded", "settled", "not_submitted"].includes(attempt.status)) {
-        await updateAttemptProjection(env.DB, {
-          ...identity, status: attempt.status, provider: attempt.provider, model: attempt.model,
-          inputUnits: attempt.result?.inputUnits ?? null, outputUnits: attempt.result?.outputUnits ?? null,
-          reasoningUnits: attempt.result?.reasoningUnits ?? null, providerCostMicros: attempt.result?.providerCostMicros ?? null,
-          rateSnapshot: attempt.result?.metadata?.targetRateJson
-            ? JSON.parse(String(attempt.result.metadata.targetRateJson)) : undefined,
-          resolved: attempt.status === "settled" || attempt.status === "not_submitted",
-        });
-      }
-    } catch (error) {
-      console.warn("stale inference attempt inspection failed", {
-        attemptId: identity.attemptId, error: String(error instanceof Error ? error.message : error).slice(0, 180),
-      });
-    }
-  }
+  await inspectDueAttemptProjections(env.DB,env.SETTLEMENT_JOURNAL);
 }
 
 async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: boolean; delaySeconds: number; delivered?: boolean }> {
