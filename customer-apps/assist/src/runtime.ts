@@ -1,3 +1,4 @@
+import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
 import { recoverDueReplyJobs } from "./queues/recovery";
 import { inspectDueAttemptProjections } from "./billing/attempt-inspection";
@@ -5160,7 +5161,7 @@ async function providerBudgetAllows(
   const providerEnvelopeMicros = Math.floor(monthlyUsdMicros * envelopeBps / 10000);
   const usableProviderMicros = Math.floor(providerEnvelopeMicros * (10000 - reserveBps) / 10000);
   const spent = await db.prepare(
-    "SELECT COALESCE(SUM(cost_micros),0) AS spent FROM provider_cost_events WHERE customer_id=? AND created_at>=?",
+    PROVIDER_MONTHLY_SPEND_SQL,
   ).bind(customerId, startOfMonthUnix()).first<any>();
   return parseFloat(String(spent?.spent || 0)) + estimatedCostMicros <= usableProviderMicros;
 }
