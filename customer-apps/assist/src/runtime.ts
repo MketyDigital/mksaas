@@ -1,3 +1,7 @@
+import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
+import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
+import { recoverDueReplyJobs } from "./queues/recovery";
+import { inspectDueAttemptProjections } from "./billing/attempt-inspection";
 import { pauseAssistant, pauseCustomer, resolveAutomationState, returnToAi, takeOverConversation } from "./handoff/service";
 import { mayUseFallback } from "./providers/validation";
 import { planReasoningTargets, providerReasoningOptions, reasoningCapabilities, type ReasoningFallbackPolicy, type ReasoningMode } from "./providers/reasoning";
@@ -10,7 +14,7 @@ import { archiveAssistant, deleteAssistant, listAssistantVersions, normalizeMont
 import { assembleAssistantContext, buildKnowledgeQuery, capKnowledgeSnippets, conversationHistoryTurn, selectCompletionBudget, selectReasoningEffort } from "./conversation/context";
 import { emptyConversationMemory, summarizeArchivedMessages, type ConversationMemory } from "./conversation/memory";
 import { contextCacheKey, loadPublishedPromptSnapshot, readContextSnapshot, writeContextSnapshot, writePublishedPromptSnapshot } from "./conversation/context-cache";
-import { enqueueInboundUpdate, replayInboundUpdate } from "./queues/inbound";
+import { claimInboundEvent, enqueueInboundUpdate, replayInboundUpdate } from "./queues/inbound";
 import { attemptIdFor, settlementJournalStub } from "./billing/settlement-journal";
 import { reserveInference, releaseInferenceReservation, settleInference } from "./billing/inference-settlement";
 import { createHumanApprovalAction, createHumanApprovalRequest, decideHumanApproval, findHumanApprovalAction, humanOpsActorCan, normalizeHumanOpsPermission, normalizeApprovalRequest, parseHumanDecisionCall, recordHumanApprovalReply } from "./human-approvals";
@@ -1335,6 +1339,13 @@ export async function handleRuntimeApi(
       await env.DB.batch([
         upsertSecret(env.DB, customer.customerId, assistantId, "telegram_bot_token", encryptedToken, now),
         upsertSecret(env.DB, customer.customerId, assistantId, "telegram_webhook_secret", encryptedWebhookSecret, now),
+        // Registration already used the current allowed_updates set; record
+        // it in the same transaction so the repair job need not repeat it.
+        env.DB.prepare(
+          `INSERT INTO telegram_webhook_capabilities(assistant_id,customer_id,version,last_synced_at,last_error)
+           VALUES (?,?,2,?,NULL)
+           ON CONFLICT(assistant_id) DO UPDATE SET customer_id=excluded.customer_id,version=excluded.version,last_synced_at=excluded.last_synced_at,last_error=NULL`,
+        ).bind(assistantId,customer.customerId,now),
         env.DB.prepare(
           `INSERT INTO assistant_channels (id,customer_id,assistant_id,channel,external_id,status,config_json,created_at,updated_at)
            VALUES (?,?,?,?,?,?,?,?,?)
@@ -1475,15 +1486,21 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     if (!webhookSecret || !constantTimeEqual(supplied, webhookSecret)) return json({ error: "not_found" }, 404);
   }
 
-  await env.DB.prepare(
-    `INSERT INTO channel_health(customer_id,assistant_id,channel,status,last_checked_at,last_success_at,last_error)
-     VALUES (?,?,?,'healthy',?,?,NULL)
-     ON CONFLICT(customer_id,assistant_id,channel) DO UPDATE SET status='healthy',last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_error=NULL`,
-  ).bind(assistant.customer_id, assistantId, "telegram", unix(), unix()).run();
-
   const update = await readJson(request);
   const updateId = String(update.update_id ?? "");
   if (!updateId) return json({ ok: true });
+  // Only authenticated intake is evidence of transport health. Queue replay
+  // must not duplicate the heartbeat or make an inactive transport look live.
+  if (!replayed) {
+    const checkedAt = unix();
+    await env.DB.prepare(
+      `INSERT INTO channel_health(customer_id,assistant_id,channel,status,last_checked_at,last_success_at,last_error)
+       VALUES (?,?,?,'healthy',?,?,NULL)
+       ON CONFLICT(customer_id,assistant_id,channel) DO UPDATE SET status='healthy',last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_error=NULL
+       WHERE channel_health.status!='healthy' OR channel_health.last_error IS NOT NULL
+          OR COALESCE(channel_health.last_success_at,0)<=excluded.last_success_at-60`,
+    ).bind(assistant.customer_id, assistantId, "telegram", checkedAt, checkedAt).run();
+  }
   if (update.callback_query) {
     await processHumanApprovalTelegramCallback(env, assistantId, update.callback_query).catch(() => undefined);
     return json({ ok: true, callback: true });
@@ -1500,15 +1517,8 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
 
   const webhookSource = `telegram:${assistantId}`;
   const receivedAt = unix();
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO webhook_events (id,source,external_event_id,status,received_at) VALUES (?,?,?,?,?)",
-  ).bind(id("wh"), webhookSource, updateId, "received", receivedAt).run();
-  const claim = await env.DB.prepare(
-    `UPDATE webhook_events SET status='processing',processing_at=?
-     WHERE source=? AND external_event_id=?
-       AND (status IN ('received','error') OR (status='processing' AND COALESCE(processing_at,0)<?))`,
-  ).bind(receivedAt, webhookSource, updateId, receivedAt - 60).run();
-  if (!claim.meta.changes) {
+  const claimed = await claimInboundEvent(env.DB, id("wh"), webhookSource, updateId, receivedAt);
+  if (!claimed) {
     const existingEvent = await env.DB.prepare(
       "SELECT status FROM webhook_events WHERE source=? AND external_event_id=? LIMIT 1",
     ).bind(webhookSource, updateId).first<any>();
@@ -1831,74 +1841,12 @@ export async function processReplyQueue(batch: any, env: AssistEnv, context?: { 
   }
 }
 
-export async function recoverReplyJobs(env: AssistEnv): Promise<void> {
-  const now = unix();
-  await env.DB.prepare(
-    "UPDATE reply_jobs SET status='retry',locked_at=NULL,due_at=?,updated_at=? WHERE status='processing' AND locked_at IS NOT NULL AND locked_at<?",
-  ).bind(now, now, now - 300).run();
-
-  const rows = await env.DB.prepare(
-    `SELECT id,due_at FROM reply_jobs
-     WHERE status IN ('pending','retry') AND due_at<=?
-       AND (last_enqueued_at IS NULL OR last_enqueued_at<?)
-     ORDER BY due_at ASC LIMIT 100`,
-  ).bind(now, now - 30).all<any>();
-
-  for (const row of rows.results ?? []) {
-    try {
-      await env.REPLY_QUEUE.send({ jobId: String(row.id) }, { delaySeconds: Math.max(0, Number(row.due_at || now) - now) });
-      await env.DB.prepare("UPDATE reply_jobs SET last_enqueued_at=?,updated_at=? WHERE id=?")
-        .bind(now, now, row.id).run();
-    } catch (error) {
-      await env.DB.prepare("UPDATE reply_jobs SET last_error=?,updated_at=? WHERE id=?")
-        .bind(`requeue_failed:${String(error instanceof Error ? error.message : error).slice(0, 300)}`, now, row.id).run();
-    }
-  }
-
-  await env.DB.prepare("DELETE FROM prompt_cache WHERE expires_at<?").bind(now).run();
+export async function recoverReplyJobs(env: AssistEnv, scheduledAtMs = Date.now()): Promise<void> {
+  await recoverDueReplyJobs(env.DB,env.REPLY_QUEUE,unix(),scheduledAtMs);
 }
 
 export async function inspectStaleAttemptProjections(env: AssistEnv): Promise<void> {
-  const cutoff = unix() - 60;
-  const rows = await env.DB.prepare(
-    `SELECT attempt_id,customer_id,assistant_id FROM inference_attempt_index
-     WHERE status IN ('started','unknown_outcome','result_recorded') AND updated_at<?
-     ORDER BY updated_at ASC LIMIT 50`,
-  ).bind(cutoff).all<any>();
-  const workloadRows = await env.DB.prepare(
-    `SELECT attempt_id,customer_id,workload_type,workload_id,status,updated_at
-     FROM workload_inference_attempt_index WHERE status IN ('started','unknown_outcome','result_recorded') AND updated_at<?
-     ORDER BY updated_at ASC LIMIT 50`,
-  ).bind(cutoff).all<any>();
-  for (const row of [...(rows.results ?? []), ...(workloadRows.results ?? [])]) {
-    const isWorkload = row.workload_type === "api_key";
-    const identity = isWorkload
-      ? { attemptId: String(row.attempt_id), customerId: String(row.customer_id), workloadType: "api_key" as const, workloadId: String(row.workload_id) }
-      : { attemptId: String(row.attempt_id), customerId: String(row.customer_id), assistantId: String(row.assistant_id) };
-    try {
-      const journal = settlementJournalStub(env.SETTLEMENT_JOURNAL, identity.customerId,
-        isWorkload ? String(row.workload_id) : String(row.assistant_id), isWorkload ? "api_key" : "assistant");
-      let attempt = await journal.getAttempt(identity);
-      if (!attempt) continue;
-      if (attempt.status === "started" && Date.now() - attempt.updatedAt > 5 * 60_000) {
-        attempt = await journal.markAttemptUnknown(identity);
-      }
-      if (["started", "unknown_outcome", "result_recorded", "settled", "not_submitted"].includes(attempt.status)) {
-        await updateAttemptProjection(env.DB, {
-          ...identity, status: attempt.status, provider: attempt.provider, model: attempt.model,
-          inputUnits: attempt.result?.inputUnits ?? null, outputUnits: attempt.result?.outputUnits ?? null,
-          reasoningUnits: attempt.result?.reasoningUnits ?? null, providerCostMicros: attempt.result?.providerCostMicros ?? null,
-          rateSnapshot: attempt.result?.metadata?.targetRateJson
-            ? JSON.parse(String(attempt.result.metadata.targetRateJson)) : undefined,
-          resolved: attempt.status === "settled" || attempt.status === "not_submitted",
-        });
-      }
-    } catch (error) {
-      console.warn("stale inference attempt inspection failed", {
-        attemptId: identity.attemptId, error: String(error instanceof Error ? error.message : error).slice(0, 180),
-      });
-    }
-  }
+  await inspectDueAttemptProjections(env.DB,env.SETTLEMENT_JOURNAL);
 }
 
 async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: boolean; delaySeconds: number; delivered?: boolean }> {
@@ -2148,14 +2096,16 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
 }
 
 export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): Promise<void> {
+  const now = unix();
   const rows = await env.DB.prepare(
     `SELECT ch.customer_id,ch.assistant_id
      FROM assistant_channels ch
-     LEFT JOIN telegram_webhook_capabilities twc ON twc.assistant_id=ch.assistant_id
+     LEFT JOIN telegram_webhook_capabilities twc ON twc.assistant_id=ch.assistant_id AND twc.customer_id=ch.customer_id
      WHERE ch.channel='telegram' AND ch.status='active'
        AND COALESCE(twc.version,0)<2
+       AND (twc.last_synced_at IS NULL OR twc.last_synced_at<=? OR ch.updated_at>twc.last_synced_at)
      ORDER BY ch.updated_at ASC LIMIT 25`,
-  ).all<any>();
+  ).bind(now-900).all<any>();
 
   for (const row of rows.results ?? []) {
     const assistantId = String(row.assistant_id);
@@ -2192,7 +2142,7 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
 export async function processDueReminders(env: AssistEnv): Promise<void> {
   const now = unix();
   const rows = await env.DB.prepare(
-    `SELECT r.id,r.customer_id,r.assistant_id,r.conversation_id,r.payload_json,r.attempts,r.max_attempts,
+    `SELECT r.id,r.customer_id,r.assistant_id,r.conversation_id,r.due_at,r.payload_json,r.attempts,r.max_attempts,
             c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
             COALESCE(p.enabled,1) AS policy_enabled,COALESCE(p.timezone,'UTC') AS policy_timezone,
             p.quiet_start_hour,p.quiet_end_hour
@@ -2272,30 +2222,10 @@ async function recordFollowUpActivity(env: AssistEnv, input: {
   customerId: string; assistantId: string; conversationId: string; messageId: string; role: string; text: string; resumeAt?: number;
 }): Promise<boolean> {
   if (input.role !== "user" && input.role !== "human") return false;
-  const enabled = await env.DB.prepare(
-    `SELECT fp.conversation_followups_enabled,p.enabled
-     FROM feature_policy fp JOIN follow_up_policies p ON p.customer_id=fp.customer_id
-     WHERE fp.customer_id=? AND p.assistant_id=? LIMIT 1`,
-  ).bind(input.customerId,input.assistantId).first<any>();
-  if (!enabled || Number(enabled.conversation_followups_enabled)!==1 || Number(enabled.enabled)!==1) return false;
+  const recentState = await env.DB.prepare(FOLLOW_UP_ACTIVITY_SQL)
+    .bind(input.customerId,input.assistantId,input.conversationId).first<any>();
+  if (!recentState) return false;
   const now = unix();
-  const recentState=await env.DB.prepare(
-    `SELECT
-       (SELECT o.id FROM conversation_opportunities o WHERE o.customer_id=? AND o.assistant_id=? AND o.conversation_id=?
-         AND o.status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1) AS opportunity_id,
-       (SELECT o.status FROM conversation_opportunities o WHERE o.customer_id=? AND o.assistant_id=? AND o.conversation_id=?
-         AND o.status IN ('active','scheduled','waiting_for_customer_interaction','owner_action_required','paused') LIMIT 1) AS opportunity_status,
-       (SELECT f.status FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_status,
-       (SELECT f.owner_review_only FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_owner_review,
-       (SELECT f.last_error FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_error,
-       (SELECT f.created_at FROM follow_up_candidates f WHERE f.customer_id=? AND f.assistant_id=? AND f.conversation_id=?
-         ORDER BY f.created_at DESC,f.rowid DESC LIMIT 1) AS last_candidate_at`,
-  ).bind(input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
-    input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId,
-    input.customerId,input.assistantId,input.conversationId,input.customerId,input.assistantId,input.conversationId).first<any>();
   if (String(recentState?.opportunity_status||"")==="paused") return false;
   const activeOpportunityId=recentState?.opportunity_id?String(recentState.opportunity_id):null;
   const pendingCandidate=["pending","processing"].includes(String(recentState?.last_candidate_status||""));
@@ -2346,15 +2276,21 @@ export async function processFollowUpCandidates(env: AssistEnv, scope?: {
     ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
     : "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
   const candidateStateBindings = processImmediately ? [now - 300] : [now, now - 300];
-  await env.DB.prepare(
-    `UPDATE follow_up_candidates SET status='failed',last_error='analysis_outcome_unknown',claimed_at=NULL,updated_at=?
-     WHERE status='processing' AND claimed_at<? AND attempts>=2${scopeSql}`,
-  ).bind(now,now-300,...scopeBindings).run();
-  const rows = await env.DB.prepare(
-    `SELECT id,customer_id,assistant_id FROM follow_up_candidates
-     WHERE ${candidateStateSql}${scopeSql}
-     ORDER BY due_at ASC,created_at ASC LIMIT 5`,
-  ).bind(...candidateStateBindings, ...scopeBindings).all<any>();
+  // One D1 roundtrip even when the queue is empty; keep individual claims
+  // immediately before processing so later candidates do not expire in a batch.
+  const [,rows] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `UPDATE follow_up_candidates SET status='failed',last_error='analysis_outcome_unknown',claimed_at=NULL,updated_at=?
+       WHERE id IN (SELECT id FROM follow_up_candidates
+         WHERE status='processing' AND claimed_at<? AND attempts>=2${scopeSql}
+         ORDER BY claimed_at,id LIMIT 100)`,
+    ).bind(now,now-300,...scopeBindings),
+    env.DB.prepare(
+      `SELECT id,customer_id,assistant_id FROM follow_up_candidates
+       WHERE ${candidateStateSql}${scopeSql}
+       ORDER BY due_at ASC,created_at ASC LIMIT 5`,
+    ).bind(...candidateStateBindings,...scopeBindings),
+  ]);
   for (const item of rows.results ?? []) {
     const claimStateSql = processImmediately
       ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
@@ -2741,8 +2677,7 @@ export async function processDueFollowUps(env: AssistEnv, onlyEventId?: string, 
   // Reconcile a small batch at a time so this scheduled path stays bounded.
   if(!onlyEventId){
     const stale=await env.DB.prepare(
-      `SELECT id,customer_id,assistant_id,opportunity_id FROM follow_up_events
-       WHERE status='processing' AND claimed_at<? ORDER BY claimed_at ASC LIMIT 10`,
+      STALE_FOLLOW_UP_DELIVERIES_SQL,
     ).bind(now-300).all<any>();
     for(const item of stale.results??[]){
       const changed=await env.DB.batch([
@@ -3417,20 +3352,31 @@ function isQuietHour(nowUnix: number, timezone: string, startValue: unknown, end
 }
 
 async function buildConversationContext(env: AssistEnv, assistant: any, conversationId: string, currentUserText: string) {
+  // Disabled memory has no context to fetch or cache. Do not access D1/KV
+  // or write an empty snapshot on every incoming message.
+  if (!Number(assistant.memory_enabled ?? 1)) {
+    return { history: [] as any[], memory: emptyConversationMemory() };
+  }
   const { DB: db } = env;
   const versionState = await db.prepare(
     `SELECT COALESCE(c.memory_cleared_at,0) AS cutoff,
-            COALESCE((SELECT m.created_at FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1),0) AS latest_message_at,
-            COALESCE((SELECT m.id FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1),'') AS latest_message_id
-     FROM conversations c WHERE c.id=? AND c.customer_id=? AND c.assistant_id=? LIMIT 1`,
+            COALESCE(latest.created_at,0) AS latest_message_at,
+            COALESCE(latest.id,'') AS latest_message_id
+     FROM conversations c
+     LEFT JOIN messages latest ON latest.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1)
+     WHERE c.id=? AND c.customer_id=? AND c.assistant_id=? LIMIT 1`,
   ).bind(conversationId, assistant.customer_id, assistant.id).first<any>();
-  const cutoffVersion = Number(versionState?.cutoff || 0);
+  if (!versionState) return { history: [] as any[], memory: emptyConversationMemory() };
+  const cutoffVersion = Number(versionState.cutoff || 0);
   const conversationVersion = await resilienceSha256Text([
     cutoffVersion,
     Number(versionState?.latest_message_at || 0),
     String(versionState?.latest_message_id || ""),
     Number(assistant.memory_enabled ?? 1),
     Number(assistant.context_recent_message_limit || 12),
+    // The history filter excludes the current input. Keep retries of
+    // different inputs from sharing a filtered snapshot.
+    normalizeComparable(currentUserText),
   ].join(":"));
   const cacheIdentity = {
     customerId: String(assistant.customer_id), assistantId: String(assistant.id), conversationId,
@@ -3447,19 +3393,21 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
       // Treat corrupt cache values as misses and rebuild from D1.
     }
   }
-  if (!Number(assistant.memory_enabled ?? 1)) {
-    const empty = { history: [] as any[], memory: emptyConversationMemory() };
-    await writeContextSnapshot(env.CONTEXT_CACHE, { ...cacheIdentity, value: JSON.stringify(empty), ttlSeconds: 300 });
-    return empty;
-  }
   const recentLimit = Math.max(4, Math.min(40, Number(assistant.context_recent_message_limit || 12)));
-  const cutoffRow = await db.prepare("SELECT COALESCE(memory_cleared_at,0) AS cutoff FROM conversations WHERE id=? LIMIT 1")
-    .bind(conversationId).first<any>();
-  const cutoff = Number(cutoffRow?.cutoff || 0);
-
-  const recent = await db.prepare(
-    "SELECT id,role,content,created_at FROM messages WHERE conversation_id=? AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?",
-  ).bind(conversationId, cutoff, recentLimit + 2).all<any>();
+  // Re-read the clear marker and context in one D1 transaction on a
+  // cache miss. Do not reuse a stale cutoff after a concurrent clear.
+  const [cutoffResult,recent,summaryResult] = await db.batch<any>([
+    db.prepare("SELECT COALESCE(memory_cleared_at,0) AS cutoff FROM conversations WHERE id=? AND customer_id=? AND assistant_id=? LIMIT 1")
+      .bind(conversationId,assistant.customer_id,assistant.id),
+    db.prepare(`SELECT m.id,m.role,m.content,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id
+      WHERE c.id=? AND c.customer_id=? AND c.assistant_id=? AND m.created_at>COALESCE(c.memory_cleared_at,0)
+      ORDER BY m.created_at DESC,m.id DESC LIMIT ?`).bind(conversationId,assistant.customer_id,assistant.id,recentLimit+2),
+    db.prepare("SELECT summary_text,through_message_created_at,source_message_count FROM conversation_summaries WHERE conversation_id=? AND customer_id=? AND assistant_id=? LIMIT 1")
+      .bind(conversationId,assistant.customer_id,assistant.id),
+  ]);
+  const cutoffRow = cutoffResult.results?.[0];
+  if (!cutoffRow) return { history: [] as any[], memory: emptyConversationMemory() };
+  const cutoff = Number(cutoffRow.cutoff || 0);
   let history = (recent.results ?? []).reverse();
   if (history.length) {
     const last = history.at(-1);
@@ -3469,9 +3417,7 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
   }
   if (history.length > recentLimit) history = history.slice(-recentLimit);
 
-  const existing = await db.prepare(
-    "SELECT summary_text,through_message_created_at,source_message_count FROM conversation_summaries WHERE conversation_id=? LIMIT 1",
-  ).bind(conversationId).first<any>();
+  const existing = summaryResult.results?.[0];
   const earliestRecent = history.length ? Number(history[0].created_at || Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
   const existingThrough = Number(existing?.through_message_created_at || 0);
   const through = Math.max(cutoff, existingThrough);
@@ -3511,7 +3457,9 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
   }
 
   const result = { history, memory };
-  await writeContextSnapshot(env.CONTEXT_CACHE, { ...cacheIdentity, value: JSON.stringify(result), ttlSeconds: 300 });
+  if (cutoff === cutoffVersion) {
+    await writeContextSnapshot(env.CONTEXT_CACHE, { ...cacheIdentity, value: JSON.stringify(result), ttlSeconds: 300 });
+  }
   return result;
 }
 
@@ -4057,8 +4005,8 @@ async function handleRawModelApiInference(
       await journal.markAttemptSettled({ ...identity, settlementId: reservation.id });
       await updateAttemptProjection(env.DB, { ...identity, status: "settled", resolved: true });
     }));
-    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=? AND customer_id=?")
-      .bind(now, key.id, customer.customerId).run();
+    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=? AND customer_id=? AND (last_used_at IS NULL OR last_used_at<?)")
+      .bind(now, key.id, customer.customerId, now).run();
     return json({
       id: `chatcmpl_${crypto.randomUUID().replace(/-/g, "")}`, object: "chat.completion", created: now, model: alias,
       choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
@@ -4292,7 +4240,8 @@ export async function handleApiKeyInference(
         .markAttemptSettled({ customerId: customer.customerId, assistantId, attemptId, settlementId: reservation.id });
       await updateAttemptProjection(env.DB, { customerId: customer.customerId, assistantId, attemptId, status: "settled", resolved: true });
     }));
-    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=?").bind(now, key.id).run();
+    await env.DB.prepare("UPDATE customer_api_keys SET last_used_at=? WHERE id=? AND customer_id=? AND (last_used_at IS NULL OR last_used_at<?)")
+      .bind(now, key.id, customer.customerId, now).run();
     return json({
       id: `chatcmpl_${crypto.randomUUID().replace(/-/g, "")}`,
       object: "chat.completion",
@@ -5212,7 +5161,7 @@ async function providerBudgetAllows(
   const providerEnvelopeMicros = Math.floor(monthlyUsdMicros * envelopeBps / 10000);
   const usableProviderMicros = Math.floor(providerEnvelopeMicros * (10000 - reserveBps) / 10000);
   const spent = await db.prepare(
-    "SELECT COALESCE(SUM(cost_micros),0) AS spent FROM provider_cost_events WHERE customer_id=? AND created_at>=?",
+    PROVIDER_MONTHLY_SPEND_SQL,
   ).bind(customerId, startOfMonthUnix()).first<any>();
   return parseFloat(String(spent?.spent || 0)) + estimatedCostMicros <= usableProviderMicros;
 }

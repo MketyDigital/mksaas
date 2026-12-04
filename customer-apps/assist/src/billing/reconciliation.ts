@@ -30,18 +30,23 @@ export async function recordAttemptProjection(db: D1Database, input: AttemptProj
   try {
     if (input.workloadType === "api_key") {
       if (!input.workloadId) throw new Error("attempt_workload_identity_required");
-      await db.prepare(
-        `INSERT OR IGNORE INTO workload_inference_attempt_index
+      const projected = await db.prepare(
+        `INSERT INTO workload_inference_attempt_index
          (attempt_id,customer_id,workload_type,workload_id,reservation_id,request_hash,model_alias,conversation_id,
           provider,model,status,started_at,updated_at,rate_snapshot_json,requested_reasoning_mode,applied_reasoning_mode)
-         VALUES (?,?,?, ?,?,?,?,?,?,?,'started',?,?,?,?,?)`,
+         VALUES (?,?,?, ?,?,?,?,?,?,?,'started',?,?,?,?,?)
+         ON CONFLICT(attempt_id) DO UPDATE SET status='started',updated_at=excluded.updated_at
+         WHERE workload_inference_attempt_index.status='not_submitted'
+           AND workload_inference_attempt_index.customer_id=excluded.customer_id
+           AND workload_inference_attempt_index.workload_type=excluded.workload_type
+           AND workload_inference_attempt_index.workload_id=excluded.workload_id
+           AND workload_inference_attempt_index.reservation_id=excluded.reservation_id
+           AND workload_inference_attempt_index.request_hash=excluded.request_hash
+         RETURNING customer_id,workload_type,workload_id,reservation_id,request_hash`,
       ).bind(input.attemptId,input.customerId,input.workloadType,input.workloadId,input.reservationId,input.requestHash,input.modelAlias,
         input.conversationId || "",input.provider,input.model,unix(),unix(),JSON.stringify(input.rateSnapshot),
-        input.requestedReasoningMode || "standard",input.appliedReasoningMode || "standard").run();
-      await db.prepare(
-        "UPDATE workload_inference_attempt_index SET status='started',updated_at=? WHERE attempt_id=? AND customer_id=? AND workload_type=? AND workload_id=? AND status='not_submitted'",
-      ).bind(unix(),input.attemptId,input.customerId,input.workloadType,input.workloadId).run();
-      const existing = await db.prepare(
+        input.requestedReasoningMode || "standard",input.appliedReasoningMode || "standard").first<any>();
+      const existing = projected ?? await db.prepare(
         "SELECT customer_id,workload_type,workload_id,reservation_id,request_hash FROM workload_inference_attempt_index WHERE attempt_id=? LIMIT 1",
       ).bind(input.attemptId).first<any>();
       if (!existing || existing.customer_id !== input.customerId || existing.workload_type !== input.workloadType ||
@@ -51,20 +56,24 @@ export async function recordAttemptProjection(db: D1Database, input: AttemptProj
       return;
     }
     if (!input.assistantId) throw new Error("attempt_assistant_identity_required");
-    await db.prepare(
-      `INSERT OR IGNORE INTO inference_attempt_index
+    const projected = await db.prepare(
+      `INSERT INTO inference_attempt_index
        (attempt_id,customer_id,assistant_id,reservation_id,request_hash,model_alias,reply_job_id,conversation_id,media_kind,
         provider,model,status,started_at,updated_at,rate_snapshot_json,requested_reasoning_mode,applied_reasoning_mode)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,'started',?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,'started',?,?,?,?,?)
+       ON CONFLICT(attempt_id) DO UPDATE SET status='started',updated_at=excluded.updated_at
+       WHERE inference_attempt_index.status='not_submitted'
+         AND inference_attempt_index.customer_id=excluded.customer_id
+         AND inference_attempt_index.assistant_id=excluded.assistant_id
+         AND inference_attempt_index.reservation_id=excluded.reservation_id
+         AND inference_attempt_index.request_hash=excluded.request_hash
+       RETURNING customer_id,assistant_id,reservation_id,request_hash`,
     ).bind(
       input.attemptId,input.customerId,input.assistantId,input.reservationId,input.requestHash,input.modelAlias,
       input.replyJobId ?? null,input.conversationId || "",input.mediaKind ?? null,input.provider,input.model,
       unix(),unix(),JSON.stringify(input.rateSnapshot),input.requestedReasoningMode || "standard",input.appliedReasoningMode || "standard",
-    ).run();
-    await db.prepare(
-      "UPDATE inference_attempt_index SET status='started',updated_at=? WHERE attempt_id=? AND customer_id=? AND assistant_id=? AND status='not_submitted'",
-    ).bind(unix(), input.attemptId, input.customerId, input.assistantId).run();
-    const existing = await db.prepare(
+    ).first<any>();
+    const existing = projected ?? await db.prepare(
       "SELECT customer_id,assistant_id,reservation_id,request_hash FROM inference_attempt_index WHERE attempt_id=? LIMIT 1",
     ).bind(input.attemptId).first<any>();
     if (!existing || existing.customer_id !== input.customerId || existing.assistant_id !== input.assistantId ||

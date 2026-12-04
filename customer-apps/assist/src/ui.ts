@@ -41,7 +41,7 @@ const brand=document.getElementById('brand'),who=document.getElementById('who'),
   topTitle=document.getElementById('topTitle');
 const APP=${initial};
 const state={section:'dashboard',assistants:[],knowledge:[],usage:null,conversations:[],handoffs:[],reminders:[],followUps:[],followUpAnalyses:[],followUpPolicies:{},humanApprovals:[],humanOperations:[],humanOpsDestinations:[],humanOpsMembers:[],humanOpsPermissions:{},automation:{paused:false},features:{},account:{status:'active',billingStatus:'pending',userControl:{state:'active'}}};
-let paymentWatchTimer=null;
+let paymentWatchTimer=null,paymentWatchGeneration=0;
 const sections=['dashboard','assistants','knowledge','conversations','handoffs','human-operations','reminders','follow-ups','usage','api','team','settings'];
 const titles={dashboard:'Dashboard',assistants:'Assistants',knowledge:'Knowledge',conversations:'Conversations',handoffs:'Human Handoff','human-operations':'Human Operations',reminders:'Reminders','follow-ups':'Follow-ups',usage:'Usage & MKredit',api:'API Access',team:'Team',settings:'Settings'};
 if(APP.brandColor&&/^#[0-9a-fA-F]{6}$/.test(APP.brandColor))document.documentElement.style.setProperty('--brand',APP.brandColor);
@@ -56,14 +56,61 @@ async function api(path,opt){const r=await fetch(path,opt);let j={};try{j=await 
 function openModal(html){dialog.innerHTML=html;bindIds(dialog);modal.classList.add('open')}
 function closeModal(){modal.classList.remove('open');dialog.innerHTML=''}
 modal.onclick=e=>{if(e.target===modal)closeModal()}
-async function refresh(){
- const [a,k,u,c,h,r,g,me,approvals,operations,destinations,team]=await Promise.all([
-  api('/api/assistants'),api('/api/knowledge'),api('/api/usage'),api('/api/conversations'),api('/api/handoffs'),api('/api/reminders'),api('/api/automation'),api('/api/me'),api('/api/human-approvals'),api('/api/human-operations'),api('/api/human-ops-destinations'),api('/api/team')
- ]);
- state.assistants=a.assistants||[];state.knowledge=k.collections||[];state.usage=u;state.conversations=c.conversations||[];state.handoffs=h.handoffs||[];state.reminders=r.reminders||[];state.humanApprovals=approvals.approvals||[];state.humanOperations=operations.settings||[];state.humanOpsDestinations=destinations.destinations||[];state.humanOpsMembers=destinations.members||[];state.humanOpsPermissions=destinations.permissions||{};state.automation=g||{paused:false};state.features=me.features||{};state.account={status:me.accountStatus||'active',billingStatus:me.billingStatus||'pending',graceUntil:me.graceUntil||null,userControl:me.userControl||{state:'active'}};
- render();
+// Load only data used by the visible section. Direct action endpoints and
+// backend authorization remain unchanged; navigation always fetches fresh data.
+const portalSectionReads={
+ dashboard:['assistants','usage','conversations','handoffs','me'],
+ assistants:['assistants','knowledge','me'],
+ knowledge:['knowledge'],
+ conversations:['conversations'],
+ handoffs:['handoffs','automation'],
+ 'human-operations':['assistants','conversations','human-approvals','human-operations','human-ops-destinations'],
+ reminders:['reminders','conversations'],
+ 'follow-ups':['assistants'],
+ usage:['usage'],
+ api:['assistants'],
+ team:[],
+ settings:[]
+};
+let portalLoadGeneration=0;
+function applyPortalRead(key,data){
+ switch(key){
+  case 'assistants':state.assistants=data.assistants||[];break;
+  case 'knowledge':state.knowledge=data.collections||[];break;
+  case 'usage':state.usage=data;break;
+  case 'conversations':state.conversations=data.conversations||[];break;
+  case 'handoffs':state.handoffs=data.handoffs||[];break;
+  case 'reminders':state.reminders=data.reminders||[];break;
+  case 'automation':state.automation=data||{paused:false};break;
+  case 'me':state.features=data.features||{};state.account={status:data.accountStatus||'active',billingStatus:data.billingStatus||'pending',graceUntil:data.graceUntil||null,userControl:data.userControl||{state:'active'}};break;
+  case 'human-approvals':state.humanApprovals=data.approvals||[];break;
+  case 'human-operations':state.humanOperations=data.settings||[];break;
+  case 'human-ops-destinations':state.humanOpsDestinations=data.destinations||[];state.humanOpsMembers=data.members||[];state.humanOpsPermissions=data.permissions||{};break;
+ }
 }
-function go(s){state.section=s;topTitle.textContent=titles[s];if(s==='follow-ups')loadFollowUps();render()}
+async function refresh(){
+ const section=state.section,generation=++portalLoadGeneration;
+ const keys=portalSectionReads[section]||[];
+ const results=await Promise.all(keys.map(key=>api('/api/'+key)));
+ if(generation!==portalLoadGeneration||section!==state.section)return false;
+ keys.forEach((key,i)=>applyPortalRead(key,results[i]));
+ render();
+ return true;
+}
+async function go(s){
+ if(!sections.includes(s))return false;
+ state.section=s;topTitle.textContent=titles[s];
+ content.innerHTML='<div class="empty">Loading…</div>';
+ [...nav.querySelectorAll('button')].forEach(b=>b.classList.toggle('active',b.dataset.s===s));
+ try{
+  if(!await refresh())return false;
+  if(s==='follow-ups')await loadFollowUps();
+  return state.section===s;
+ }catch(e){
+  if(state.section===s){content.innerHTML='<div class="empty">'+esc(e.message)+'</div>';toastMsg(e.message)}
+  return false;
+ }
+}
 function render(){
  [...nav.querySelectorAll('button')].forEach(b=>b.classList.toggle('active',b.dataset.s===state.section));
  const renderers={dashboard:render_dashboard,assistants:render_assistants,knowledge:render_knowledge,conversations:render_conversations,handoffs:render_handoffs,'human-operations':render_human_operations,reminders:render_reminders,'follow-ups':render_follow_ups,usage:render_usage,api:render_api,team:render_team,settings:render_settings};
@@ -174,7 +221,7 @@ function bindSection(){
  content.querySelectorAll('[data-fu-action]').forEach(b=>b.onclick=async()=>{try{let payload={action:b.dataset.fuAction};if(payload.action==='mark_sent'&&!confirm('Confirm that you personally sent this message in Telegram?'))return;if(payload.action==='reschedule'){const value=prompt('Choose the local date and time for this follow-up (for example 2026-12-03T10:00).');if(!value)return;const date=new Date(value);if(!Number.isFinite(date.getTime()))throw new Error('Enter a valid date and time');payload.dueAt=date.toISOString()}if(payload.action==='now'){payload.mode='owner'}await api('/api/follow-ups/'+encodeURIComponent(b.dataset.fuId),{method:'PATCH',body:JSON.stringify(payload)});toastMsg(payload.action==='now'?'Follow-up checked. Review status below; Telegram restrictions are enforced.':'Follow-up updated');await loadFollowUps()}catch(e){toastMsg(e.message)}});
  content.querySelectorAll('[data-fu-copy]').forEach(b=>b.onclick=async()=>{try{const text=content.querySelector('[data-fu-draft="'+b.dataset.fuCopy+'"]')?.value||'';await navigator.clipboard.writeText(text);toastMsg('Draft copied')}catch(e){toastMsg('Select the draft text and copy it manually')}});
  content.querySelectorAll('[data-review-follow-up]').forEach(b=>b.onclick=()=>reviewConversationFollowUp(b.dataset.reviewFollowUp));
- content.querySelectorAll('[data-fu-open]').forEach(b=>b.onclick=()=>{go('conversations');loadMessages(b.dataset.fuOpen)});
+ content.querySelectorAll('[data-fu-open]').forEach(b=>b.onclick=async()=>{if(await go('conversations'))await loadMessages(b.dataset.fuOpen)});
  content.querySelectorAll('[data-action="new-reminder"]').forEach(b=>b.onclick=newReminder);
  content.querySelectorAll('[data-action="link-telegram"]').forEach(b=>b.onclick=linkTelegram);
  content.querySelectorAll('[data-action="change-password"]').forEach(b=>b.onclick=changePassword);
@@ -198,7 +245,8 @@ function newAssistant(){
 }
 async function editAssistant(id){
  try{
-  const [d,identityData]=await Promise.all([api('/api/assistants/'+id),api('/api/assistants/'+id+'/channel-identities').catch(()=>({identities:[]}))]),a=d.assistant||{},tg=a.telegram_config?JSON.parse(a.telegram_config):null;
+  const [d,identityData,knowledgeData]=await Promise.all([api('/api/assistants/'+id),api('/api/assistants/'+id+'/channel-identities').catch(()=>({identities:[]})),state.section==='assistants'?Promise.resolve(null):api('/api/knowledge')]),a=d.assistant||{},tg=a.telegram_config?JSON.parse(a.telegram_config):null;
+  if(knowledgeData)state.knowledge=knowledgeData.collections||[];
   const secretaryIdentity=(identityData.identities||[]).find(x=>x.channel==='telegram'&&x.connection_mode==='secretary'&&x.is_self_identity);
   const knowledgeChecks=state.knowledge.map(k=>'<label class="row"><input type="checkbox" class="kcheck" value="'+k.id+'" '+((d.knowledge||[]).some(x=>x.id===k.id)?'checked':'')+'> '+esc(k.name)+'</label>').join('')||'<span class="muted">No knowledge collections yet.</span>';
   const reasoningCapabilities=new Set(Array.isArray(a.reasoning_capabilities)?a.reasoning_capabilities:['standard']);
@@ -362,19 +410,31 @@ function launchFlutterwave(data){
   const widgetUrl=String(data.widgetUrl),hostedUrl=String(data.hostedUrl||'');
   openModal('<div class="spread"><h2>Pay with crypto</h2><button class="btn" id="cryptoClose">Close</button></div><p class="muted">Secure NOWPayments checkout. Credits are added automatically only after NOWPayments confirms the payment.</p><iframe src="'+esc(widgetUrl)+'" title="NOWPayments secure cryptocurrency checkout" style="width:100%;height:640px;border:0;border-radius:12px;background:white" allow="clipboard-write; payment" referrerpolicy="strict-origin-when-cross-origin"></iframe>'+(hostedUrl?'<p class="muted">If the secure checkout does not load, <a href="'+esc(hostedUrl)+'" target="_blank" rel="noopener noreferrer">open it in a new tab</a>.</p>':''));
   cryptoClose.onclick=()=>{closeModal();loadCheckouts().catch(()=>{})};
-  if(paymentWatchTimer)clearInterval(paymentWatchTimer);
-  const paymentReference=String(data.reference||''),watchStarted=Date.now();
-  paymentWatchTimer=setInterval(async()=>{
+  if(paymentWatchTimer)clearTimeout(paymentWatchTimer);
+  const generation=++paymentWatchGeneration,paymentReference=String(data.reference||''),watchStarted=Date.now();
+  const poll=async()=>{
+   if(generation!==paymentWatchGeneration)return;
+   paymentWatchTimer=null;
+   if(!paymentReference||Date.now()-watchStarted>=30*60*1000)return;
    try{
-    const result=await api('/api/billing/checkouts'),checkout=(result.checkouts||[]).find(x=>x.reference===paymentReference);
-    if(checkout?.status==='paid'){
-     clearInterval(paymentWatchTimer);paymentWatchTimer=null;
-     if(dialog.querySelector('#cryptoClose'))closeModal();
-     toastMsg('Payment confirmed. MKredit has been added to your portal.');
-     await refresh();
-    }else if(Date.now()-watchStarted>30*60*1000){clearInterval(paymentWatchTimer);paymentWatchTimer=null}
+    if(!document.hidden){
+     const result=await api('/api/billing/checkouts?reference='+encodeURIComponent(paymentReference)),checkout=(result.checkouts||[]).find(x=>x.reference===paymentReference);
+     if(generation!==paymentWatchGeneration)return;
+     if(checkout?.status==='paid'){
+      if(dialog.querySelector('#cryptoClose'))closeModal();
+      toastMsg('Payment confirmed. MKredit has been added to your portal.');
+      await refresh();
+      return;
+     }
+    }
    }catch{}
-  },5000);
+   if(generation!==paymentWatchGeneration)return;
+   const elapsed=Date.now()-watchStarted;
+   if(elapsed>=30*60*1000)return;
+   const delay=elapsed<60000?5000:elapsed<300000?15000:30000;
+   paymentWatchTimer=setTimeout(poll,Math.min(delay,30*60*1000-elapsed));
+  };
+  paymentWatchTimer=setTimeout(poll,5000);
   return;
  }
  if(data.checkoutExperience==='inline'&&data.inline){

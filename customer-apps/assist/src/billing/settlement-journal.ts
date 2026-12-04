@@ -32,7 +32,11 @@ export type JournalAttempt = ProviderAttemptStarted & {
   updatedAt: number;
 };
 
-type JournalIdentity = Pick<ProviderAttemptStarted, "customerId"> & Partial<Pick<ProviderAttemptStarted, "assistantId" | "workloadType" | "workloadId">>;
+export type JournalIdentity = Pick<ProviderAttemptStarted, "customerId"> & Partial<Pick<ProviderAttemptStarted, "assistantId" | "workloadType" | "workloadId">>;
+
+export type AttemptInspection = Pick<JournalAttempt, "status" | "provider" | "model" | "updatedAt"> & {
+  result?: Pick<ProviderAttemptResult, "inputUnits" | "outputUnits" | "reasoningUnits" | "providerCostMicros" | "metadata">;
+};
 
 export class SettlementJournal implements Rpc.DurableObjectBranded {
   declare [Rpc.__DURABLE_OBJECT_BRAND]: never;
@@ -69,6 +73,9 @@ export class SettlementJournal implements Rpc.DurableObjectBranded {
           break;
         case "resolveAttempt":
           result = await this.resolveAttempt(args[0] as JournalIdentity & { attemptId: string; outcome: "confirmed_not_submitted" });
+          break;
+        case "inspectAttempts":
+          result = await this.inspectAttempts(args[0] as JournalIdentity & { attemptIds: string[] });
           break;
         case "markAttemptSettled":
           result = await this.markAttemptSettled(args[0] as JournalIdentity & { attemptId: string; settlementId: string });
@@ -134,7 +141,7 @@ export class SettlementJournal implements Rpc.DurableObjectBranded {
   async markAttemptUnknown(identity: JournalIdentity & { attemptId: string }): Promise<JournalAttempt> {
     const existing = await this.getAttempt(identity);
     if (!existing) throw new Error("attempt_not_started");
-    if (existing.status === "result_recorded" || existing.status === "settled") return existing;
+    if (["result_recorded", "settled", "unknown_outcome"].includes(existing.status)) return existing;
     const updated = { ...existing, status: "unknown_outcome" as const, updatedAt: Date.now() };
     await this.state.storage.put(`attempt:${identity.attemptId}`, updated);
     return updated;
@@ -174,12 +181,55 @@ export class SettlementJournal implements Rpc.DurableObjectBranded {
     });
   }
 
+  // One scoped RPC for a bounded batch. Return only reconciliation metadata,
+  // never the full provider response. Unknown-outcome transition is durable
+  // and conditional on the existing journal state, not the D1 projection.
+  async inspectAttempts(input: JournalIdentity & { attemptIds: string[] }): Promise<Array<AttemptInspection | null>> {
+    if (!input.customerId || !attemptScopeKey(input) || !Array.isArray(input.attemptIds)
+      || input.attemptIds.length < 1 || input.attemptIds.length > 50
+      || new Set(input.attemptIds).size !== input.attemptIds.length
+      || input.attemptIds.some(id => typeof id !== "string" || !id || id.length > 512)) {
+      throw new Error("invalid_inspection_batch");
+    }
+    const now = Date.now();
+    return this.state.storage.transaction(async txn => {
+      const result: Array<AttemptInspection | null> = [];
+      const keys = input.attemptIds.map(id => `attempt:${id}`);
+      const records = await txn.get<JournalAttempt>(keys);
+      const changes: Record<string, JournalAttempt> = {};
+      for (const key of keys) {
+        let row = records.get(key);
+        if (!row) { result.push(null); continue; }
+        assertIdentity(row,input);
+        if (row.status === "started" && now - row.updatedAt > 5 * 60_000) {
+          row = {...row,status:"unknown_outcome",updatedAt:now};
+          changes[key] = row;
+        }
+        const r = row.result;
+        const metadata = r?.metadata;
+        // Only the fields actually used by the inspection projection.
+        result.push({status:row.status,provider:row.provider,model:row.model,updatedAt:row.updatedAt,
+          ...(r ? {result:{inputUnits:r.inputUnits,outputUnits:r.outputUnits,reasoningUnits:r.reasoningUnits,
+            providerCostMicros:r.providerCostMicros,metadata:metadata ? {
+              targetRateJson:metadata.targetRateJson ?? null,
+              provider:metadata.provider ?? null,providerModel:metadata.providerModel ?? null,
+              requestedReasoningMode:metadata.requestedReasoningMode ?? null,appliedReasoningMode:metadata.appliedReasoningMode ?? null,
+            }:undefined}}:{})});
+      }
+      if (Object.keys(changes).length) await txn.put(changes);
+      return result;
+    });
+  }
+
   async markAttemptSettled(identity: JournalIdentity & { attemptId: string; settlementId: string }): Promise<void> {
     const existing = await this.getAttempt(identity);
     if (!existing || existing.status !== "result_recorded" && existing.status !== "settled") {
       throw new Error("attempt_result_not_recorded");
     }
-    if (existing.status === "settled" && existing.settlementId !== identity.settlementId) throw new Error("settlement_identity_conflict");
+    if (existing.status === "settled") {
+      if (existing.settlementId !== identity.settlementId) throw new Error("settlement_identity_conflict");
+      return;
+    }
     await this.state.storage.put(`attempt:${identity.attemptId}`, {
       ...existing, status: "settled", settlementId: identity.settlementId, updatedAt: Date.now(),
     });
@@ -228,7 +278,7 @@ export function attemptIdFor(replyJobId: string, reservationId: string, ordinal:
 type SettlementJournalClient = Pick<
   SettlementJournal,
   "recordAttemptStarted" | "claimAttempt" | "recordAttemptResult" | "markAttemptUnknown" |
-  "markAttemptNotSubmitted" | "getAttempt" | "resolveAttempt" | "markAttemptSettled"
+  "markAttemptNotSubmitted" | "getAttempt" | "resolveAttempt" | "markAttemptSettled" | "inspectAttempts"
 >;
 
 export function settlementJournalStub(
@@ -258,5 +308,6 @@ export function settlementJournalStub(
     getAttempt: (identity) => call("getAttempt", identity),
     resolveAttempt: (identity) => call("resolveAttempt", identity),
     markAttemptSettled: (identity) => call("markAttemptSettled", identity),
+    inspectAttempts: (input) => call("inspectAttempts",input),
   };
 }

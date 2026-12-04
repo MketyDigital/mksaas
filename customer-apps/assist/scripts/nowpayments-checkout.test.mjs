@@ -97,3 +97,17 @@ test("migration separates only the old pending invoice ID and preserves other pr
   assert.match(migration, /provider_payment_id=NULL/);
   assert.match(migration, /provider='nowpayments'\s+AND status='pending'/);
 });
+
+test("payment watch uses a tenant-scoped single-reference read and serial bounded polling", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const index = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
+  const ui = await readFile(new URL("../src/ui.ts", import.meta.url), "utf8");
+  assert.match(index, /SELECT reference,status FROM payment_checkouts WHERE reference=\? AND customer_id=\? LIMIT 1/);
+  assert.match(index, /\.bind\(reference, customer\.customerId\)\.first\(\)/);
+  const watch = ui.slice(ui.indexOf("const generation=++paymentWatchGeneration"),ui.indexOf("if(data.checkoutExperience==='inline'"));
+  assert.match(watch, /checkouts\?reference=/);
+  assert.match(watch, /if\(!document\.hidden\)/);
+  assert.match(watch, /setTimeout\(poll,/);
+  assert.doesNotMatch(watch, /setInterval/);
+  assert.match(watch, /elapsed>=30\*60\*1000/);
+});

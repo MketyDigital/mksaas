@@ -1,3 +1,4 @@
+import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
 import { finishOperatorOidc, startOperatorOidc } from "./operator-oidc";
@@ -172,9 +173,9 @@ export default {
       processDueReminders(env),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
-      recoverReplyJobs(env),
+      recoverReplyJobs(env,_controller.scheduledTime),
       inspectStaleAttemptProjections(env),
-      syncTelegramBusinessWebhookCapabilities(env),
+      ...(shouldSyncTelegramCapabilities(_controller.scheduledTime) ? [syncTelegramBusinessWebhookCapabilities(env)] : []),
     ]);
   },
 
@@ -2698,6 +2699,15 @@ async function handleCustomerApi(request: Request, env: Env, customer: CustomerC
   }
 
   if (url.pathname === "/api/billing/checkouts" && request.method === "GET") {
+    // A checkout watcher only needs one tenant-scoped status, not history.
+    const reference = url.searchParams.get("reference");
+    if (reference !== null) {
+      if (!reference || reference.length > 80) return json({ error: "invalid_payment_reference" }, 400);
+      const checkout = await env.DB.prepare(
+        "SELECT reference,status FROM payment_checkouts WHERE reference=? AND customer_id=? LIMIT 1",
+      ).bind(reference, customer.customerId).first();
+      return json({ checkouts: checkout ? [checkout] : [] }, 200, { "cache-control": "no-store" });
+    }
     const rows = await env.DB.prepare(
       `SELECT id,reference,provider,credits,canonical_amount_minor,canonical_currency,
               provider_amount_minor,provider_currency,provider_payment_id,provider_pay_currency,
@@ -3578,14 +3588,19 @@ async function requireSession(request: Request, env: Env, customerId: string): P
   if (!token) return null;
   const now = unix();
   const row = await env.DB.prepare(
-    `SELECT s.user_id,s.customer_id,u.email,cu.role FROM sessions s
+    `SELECT s.user_id,s.customer_id,u.email,cu.role,ac.state AS control_state,ac.expires_at AS control_expires_at FROM sessions s
      JOIN users u ON u.id=s.user_id
      JOIN customer_users cu ON cu.user_id=s.user_id AND cu.customer_id=s.customer_id
+     LEFT JOIN account_controls ac ON ac.customer_id=s.customer_id AND ac.user_id=s.user_id
      WHERE s.token_hash=? AND s.customer_id=? AND s.expires_at>? AND s.revoked_at IS NULL AND u.status='active' LIMIT 1`,
   ).bind(await sha256(token), customerId, now).first<any>();
   if (!row) return null;
-  const control = await effectiveAccountControl(env.DB, customerId, String(row.user_id));
-  if (control.state !== "active") return null;
+  const expiresAt = Number(row.control_expires_at || 0);
+  if (expiresAt && expiresAt <= now) {
+    // Preserve expiry normalization; only expired controls need a second read.
+    const control = await effectiveAccountControl(env.DB, customerId, String(row.user_id));
+    if (control.state !== "active") return null;
+  } else if (row.control_state && row.control_state !== "active") return null;
   return { userId: row.user_id, customerId: row.customer_id, role: row.role, email: row.email };
 }
 

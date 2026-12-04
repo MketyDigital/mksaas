@@ -165,3 +165,22 @@ test("testCachedContextNeverAuthorizesInference", async () => {
   assert.ok(run.indexOf("reserveCredits(env.DB") < run.indexOf("invokeJournaledProviderCall("));
   assert.match(run, /if \(!reservation\) return/);
 });
+
+test("disabled conversation memory returns before any D1 or KV access", async () => {
+  const runtime = await (await import("node:fs/promises")).readFile(new URL("../src/runtime.ts", import.meta.url), "utf8");
+  const start = runtime.indexOf("async function buildConversationContext(");
+  assert.ok(start >= 0);
+  const body = runtime.slice(start, runtime.indexOf("const versionState", start));
+  assert.match(body, /if \(!Number\(assistant\.memory_enabled \?\? 1\)\)\s*\{\s*return \{ history: \[\] as any\[\], memory: emptyConversationMemory\(\) \};\s*\}/);
+  assert.doesNotMatch(body, /await |\.prepare\(|readContextSnapshot\(|writeContextSnapshot\(/);
+});
+
+test("memory cache misses batch the fresh clear marker, recent history and summary", async () => {
+  const runtime = await (await import("node:fs/promises")).readFile(new URL("../src/runtime.ts", import.meta.url), "utf8");
+  const start = runtime.indexOf("async function buildConversationContext(");
+  const body = runtime.slice(start, runtime.indexOf("function parseConversationMemory", start));
+  assert.match(body, /db\.batch<any>\(\[/);
+  assert.match(body, /m\.created_at>COALESCE\(c\.memory_cleared_at,0\)/);
+  assert.match(body, /normalizeComparable\(currentUserText\)/);
+  assert.match(body, /if \(cutoff === cutoffVersion\)/);
+});

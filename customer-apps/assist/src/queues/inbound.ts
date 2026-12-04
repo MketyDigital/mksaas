@@ -31,3 +31,16 @@ export async function enqueueInboundUpdate(queue: InboundQueue, value: unknown):
 export async function replayInboundUpdate<T>(value: unknown, replay: (payload: InboundUpdate) => Promise<T>): Promise<T> {
   return replay(validateInboundUpdate(value));
 }
+
+/** Insert and claim a new delivery, or reclaim an expired/error lease, in one statement. */
+export async function claimInboundEvent(db: D1Database, id: string, source: string, eventId: string, now: number): Promise<boolean> {
+  const row = await db.prepare(
+    `INSERT INTO webhook_events (id,source,external_event_id,status,received_at,processing_at)
+     VALUES (?,?,?,'processing',?,?)
+     ON CONFLICT(source,external_event_id) DO UPDATE SET status='processing',processing_at=excluded.processing_at
+     WHERE webhook_events.status IN ('received','error')
+        OR (webhook_events.status='processing' AND COALESCE(webhook_events.processing_at,0)<?)
+     RETURNING id`,
+  ).bind(id,source,eventId,now,now,now-60).first();
+  return Boolean(row);
+}

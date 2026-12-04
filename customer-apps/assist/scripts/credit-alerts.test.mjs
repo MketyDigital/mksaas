@@ -25,17 +25,18 @@ function makeDbWithAlertMigration() {
   assert.equal(existsSync(migrationUrl), true, "owner credit alert migration should exist");
   const migration = readFileSync(migrationUrl, "utf8");
   db.exec(migration);
+  db.exec(readFileSync(new URL("../migrations/0057_credit_alert_lease_index.sql", import.meta.url),"utf8"));
   return db;
 }
 
-function asD1(sqlite) {
+function asD1(sqlite, statements = []) {
   const wrap = (sql, values = []) => ({
     bind(...args) { return wrap(sql, args); },
     async run() { return { meta: sqlite.prepare(sql).run(...values) }; },
     async first() { return sqlite.prepare(sql).get(...values) ?? null; },
     async all() { return { results: sqlite.prepare(sql).all(...values) }; },
   });
-  return { prepare: (sql) => wrap(sql) };
+  return { prepare: (sql) => { statements.push(sql); return wrap(sql); } };
 }
 
 function addLedger(db, id, delta, balance, kind = "inference_reserve") {
@@ -121,7 +122,11 @@ test("scheduled delivery sends only to eligible owner/admin linked Telegram acco
       if (recipient.userId === "owner" && attempt++ === 0) return false;
       return true;
     };
-    await processOwnerCreditAlertOutbox(asD1(db), deliver, 1000);
+    const statements = [];
+    await processOwnerCreditAlertOutbox(asD1(db, statements), deliver, 1000);
+    const recipientInserts = statements.filter(sql => /INSERT OR IGNORE INTO owner_credit_alert_deliveries/.test(sql));
+    assert.equal(recipientInserts.length, 1, "one insert statement for all eligible recipients");
+    assert.match(recipientInserts[0], /SELECT DISTINCT/);
     assert.deepEqual(sent.sort(), ["admin", "owner"]);
     assert.equal(db.prepare("SELECT status FROM owner_credit_alert_outbox WHERE id='event'").get().status, "pending");
     assert.equal(db.prepare("SELECT status FROM owner_credit_alert_deliveries WHERE outbox_id='event' AND user_id='admin'").get().status, "sent");
@@ -204,5 +209,21 @@ test("critical crossing suppresses and disarms soft until a real refill clears b
     addLedger(db, "led_funding_refill", atoms(30_000), atoms(39_000), "topup");
     addLedger(db, "led_soft_after_refill", -atoms(30_000), atoms(9_000));
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM owner_credit_alert_outbox WHERE alert_level='soft'").get().n, 1);
+  } finally { db.close(); }
+});
+
+test("actual due owner alert selection uses the active-only lease index and excludes non-due rows",async()=>{
+  const { DUE_OWNER_CREDIT_ALERTS_SQL }=await import("../src/billing/credit-alerts.ts");
+  const db=makeDbWithAlertMigration();
+  try {
+    const plan=db.prepare("EXPLAIN QUERY PLAN "+DUE_OWNER_CREDIT_ALERTS_SQL).all(1000,1000,20);
+    assert.ok(plan.some(r=>String(r.detail).includes("idx_owner_credit_alert_processing_lease")));
+    for(const [id,status,next,lease,created] of [["pending","pending",900,null,20],["expired","processing",500,999,10],["live","processing",500,1001,1],["future","pending",1001,null,2],["done","completed",1,null,3]]) {
+      addLedger(db,"ledger_"+id,0,atoms(50_000));
+      db.prepare("INSERT INTO owner_credit_alert_outbox(id,customer_id,source_ledger_id,alert_level,balance_atoms,threshold_atoms,status,next_attempt_at,lease_expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .run(id,"cus_1","ledger_"+id,"soft",1,1,status,next,lease,created);
+    }
+    assert.deepEqual(db.prepare(DUE_OWNER_CREDIT_ALERTS_SQL).all(1000,1000,20).map(r=>r.id),["expired","pending"]);
+    assert.deepEqual(db.prepare(DUE_OWNER_CREDIT_ALERTS_SQL).all(1000,1000,1).map(r=>r.id),["expired"]);
   } finally { db.close(); }
 });
