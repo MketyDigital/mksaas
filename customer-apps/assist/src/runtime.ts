@@ -3367,17 +3367,23 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
   const { DB: db } = env;
   const versionState = await db.prepare(
     `SELECT COALESCE(c.memory_cleared_at,0) AS cutoff,
-            COALESCE((SELECT m.created_at FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1),0) AS latest_message_at,
-            COALESCE((SELECT m.id FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1),'') AS latest_message_id
-     FROM conversations c WHERE c.id=? AND c.customer_id=? AND c.assistant_id=? LIMIT 1`,
+            COALESCE(latest.created_at,0) AS latest_message_at,
+            COALESCE(latest.id,'') AS latest_message_id
+     FROM conversations c
+     LEFT JOIN messages latest ON latest.id=(SELECT m.id FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1)
+     WHERE c.id=? AND c.customer_id=? AND c.assistant_id=? LIMIT 1`,
   ).bind(conversationId, assistant.customer_id, assistant.id).first<any>();
-  const cutoffVersion = Number(versionState?.cutoff || 0);
+  if (!versionState) return { history: [] as any[], memory: emptyConversationMemory() };
+  const cutoffVersion = Number(versionState.cutoff || 0);
   const conversationVersion = await resilienceSha256Text([
     cutoffVersion,
     Number(versionState?.latest_message_at || 0),
     String(versionState?.latest_message_id || ""),
     Number(assistant.memory_enabled ?? 1),
     Number(assistant.context_recent_message_limit || 12),
+    // The history filter excludes the current input. Keep retries of
+    // different inputs from sharing a filtered snapshot.
+    normalizeComparable(currentUserText),
   ].join(":"));
   const cacheIdentity = {
     customerId: String(assistant.customer_id), assistantId: String(assistant.id), conversationId,
@@ -3395,13 +3401,20 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
     }
   }
   const recentLimit = Math.max(4, Math.min(40, Number(assistant.context_recent_message_limit || 12)));
-  const cutoffRow = await db.prepare("SELECT COALESCE(memory_cleared_at,0) AS cutoff FROM conversations WHERE id=? LIMIT 1")
-    .bind(conversationId).first<any>();
-  const cutoff = Number(cutoffRow?.cutoff || 0);
-
-  const recent = await db.prepare(
-    "SELECT id,role,content,created_at FROM messages WHERE conversation_id=? AND created_at>? ORDER BY created_at DESC,id DESC LIMIT ?",
-  ).bind(conversationId, cutoff, recentLimit + 2).all<any>();
+  // Re-read the clear marker and context in one D1 transaction on a
+  // cache miss. Do not reuse a stale cutoff after a concurrent clear.
+  const [cutoffResult,recent,summaryResult] = await db.batch<any>([
+    db.prepare("SELECT COALESCE(memory_cleared_at,0) AS cutoff FROM conversations WHERE id=? AND customer_id=? AND assistant_id=? LIMIT 1")
+      .bind(conversationId,assistant.customer_id,assistant.id),
+    db.prepare(`SELECT m.id,m.role,m.content,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id
+      WHERE c.id=? AND c.customer_id=? AND c.assistant_id=? AND m.created_at>COALESCE(c.memory_cleared_at,0)
+      ORDER BY m.created_at DESC,m.id DESC LIMIT ?`).bind(conversationId,assistant.customer_id,assistant.id,recentLimit+2),
+    db.prepare("SELECT summary_text,through_message_created_at,source_message_count FROM conversation_summaries WHERE conversation_id=? AND customer_id=? AND assistant_id=? LIMIT 1")
+      .bind(conversationId,assistant.customer_id,assistant.id),
+  ]);
+  const cutoffRow = cutoffResult.results?.[0];
+  if (!cutoffRow) return { history: [] as any[], memory: emptyConversationMemory() };
+  const cutoff = Number(cutoffRow.cutoff || 0);
   let history = (recent.results ?? []).reverse();
   if (history.length) {
     const last = history.at(-1);
@@ -3411,9 +3424,7 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
   }
   if (history.length > recentLimit) history = history.slice(-recentLimit);
 
-  const existing = await db.prepare(
-    "SELECT summary_text,through_message_created_at,source_message_count FROM conversation_summaries WHERE conversation_id=? LIMIT 1",
-  ).bind(conversationId).first<any>();
+  const existing = summaryResult.results?.[0];
   const earliestRecent = history.length ? Number(history[0].created_at || Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
   const existingThrough = Number(existing?.through_message_created_at || 0);
   const through = Math.max(cutoff, existingThrough);
@@ -3453,7 +3464,9 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
   }
 
   const result = { history, memory };
-  await writeContextSnapshot(env.CONTEXT_CACHE, { ...cacheIdentity, value: JSON.stringify(result), ttlSeconds: 300 });
+  if (cutoff === cutoffVersion) {
+    await writeContextSnapshot(env.CONTEXT_CACHE, { ...cacheIdentity, value: JSON.stringify(result), ttlSeconds: 300 });
+  }
   return result;
 }
 

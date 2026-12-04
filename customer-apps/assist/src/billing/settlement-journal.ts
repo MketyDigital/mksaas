@@ -194,14 +194,16 @@ export class SettlementJournal implements Rpc.DurableObjectBranded {
     const now = Date.now();
     return this.state.storage.transaction(async txn => {
       const result: Array<AttemptInspection | null> = [];
-      for (const attemptId of input.attemptIds) {
-        const key = `attempt:${attemptId}`;
-        let row = await txn.get<JournalAttempt>(key);
+      const keys = input.attemptIds.map(id => `attempt:${id}`);
+      const records = await txn.get<JournalAttempt>(keys);
+      const changes: Record<string, JournalAttempt> = {};
+      for (const key of keys) {
+        let row = records.get(key);
         if (!row) { result.push(null); continue; }
         assertIdentity(row,input);
         if (row.status === "started" && now - row.updatedAt > 5 * 60_000) {
           row = {...row,status:"unknown_outcome",updatedAt:now};
-          await txn.put(key,row);
+          changes[key] = row;
         }
         const r = row.result;
         const metadata = r?.metadata;
@@ -214,6 +216,7 @@ export class SettlementJournal implements Rpc.DurableObjectBranded {
               requestedReasoningMode:metadata.requestedReasoningMode ?? null,appliedReasoningMode:metadata.appliedReasoningMode ?? null,
             }:undefined}}:{})});
       }
+      if (Object.keys(changes).length) await txn.put(changes);
       return result;
     });
   }

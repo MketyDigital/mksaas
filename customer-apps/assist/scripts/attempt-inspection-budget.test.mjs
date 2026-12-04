@@ -28,10 +28,13 @@ function makeNamespace(){
  const records=new Map(),calls=[];
  const getJournal=name=>{
    if(!records.has(name)){
-     const data=new Map();
+     const data=new Map(),io={batchReads:0,batchWrites:0};
      const storage={async get(k){return structuredClone(data.get(k));},async put(k,v){data.set(k,structuredClone(v));},
-       async transaction(fn){const copy=new Map(data);const result=await fn({async get(k){return structuredClone(copy.get(k));},async put(k,v){copy.set(k,structuredClone(v));}});data.clear();for(const [k,v] of copy)data.set(k,v);return result;}};
-     records.set(name,{data,journal:new SettlementJournal({storage})});
+       async transaction(fn){const copy=new Map(data);const result=await fn({
+         async get(k){if(Array.isArray(k)){io.batchReads++;return new Map(k.filter(key=>copy.has(key)).map(key=>[key,structuredClone(copy.get(key))]));}return structuredClone(copy.get(k));},
+         async put(k,v){if(typeof k==="object"){io.batchWrites++;for(const [key,value] of Object.entries(k))copy.set(key,structuredClone(value));}else copy.set(k,structuredClone(v));}
+       });data.clear();for(const [k,v] of copy)data.set(k,v);return result;}};
+     records.set(name,{data,io,journal:new SettlementJournal({storage})});
    }
    return records.get(name);
  };
@@ -58,6 +61,8 @@ test("due maintenance uses partial indexes, one RPC per scope, backs off and doe
  assert.ok(query.some(r=>String(r.detail).includes("idx_assist_attempt_inspection_due")));
  assert.deepEqual(await inspectDueAttemptProjections(db,namespace,now),{inspected:6,rpcs:2});
  assert.deepEqual(calls.sort(),["c1:a1","c1:api_key:k1"]);
+ assert.deepEqual(a.io,{batchReads:1,batchWrites:1});
+ assert.deepEqual(b.io,{batchReads:1,batchWrites:0});
  const u=sqlite.prepare("SELECT * FROM inference_attempt_index WHERE attempt_id='u1'").get();
  assert.equal(u.updated_at,now-120);assert.equal(u.inspection_not_before,now+900);
  const result=sqlite.prepare("SELECT * FROM inference_attempt_index WHERE attempt_id='result'").get();

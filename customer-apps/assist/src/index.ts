@@ -2698,6 +2698,15 @@ async function handleCustomerApi(request: Request, env: Env, customer: CustomerC
   }
 
   if (url.pathname === "/api/billing/checkouts" && request.method === "GET") {
+    // A checkout watcher only needs one tenant-scoped status, not history.
+    const reference = url.searchParams.get("reference");
+    if (reference !== null) {
+      if (!reference || reference.length > 80) return json({ error: "invalid_payment_reference" }, 400);
+      const checkout = await env.DB.prepare(
+        "SELECT reference,status FROM payment_checkouts WHERE reference=? AND customer_id=? LIMIT 1",
+      ).bind(reference, customer.customerId).first();
+      return json({ checkouts: checkout ? [checkout] : [] }, 200, { "cache-control": "no-store" });
+    }
     const rows = await env.DB.prepare(
       `SELECT id,reference,provider,credits,canonical_amount_minor,canonical_currency,
               provider_amount_minor,provider_currency,provider_payment_id,provider_pay_currency,

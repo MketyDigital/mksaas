@@ -22,3 +22,9 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - Memory-disabled conversations return empty history and memory before touching D1 or KV. Memory-enabled requests retain the existing scoped cache-version validation and memory-clear checks. No authorization or billing cache changes.
 - Owner credit-alert recipient materialization uses one INSERT OR IGNORE SELECT DISTINCT per claimed event instead of a recipient SELECT and N individual INSERT requests. Existing delivery rows, retry rules, opt-outs, active-channel and customer membership checks remain unchanged.
 - Added regression checks for the disabled-memory fast path and one recipient insert statement regardless of owner count. Exact-head CI and production telemetry still required.
+
+### Fourth checkpoint: context misses, DO storage batching, checkout polling
+- One latest-message lookup supplies context version ID and timestamp. Cache-miss marker/history/summary reads share a D1 batch; fresh memory-clear state and tenant scope retained. Current-input normalization participates in cache identity; do not populate an old cutoff cache after a concurrent clear.
+- Settlement inspection uses one transactional multi-key get and at most one multi-key put per scoped batch. This reduces storage API calls, not necessarily billable rows; settled or unchanged rows are never rewritten by inspection.
+- Checkout status watcher reads only the exact customer/reference, avoids hidden-tab reads and overlapping calls, backs off from 5 to 15 to 30 seconds, and expires after 30 minutes even on errors. No provider verification or credit-settlement semantics changed.
+- Tests cover the new bounded paths. No production changes or measured savings claimed before CI and deployment.

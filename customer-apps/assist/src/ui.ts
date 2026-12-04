@@ -41,7 +41,7 @@ const brand=document.getElementById('brand'),who=document.getElementById('who'),
   topTitle=document.getElementById('topTitle');
 const APP=${initial};
 const state={section:'dashboard',assistants:[],knowledge:[],usage:null,conversations:[],handoffs:[],reminders:[],followUps:[],followUpAnalyses:[],followUpPolicies:{},humanApprovals:[],humanOperations:[],humanOpsDestinations:[],humanOpsMembers:[],humanOpsPermissions:{},automation:{paused:false},features:{},account:{status:'active',billingStatus:'pending',userControl:{state:'active'}}};
-let paymentWatchTimer=null;
+let paymentWatchTimer=null,paymentWatchGeneration=0;
 const sections=['dashboard','assistants','knowledge','conversations','handoffs','human-operations','reminders','follow-ups','usage','api','team','settings'];
 const titles={dashboard:'Dashboard',assistants:'Assistants',knowledge:'Knowledge',conversations:'Conversations',handoffs:'Human Handoff','human-operations':'Human Operations',reminders:'Reminders','follow-ups':'Follow-ups',usage:'Usage & MKredit',api:'API Access',team:'Team',settings:'Settings'};
 if(APP.brandColor&&/^#[0-9a-fA-F]{6}$/.test(APP.brandColor))document.documentElement.style.setProperty('--brand',APP.brandColor);
@@ -362,19 +362,31 @@ function launchFlutterwave(data){
   const widgetUrl=String(data.widgetUrl),hostedUrl=String(data.hostedUrl||'');
   openModal('<div class="spread"><h2>Pay with crypto</h2><button class="btn" id="cryptoClose">Close</button></div><p class="muted">Secure NOWPayments checkout. Credits are added automatically only after NOWPayments confirms the payment.</p><iframe src="'+esc(widgetUrl)+'" title="NOWPayments secure cryptocurrency checkout" style="width:100%;height:640px;border:0;border-radius:12px;background:white" allow="clipboard-write; payment" referrerpolicy="strict-origin-when-cross-origin"></iframe>'+(hostedUrl?'<p class="muted">If the secure checkout does not load, <a href="'+esc(hostedUrl)+'" target="_blank" rel="noopener noreferrer">open it in a new tab</a>.</p>':''));
   cryptoClose.onclick=()=>{closeModal();loadCheckouts().catch(()=>{})};
-  if(paymentWatchTimer)clearInterval(paymentWatchTimer);
-  const paymentReference=String(data.reference||''),watchStarted=Date.now();
-  paymentWatchTimer=setInterval(async()=>{
+  if(paymentWatchTimer)clearTimeout(paymentWatchTimer);
+  const generation=++paymentWatchGeneration,paymentReference=String(data.reference||''),watchStarted=Date.now();
+  const poll=async()=>{
+   if(generation!==paymentWatchGeneration)return;
+   paymentWatchTimer=null;
+   if(!paymentReference||Date.now()-watchStarted>=30*60*1000)return;
    try{
-    const result=await api('/api/billing/checkouts'),checkout=(result.checkouts||[]).find(x=>x.reference===paymentReference);
-    if(checkout?.status==='paid'){
-     clearInterval(paymentWatchTimer);paymentWatchTimer=null;
-     if(dialog.querySelector('#cryptoClose'))closeModal();
-     toastMsg('Payment confirmed. MKredit has been added to your portal.');
-     await refresh();
-    }else if(Date.now()-watchStarted>30*60*1000){clearInterval(paymentWatchTimer);paymentWatchTimer=null}
+    if(!document.hidden){
+     const result=await api('/api/billing/checkouts?reference='+encodeURIComponent(paymentReference)),checkout=(result.checkouts||[]).find(x=>x.reference===paymentReference);
+     if(generation!==paymentWatchGeneration)return;
+     if(checkout?.status==='paid'){
+      if(dialog.querySelector('#cryptoClose'))closeModal();
+      toastMsg('Payment confirmed. MKredit has been added to your portal.');
+      await refresh();
+      return;
+     }
+    }
    }catch{}
-  },5000);
+   if(generation!==paymentWatchGeneration)return;
+   const elapsed=Date.now()-watchStarted;
+   if(elapsed>=30*60*1000)return;
+   const delay=elapsed<60000?5000:elapsed<300000?15000:30000;
+   paymentWatchTimer=setTimeout(poll,Math.min(delay,30*60*1000-elapsed));
+  };
+  paymentWatchTimer=setTimeout(poll,5000);
   return;
  }
  if(data.checkoutExperience==='inline'&&data.inline){
