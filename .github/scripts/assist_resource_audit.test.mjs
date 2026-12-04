@@ -5,6 +5,7 @@ import {
   buildD1Query,
   buildDurableObjectQuery,
   buildDurableObjectStorageQuery,
+  buildDurableObjectStorageIOQuery,
   buildQueueQuery,
   buildWorkerQuery,
   calendarStart,
@@ -40,7 +41,7 @@ test('GraphQL schema errors are bounded and redact account identifiers', () => {
 });
 
 test('every generated analytics document is a read-only GraphQL query', () => {
-  for (const query of [buildD1Query(), buildWorkerQuery(), buildQueueQuery(), buildDurableObjectQuery(), buildDurableObjectStorageQuery()]) {
+  for (const query of [buildD1Query(), buildWorkerQuery(), buildQueueQuery(), buildDurableObjectQuery(), buildDurableObjectStorageQuery(), buildDurableObjectStorageIOQuery()]) {
     assert.equal(isReadOnlyGraphQL(query), true);
     assert.doesNotMatch(query, /\bmutation\b/i);
   }
@@ -74,12 +75,22 @@ test('Durable Object metrics stay scoped to Assist and avoid unsupported dimensi
   assert.doesNotMatch(query, /className/);
 });
 
-test('Durable Object storage uses the Worker-scoped dataset filter independently', () => {
-  const query = buildDurableObjectStorageQuery();
-  assert.match(query, /scriptName: \$scriptName/);
-  assert.match(query, /durableObjectsStorageGroups/);
-  assert.match(query, /max \{ storedBytes \}/);
-  assert.doesNotMatch(query, /namespaceId/);
+test('SQLite Durable Object storage and row operations are independently scoped by the resolved namespace', () => {
+  const storage = buildDurableObjectStorageQuery();
+  const io = buildDurableObjectStorageIOQuery();
+  for (const query of [storage, io]) {
+    assert.match(query, /namespaceId: \$namespaceId/);
+    assert.match(query, /dimensions \{ date \}/);
+    assert.doesNotMatch(query, /scriptName|objectId/);
+  }
+  assert.match(storage, /durableObjectsSqlStorageGroups/);
+  assert.match(storage, /max \{ storedBytes \}/);
+  assert.match(io, /durableObjectsPeriodicGroups/);
+  assert.match(io, /sum \{ rowsRead rowsWritten \}/);
+  assert.doesNotMatch(buildDurableObjectQuery(), /rowsRead|rowsWritten|storedBytes/);
+  const source=fs.readFileSync(new URL('./assist_resource_audit.mjs',import.meta.url),'utf8');
+  assert.match(source,/storage: await optional\(\(\) => graph\(buildDurableObjectStorageQuery\(\), \{ accountTag: account, namespaceId,/);
+  assert.match(source,/storageIO: await optional\(\(\) => graph\(buildDurableObjectStorageIOQuery\(\), \{ accountTag: account, namespaceId,/);
 });
 
 test('Durable Object namespace resolution matches only the configured Assist script and class', () => {
