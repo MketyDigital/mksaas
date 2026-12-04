@@ -7,6 +7,7 @@ function makeDb(){
  const sqlite=new DatabaseSync(":memory:");
  sqlite.exec(`CREATE TABLE reply_jobs(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,status TEXT,due_at INTEGER,last_enqueued_at INTEGER,locked_at INTEGER,updated_at INTEGER,last_error TEXT);
  CREATE TABLE prompt_cache(cache_key TEXT PRIMARY KEY,expires_at INTEGER);
+ CREATE INDEX idx_prompt_cache_expiry ON prompt_cache(expires_at);
  CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,updated_at INTEGER);
  `);
  sqlite.exec(readFileSync(new URL("../migrations/0056_scheduled_recovery_indexes.sql",import.meta.url),"utf8"));
@@ -67,4 +68,22 @@ test("legacy Telegram repair runs every five minutes, not on every scheduled tic
  assert.match(index,/shouldSyncTelegramCapabilities\(_controller\.scheduledTime\)/);
  assert.match(runtime,/INSERT INTO telegram_webhook_capabilities\(assistant_id,customer_id,version,last_synced_at,last_error\)\s+VALUES \(\?,\?,2,\?,NULL\)/);
  assert.match(runtime,/last_used_at IS NULL OR last_used_at<\?/);
+});
+
+test("expired prompt cleanup is oldest-first, bounded, and never deletes live cache entries",async()=>{
+ const {db,sqlite}=makeDb(),now=1800000000;
+ const add=sqlite.prepare("INSERT INTO prompt_cache VALUES (?,?)");
+ for(let i=0;i<501;i++)add.run("expired-"+String(i).padStart(3,"0"),now-501+i);
+ add.run("boundary",now);add.run("live",now+1);
+ const queue={async send(){throw Error("no reply jobs expected")}};
+ await recoverDueReplyJobs(db,queue,now,15*60_000);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM prompt_cache").get().n,253);
+ assert.equal(sqlite.prepare("SELECT 1 FROM prompt_cache WHERE cache_key='expired-000'").get(),undefined);
+ assert.ok(sqlite.prepare("SELECT 1 FROM prompt_cache WHERE cache_key='expired-250'").get());
+ await recoverDueReplyJobs(db,queue,now,30*60_000);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM prompt_cache").get().n,3);
+ await recoverDueReplyJobs(db,queue,now,45*60_000);
+ assert.deepEqual(sqlite.prepare("SELECT cache_key FROM prompt_cache").all().map(r=>r.cache_key),["live"]);
+ assert.ok(sqlite.prepare("EXPLAIN QUERY PLAN SELECT cache_key FROM prompt_cache WHERE expires_at<=? ORDER BY expires_at,cache_key LIMIT 250").all(now).some(r=>r.detail.includes("idx_prompt_cache_expiry")));
+ sqlite.close();
 });

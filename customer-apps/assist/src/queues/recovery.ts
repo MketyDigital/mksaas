@@ -38,7 +38,12 @@ export async function recoverDueReplyJobs(db:D1Database,queue:ReplyQueue,now:num
   // Expired prompt cache entries are already rejected at read time. Their
   // physical deletion is housekeeping, not part of delivery correctness.
   if(shouldPrunePromptCache(scheduledAtMs)){
-    await db.prepare("DELETE FROM prompt_cache WHERE expires_at<?").bind(now).run();
+    // A large expired backlog must not monopolize the scheduler or cause
+    // an unbounded write burst. Expiry is enforced by the read path.
+    await db.prepare(`DELETE FROM prompt_cache WHERE cache_key IN (
+      SELECT cache_key FROM prompt_cache WHERE expires_at<=?
+      ORDER BY expires_at,cache_key LIMIT 250
+    ) AND expires_at<=?`).bind(now,now).run();
   }
   return {claimed:(claimed.results??[]).length,enqueued,failed};
 }
