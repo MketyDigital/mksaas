@@ -25,6 +25,16 @@ export function creditAlertProjection(balanceAtoms: number, monthlyAtoms: number
   };
 }
 
+// Separate disjoint states so the planner cannot use the pending-due index
+// to scan every processing lease. Preserve the existing oldest-created order.
+export const DUE_OWNER_CREDIT_ALERTS_SQL = `SELECT id,customer_id,alert_level,balance_atoms FROM (
+  SELECT id,customer_id,alert_level,balance_atoms,created_at FROM owner_credit_alert_outbox
+   WHERE status='pending' AND next_attempt_at<=?
+  UNION ALL
+  SELECT id,customer_id,alert_level,balance_atoms,created_at FROM owner_credit_alert_outbox INDEXED BY idx_owner_credit_alert_processing_lease
+   WHERE status='processing' AND lease_expires_at<=?
+) ORDER BY created_at,id LIMIT ?`;
+
 export async function processOwnerCreditAlertOutbox(
   db: D1Database,
   deliver: (recipient: { userId: string; assistantId: string; telegramUserId: string }, alert: {
@@ -34,10 +44,7 @@ export async function processOwnerCreditAlertOutbox(
   batchSize = 20,
 ) {
   const events = await db.prepare(
-    `SELECT id,customer_id,alert_level,balance_atoms FROM owner_credit_alert_outbox
-     WHERE (status='pending' AND next_attempt_at<=?)
-        OR (status='processing' AND lease_expires_at<=?)
-     ORDER BY created_at,id LIMIT ?`,
+    DUE_OWNER_CREDIT_ALERTS_SQL,
   ).bind(now, now, Math.max(1, Math.min(50, Math.trunc(batchSize)))).all<any>();
   let processed = 0;
   for (const event of events.results ?? []) {

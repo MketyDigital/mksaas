@@ -40,3 +40,5 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - API-key usage timestamp writes are monotonic and skip unchanged or older seconds. No usage-event or billing accounting change.
 - Add forward-only 0057 partial index for expired processing leases in owner credit alerts. No historical rows deleted.
 - Regression checks cover maintenance cadence and indexed lease selection.
+
+- CI exposed SQLite choosing the existing status index for the processing-lease branch. The production due query now uses disjoint UNION ALL branches and explicitly selects the active lease index for processing rows. Test the actual production query plan, due eligibility and ordering, not an isolated hypothetical query.

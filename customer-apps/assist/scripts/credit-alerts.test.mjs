@@ -212,10 +212,18 @@ test("critical crossing suppresses and disarms soft until a real refill clears b
   } finally { db.close(); }
 });
 
-test("expired owner alert lease lookup uses the active-only index",()=>{
+test("actual due owner alert selection uses the active-only lease index and excludes non-due rows",async()=>{
+  const { DUE_OWNER_CREDIT_ALERTS_SQL }=await import("../src/billing/credit-alerts.ts");
   const db=makeDbWithAlertMigration();
   try {
-    const plan=db.prepare("EXPLAIN QUERY PLAN SELECT id FROM owner_credit_alert_outbox WHERE status='processing' AND lease_expires_at<=?").all(1000);
+    const plan=db.prepare("EXPLAIN QUERY PLAN "+DUE_OWNER_CREDIT_ALERTS_SQL).all(1000,1000,20);
     assert.ok(plan.some(r=>String(r.detail).includes("idx_owner_credit_alert_processing_lease")));
+    for(const [id,status,next,lease,created] of [["pending","pending",900,null,20],["expired","processing",500,999,10],["live","processing",500,1001,1],["future","pending",1001,null,2],["done","completed",1,null,3]]) {
+      addLedger(db,"ledger_"+id,0,atoms(50_000));
+      db.prepare("INSERT INTO owner_credit_alert_outbox(id,customer_id,source_ledger_id,alert_level,balance_atoms,threshold_atoms,status,next_attempt_at,lease_expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .run(id,"cus_1","ledger_"+id,"soft",1,1,status,next,lease,created);
+    }
+    assert.deepEqual(db.prepare(DUE_OWNER_CREDIT_ALERTS_SQL).all(1000,1000,20).map(r=>r.id),["expired","pending"]);
+    assert.deepEqual(db.prepare(DUE_OWNER_CREDIT_ALERTS_SQL).all(1000,1000,1).map(r=>r.id),["expired"]);
   } finally { db.close(); }
 });
