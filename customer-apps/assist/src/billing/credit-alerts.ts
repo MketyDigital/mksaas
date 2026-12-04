@@ -48,8 +48,13 @@ export async function processOwnerCreditAlertOutbox(
     ).bind(claimToken, now + 90, event.id, now, now).run();
     if (!Number(claim.meta?.changes || 0)) continue;
 
-    const recipients = await db.prepare(
-      `SELECT DISTINCT u.id AS user_id,u.telegram_user_id,u.telegram_recovery_assistant_id AS assistant_id
+    // Materialize all eligible recipients with one statement rather than
+    // reading them into the Worker and issuing a D1 request per owner.
+    // Existing sent/skipped/failed rows remain untouched on retries.
+    await db.prepare(
+      `INSERT OR IGNORE INTO owner_credit_alert_deliveries
+       (outbox_id,user_id,status,attempts,next_attempt_at,created_at)
+       SELECT DISTINCT ?,u.id,'pending',0,?,?
        FROM customer_users cu JOIN users u ON u.id=cu.user_id
        JOIN assistants da ON da.id=u.telegram_recovery_assistant_id AND da.customer_id=cu.customer_id AND da.status='active'
        JOIN assistant_channels dc ON dc.customer_id=cu.customer_id AND dc.assistant_id=da.id
@@ -57,15 +62,7 @@ export async function processOwnerCreditAlertOutbox(
        LEFT JOIN owner_credit_alert_preferences p ON p.customer_id=cu.customer_id AND p.user_id=u.id
        WHERE cu.customer_id=? AND cu.role IN ('owner','admin') AND u.status='active'
          AND u.telegram_user_id IS NOT NULL AND COALESCE(p.enabled,1)=1`,
-    ).bind(event.customer_id).all<any>();
-
-    for (const recipient of recipients.results ?? []) {
-      await db.prepare(
-        `INSERT OR IGNORE INTO owner_credit_alert_deliveries
-         (outbox_id,user_id,status,attempts,next_attempt_at,created_at)
-         VALUES (?,?,'pending',0,?,?)`,
-      ).bind(event.id, recipient.user_id, now, now).run();
-    }
+    ).bind(event.id, now, now, event.customer_id).run();
 
     await db.prepare(
       `UPDATE owner_credit_alert_deliveries SET status='skipped',last_error='owner_alert_recipient_unavailable'

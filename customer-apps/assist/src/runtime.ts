@@ -3359,6 +3359,11 @@ function isQuietHour(nowUnix: number, timezone: string, startValue: unknown, end
 }
 
 async function buildConversationContext(env: AssistEnv, assistant: any, conversationId: string, currentUserText: string) {
+  // Disabled memory has no context to fetch or cache. Do not access D1/KV
+  // or write an empty snapshot on every incoming message.
+  if (!Number(assistant.memory_enabled ?? 1)) {
+    return { history: [] as any[], memory: emptyConversationMemory() };
+  }
   const { DB: db } = env;
   const versionState = await db.prepare(
     `SELECT COALESCE(c.memory_cleared_at,0) AS cutoff,
@@ -3388,11 +3393,6 @@ async function buildConversationContext(env: AssistEnv, assistant: any, conversa
     } catch {
       // Treat corrupt cache values as misses and rebuild from D1.
     }
-  }
-  if (!Number(assistant.memory_enabled ?? 1)) {
-    const empty = { history: [] as any[], memory: emptyConversationMemory() };
-    await writeContextSnapshot(env.CONTEXT_CACHE, { ...cacheIdentity, value: JSON.stringify(empty), ttlSeconds: 300 });
-    return empty;
   }
   const recentLimit = Math.max(4, Math.min(40, Number(assistant.context_recent_message_limit || 12)));
   const cutoffRow = await db.prepare("SELECT COALESCE(memory_cleared_at,0) AS cutoff FROM conversations WHERE id=? LIMIT 1")

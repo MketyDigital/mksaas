@@ -17,3 +17,8 @@ Standalone Assist Worker, its own D1 database, SettlementJournal namespace, queu
 - New active-only expression/lease indexes and active Telegram channel index in migration 0056. No terminal history removal.
 - Expired prompt cache physical deletion once per 15 scheduled minutes; read-time TTL stays enforced. Failed Telegram capability synchronization has 15-minute retry interval; a newly modified channel remains immediately eligible. Same authenticated webhook logic and active-channel checks.
 - Regression tests cover queue eligibility, duplicate recovery, ambiguous send and cache pruning. Remaining: production deployment and measured D1/DO usage, context caching/read paths, remaining schedulers and financial backlog evidence.
+
+### Third checkpoint: context and credit alert request paths
+- Memory-disabled conversations return empty history and memory before touching D1 or KV. Memory-enabled requests retain the existing scoped cache-version validation and memory-clear checks. No authorization or billing cache changes.
+- Owner credit-alert recipient materialization uses one INSERT OR IGNORE SELECT DISTINCT per claimed event instead of a recipient SELECT and N individual INSERT requests. Existing delivery rows, retry rules, opt-outs, active-channel and customer membership checks remain unchanged.
+- Added regression checks for the disabled-memory fast path and one recipient insert statement regardless of owner count. Exact-head CI and production telemetry still required.

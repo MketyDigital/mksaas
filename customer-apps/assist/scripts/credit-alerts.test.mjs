@@ -28,14 +28,14 @@ function makeDbWithAlertMigration() {
   return db;
 }
 
-function asD1(sqlite) {
+function asD1(sqlite, statements = []) {
   const wrap = (sql, values = []) => ({
     bind(...args) { return wrap(sql, args); },
     async run() { return { meta: sqlite.prepare(sql).run(...values) }; },
     async first() { return sqlite.prepare(sql).get(...values) ?? null; },
     async all() { return { results: sqlite.prepare(sql).all(...values) }; },
   });
-  return { prepare: (sql) => wrap(sql) };
+  return { prepare: (sql) => { statements.push(sql); return wrap(sql); } };
 }
 
 function addLedger(db, id, delta, balance, kind = "inference_reserve") {
@@ -121,7 +121,11 @@ test("scheduled delivery sends only to eligible owner/admin linked Telegram acco
       if (recipient.userId === "owner" && attempt++ === 0) return false;
       return true;
     };
-    await processOwnerCreditAlertOutbox(asD1(db), deliver, 1000);
+    const statements = [];
+    await processOwnerCreditAlertOutbox(asD1(db, statements), deliver, 1000);
+    const recipientInserts = statements.filter(sql => /INSERT OR IGNORE INTO owner_credit_alert_deliveries/.test(sql));
+    assert.equal(recipientInserts.length, 1, "one insert statement for all eligible recipients");
+    assert.match(recipientInserts[0], /SELECT DISTINCT/);
     assert.deepEqual(sent.sort(), ["admin", "owner"]);
     assert.equal(db.prepare("SELECT status FROM owner_credit_alert_outbox WHERE id='event'").get().status, "pending");
     assert.equal(db.prepare("SELECT status FROM owner_credit_alert_deliveries WHERE outbox_id='event' AND user_id='admin'").get().status, "sent");
