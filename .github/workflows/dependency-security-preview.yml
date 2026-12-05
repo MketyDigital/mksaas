@@ -25,7 +25,10 @@ jobs:
           const o=p.pnpm.overrides;
           delete o['cross-spawn@>=7.0.0 <7.1.0'];
           o['cross-spawn@>=7.0.0 <7.1.1']='7.1.1';
-          o['minimatch@>=11.0.6 <11.0.10']='11.0.10';
+          // Consolidate overlapping overrides so older requested ranges cannot resolve to 11.0.9.
+          delete o['minimatch@>=9.0.0 <9.0.7'];
+          delete o['minimatch@>=9.0.0 <11.0.1'];
+          o['minimatch@>=9.0.0 <11.0.10']='11.0.10';
           delete o['glob@>=13.0.0 <14.0.2'];
           o['glob@>=10.0.0 <14.0.6']='14.0.6';
           // Move the Jest family together rather than override callback-based glob 7.
