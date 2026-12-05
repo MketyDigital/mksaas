@@ -5,6 +5,8 @@ import { useCallback, useContext } from 'react';
 import { AuthContext } from '@/shared/components/providers/auth-provider';
 import type { MketySessionUser } from '@/shared/lib/auth';
 
+import { navigateToAuthRoute } from './auth-navigation';
+
 export type AuthIntent = 'signin' | 'signup';
 
 export interface UseAuthReturn {
@@ -21,13 +23,13 @@ export const useAuth = (): UseAuthReturn => {
   if (!context) throw new Error('useAuth must be used inside AuthProvider');
 
   const login = useCallback(async (callbackUrl = '/select-tenant', intent: AuthIntent = 'signin') => {
-    window.location.assign(
+    navigateToAuthRoute(
       `/api/auth/login?returnTo=${encodeURIComponent(callbackUrl)}&intent=${encodeURIComponent(intent)}`,
     );
   }, []);
 
   const logout = useCallback(async (callbackUrl = '/login') => {
-    window.location.assign(`/api/auth/logout?returnTo=${encodeURIComponent(callbackUrl)}`);
+    navigateToAuthRoute(`/api/auth/logout?returnTo=${encodeURIComponent(callbackUrl)}`);
   }, []);
 
   return {
