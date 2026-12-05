@@ -14,7 +14,7 @@ concurrency:
   group: trading-restricted-vpc-infrastructure
   cancel-in-progress: false
 env:
-  TRADING_CANDIDATE_SHA: 'd492cf2721b6f93a0f5b00bb1719280cba904cce'
+  TRADING_CANDIDATE_SHA: 'b741d3912ebfd2c3af95ba2035d69aaf2c9253b4'
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MketyDigital/Trading
-          ref: 'd492cf2721b6f93a0f5b00bb1719280cba904cce'
+          ref: 'b741d3912ebfd2c3af95ba2035d69aaf2c9253b4'
           path: trading-candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -69,12 +69,12 @@ jobs:
     if: github.repository == 'MketyDigital/mksaas' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.run_attempt == 1
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           repository: MketyDigital/Trading
-          ref: 'd492cf2721b6f93a0f5b00bb1719280cba904cce'
+          ref: 'b741d3912ebfd2c3af95ba2035d69aaf2c9253b4'
           path: trading-candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -108,7 +108,7 @@ jobs:
           }
           let phase='inputs';
           try{
-            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='d492cf2721b6f93a0f5b00bb1719280cba904cce')throw Error('input gate');
+            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='b741d3912ebfd2c3af95ba2035d69aaf2c9253b4')throw Error('input gate');
             phase='verified_user_token';
             const verified=await get('https://api.cloudflare.com/client/v4','/user/tokens/verify',cf);
             if(verified.success!==true||verified.result?.status!=='active')throw Error('user token gate');
