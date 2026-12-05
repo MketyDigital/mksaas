@@ -14,7 +14,7 @@ concurrency:
   group: trading-restricted-vpc-infrastructure
   cancel-in-progress: false
 env:
-  TRADING_CANDIDATE_SHA: 'f8b9c95435984f6170cc8cd60130dfa89e3f7a47'
+  TRADING_CANDIDATE_SHA: 'd364daf128cecc6f80366e951fc215e61ac951a9'
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MketyDigital/Trading
-          ref: 'f8b9c95435984f6170cc8cd60130dfa89e3f7a47'
+          ref: 'd364daf128cecc6f80366e951fc215e61ac951a9'
           path: trading-candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -66,12 +66,12 @@ jobs:
     if: github.repository == 'MketyDigital/mksaas' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.run_attempt == 1
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           repository: MketyDigital/Trading
-          ref: 'f8b9c95435984f6170cc8cd60130dfa89e3f7a47'
+          ref: 'd364daf128cecc6f80366e951fc215e61ac951a9'
           path: trading-candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -105,7 +105,7 @@ jobs:
           }
           let phase='inputs';
           try{
-            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='f8b9c95435984f6170cc8cd60130dfa89e3f7a47')throw Error('input gate');
+            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='d364daf128cecc6f80366e951fc215e61ac951a9')throw Error('input gate');
             phase='verified_user_token';
             const verified=await get('https://api.cloudflare.com/client/v4','/user/tokens/verify',cf);
             if(verified.success!==true||verified.result?.status!=='active')throw Error('user token gate');
@@ -123,7 +123,7 @@ jobs:
             phase='pinned_candidate';
             // The existing Trading script validates the database, tunnel, fence,
             // role permissions and TLS again; only isolated resources are created.
-            const run=spawnSync(process.execPath,['.github/scripts/trading_replica_vpc_candidate.mjs'],{env:{...process.env,GITHUB_SHA:sha,TRADING_PG_STAGING_DATABASE_URL:dbUrl,TRADING_REPLICA_RECOVERY:'RECOVER_UNUSED_TRADING_ROLE_47527450510'},stdio:'inherit'});
+            const run=spawnSync(process.execPath,['.github/scripts/trading_replica_vpc_candidate.mjs'],{env:{...process.env,GITHUB_SHA:sha,TRADING_PG_STAGING_DATABASE_URL:dbUrl,TRADING_REPLICA_RECOVERY:'RECOVER_UNUSED_TRADING_ROLE_47527450510',TRADING_REPLICA_PROXY:'DEDICATED_ORIGIN_CA_PROXY_47551016555'},stdio:'inherit'});
             if(run.status!==0)process.exitCode=1;
           }catch(e){
             console.log('Candidate handoff stopped at '+phase+': '+(/^preflight HTTP [0-9]+$/.test(e.message)?e.message:'safety gate'));
