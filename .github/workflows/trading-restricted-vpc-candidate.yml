@@ -14,7 +14,7 @@ concurrency:
   group: trading-restricted-vpc-infrastructure
   cancel-in-progress: false
 env:
-  TRADING_CANDIDATE_SHA: 'ba0124b0d1f3db2e2a3fdb3648b45ee4691447a2'
+  TRADING_CANDIDATE_SHA: 'd9b7f59ab47824833781e4718a7557cb993ef611'
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MketyDigital/Trading
-          ref: 'ba0124b0d1f3db2e2a3fdb3648b45ee4691447a2'
+          ref: 'd9b7f59ab47824833781e4718a7557cb993ef611'
           path: trading-candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MketyDigital/Trading
-          ref: 'ba0124b0d1f3db2e2a3fdb3648b45ee4691447a2'
+          ref: 'd9b7f59ab47824833781e4718a7557cb993ef611'
           path: trading-candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -105,7 +105,7 @@ jobs:
           }
           let phase='inputs';
           try{
-            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='ba0124b0d1f3db2e2a3fdb3648b45ee4691447a2')throw Error('input gate');
+            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='d9b7f59ab47824833781e4718a7557cb993ef611')throw Error('input gate');
             phase='verified_user_token';
             const verified=await get('https://api.cloudflare.com/client/v4','/user/tokens/verify',cf);
             if(verified.success!==true||verified.result?.status!=='active')throw Error('user token gate');
