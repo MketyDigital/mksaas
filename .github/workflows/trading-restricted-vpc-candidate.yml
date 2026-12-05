@@ -1,0 +1,139 @@
+name: Trading Restricted Replica Infrastructure Candidate
+on:
+  pull_request:
+    paths:
+      - .github/workflows/trading-restricted-vpc-candidate.yml
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/trading-restricted-vpc-candidate.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: trading-restricted-vpc-infrastructure
+  cancel-in-progress: false
+env:
+  TRADING_CANDIDATE_SHA: '10cb3cd783300abfbbe9c96278e86b77d1d33a65'
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: trading_ci
+          POSTGRES_PASSWORD: trading_ci_only
+          POSTGRES_DB: trading_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trading_ci -d trading_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: MketyDigital/Trading
+          ref: '10cb3cd783300abfbbe9c96278e86b77d1d33a65'
+          path: trading-candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify pinned Trading source and install locked dependencies
+        working-directory: trading-candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TRADING_CANDIDATE_SHA"
+          npm ci --prefix cloudflare-v2 --no-audit --no-fund
+      - name: Verify restricted replica against disposable PostgreSQL
+        working-directory: trading-candidate
+        env:
+          CI_POSTGRES_USER: trading_ci
+          CI_POSTGRES_PASSWORD: trading_ci_only
+        run: |
+          set -euo pipefail
+          export TRADING_REPLICA_TEST_URL="postgresql://${CI_POSTGRES_USER}:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/trading_ci"
+          node --test .github/scripts/trading_replica_vpc_role.test.mjs
+          node --check .github/scripts/trading_replica_vpc_candidate.mjs
+          node --check .github/scripts/trading_replica_vpc_worker.mjs
+          node --check ops/trading-replica-vpc/bootstrap.mjs
+  candidate:
+    needs: verify
+    if: github.repository == 'MketyDigital/mksaas' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: MketyDigital/Trading
+          ref: '10cb3cd783300abfbbe9c96278e86b77d1d33a65'
+          path: trading-candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned Trading dependencies before loading secrets
+        working-directory: trading-candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TRADING_CANDIDATE_SHA"
+          npm ci --prefix cloudflare-v2 --no-audit --no-fund
+      - name: Provision isolated Trading replica through existing infrastructure authority
+        working-directory: trading-candidate
+        env:
+          OCI_COOLIFY_URL: https://deploy.mkety.com
+          OCI_COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import {createHash} from 'node:crypto';
+          import {spawnSync} from 'node:child_process';
+          const {OCI_COOLIFY_URL:url,OCI_COOLIFY_TOKEN:cool,CLOUDFLARE_API_TOKEN:cf,CLOUDFLARE_ACCOUNT_ID:account,TRADING_CANDIDATE_SHA:sha}=process.env;
+          const hash=x=>createHash('sha256').update(x).digest('hex').slice(0,16);
+          async function get(root,path,token){
+            const r=await fetch(root+path,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(15000)});
+            if(!r.ok)throw Error('preflight HTTP '+r.status);
+            return r.json();
+          }
+          let phase='inputs';
+          try{
+            if(!cool||!cf||!/^[a-f0-9]{32}$/i.test(account||'')||hash(account.toLowerCase())!=='d858eb6a29615407'||sha!=='10cb3cd783300abfbbe9c96278e86b77d1d33a65')throw Error('input gate');
+            phase='verified_user_token';
+            const verified=await get('https://api.cloudflare.com/client/v4','/user/tokens/verify',cf);
+            if(verified.success!==true||verified.result?.status!=='active')throw Error('user token gate');
+            phase='private_database_identity';
+            const p=await get(url+'/api/v1','/databases/hgxwkiyxgbmb2i3pl57kmxc8',cool);
+            const d=p.database??p.data??p;
+            if(d.name!=='mkety-postgres'||d.is_public!==false||d.enable_ssl!==true||!String(d.status||'').includes('healthy'))throw Error('database gate');
+            const db=new URL(d.internal_db_url);
+            if(!['postgresql:','postgres:'].includes(db.protocol)||decodeURIComponent(db.pathname)!=='/mkety'||!db.username||!db.password||Number(db.port||5432)!==5432)throw Error('database URL gate');
+            const dbUrl=db.toString();
+            for(const secret of [d.internal_db_url,dbUrl,db.password,decodeURIComponent(db.password)]){
+              if(!secret||/[\r\n]/.test(secret))throw Error('credential format gate');
+              console.log('::add-mask::'+secret);
+            }
+            phase='pinned_candidate';
+            // The existing Trading script validates the database, tunnel, fence,
+            // role permissions and TLS again; only isolated resources are created.
+            const run=spawnSync(process.execPath,['.github/scripts/trading_replica_vpc_candidate.mjs'],{env:{...process.env,GITHUB_SHA:sha,TRADING_PG_STAGING_DATABASE_URL:dbUrl},stdio:'inherit'});
+            if(run.status!==0)process.exitCode=1;
+          }catch(e){
+            console.log('Candidate handoff stopped at '+phase+': '+(/^preflight HTTP [0-9]+$/.test(e.message)?e.message:'safety gate'));
+            process.exitCode=1;
+          }
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trading-replica-vpc-candidate-${{ github.run_id }}
+          path: trading-candidate/trading-replica-vpc-candidate.json
+          if-no-files-found: ignore
+          retention-days: 90
