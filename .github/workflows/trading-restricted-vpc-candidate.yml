@@ -52,9 +52,11 @@ jobs:
       - name: Verify restricted replica against disposable PostgreSQL
         working-directory: trading-candidate
         env:
-          TRADING_REPLICA_TEST_URL: postgresql://trading_ci:trading_ci_only@127.0.0.1:5432/trading_ci
+          CI_POSTGRES_USER: trading_ci
+          CI_POSTGRES_PASSWORD: trading_ci_only
         run: |
           set -euo pipefail
+          export TRADING_REPLICA_TEST_URL="postgresql://${CI_POSTGRES_USER}:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/trading_ci"
           node --test .github/scripts/trading_replica_vpc_role.test.mjs
           node --check .github/scripts/trading_replica_vpc_candidate.mjs
           node --check .github/scripts/trading_replica_vpc_worker.mjs
