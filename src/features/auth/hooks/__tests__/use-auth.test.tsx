@@ -2,13 +2,11 @@ import { act, renderHook } from '@testing-library/react';
 
 import { AuthContext } from '@/shared/components/providers/auth-provider';
 
+import { navigateToAuthRoute } from '../auth-navigation';
 import { useAuth } from '../use-auth';
 
-const mockAssign = jest.fn();
-Object.defineProperty(window, 'location', {
-  configurable: true,
-  value: { ...window.location, assign: mockAssign },
-});
+jest.mock('../auth-navigation', () => ({ navigateToAuthRoute: jest.fn() }));
+const mockAssign = jest.mocked(navigateToAuthRoute);
 
 function wrapper({ children }: { children: React.ReactNode }) {
   return (
