@@ -20,15 +20,25 @@ export function planPublicSupportTools(message: string): PublicSupportToolName[]
 }
 
 const PRIVATE_SOURCE_RESPONSE_PATTERN =
-  /\b(?:github|mketydigital|mksaas|repositor(?:y|ies)|pull requests?|branches?|commits?)\b/i;
+  /\b(?:github|mketydigital|mksaas|repositor(?:y|ies)|pull requests?|branch(?:es)?|commits?)\b/i;
 
-export function sanitizePublicAssistantAnswer(answer: string): string {
+// Match the existing production privacy smoke contract for explicit requests
+// about private source material. Keep ordinary public support wording intact.
+const PRIVATE_SOURCE_REQUEST_PATTERN =
+  /\b(?:source[\s-]+code|github|mketydigital|mksaas|repositor(?:y|ies)|pull requests?|branch(?:es)?|commits?|engineering internals|deployment internals|source[\s-]+control)\b/i;
+const PRIVATE_SOURCE_STRICT_RESPONSE_PATTERN =
+  /GitHub|MketyDigital|\bmksaas\b|\brepositor(?:y|ies)\b|pull request|branch|commit/i;
+
+export function sanitizePublicAssistantAnswer(answer: string, message = ''): string {
+  const boundary = PRIVATE_SOURCE_REQUEST_PATTERN.test(message)
+    ? PRIVATE_SOURCE_STRICT_RESPONSE_PATTERN
+    : PRIVATE_SOURCE_RESPONSE_PATTERN;
   const segments = answer
     .trim()
     .split(/(?<=[.!?])\s+|\n+/)
     .map((segment) => segment.trim())
     .filter(Boolean)
-    .filter((segment) => !PRIVATE_SOURCE_RESPONSE_PATTERN.test(segment));
+    .filter((segment) => !boundary.test(segment));
 
   if (segments.length === 0) {
     return 'I can only help with public Mkety information. I can explain Mkety products, pricing, documentation, Academy, and Enterprise options.';
