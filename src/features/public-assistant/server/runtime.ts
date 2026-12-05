@@ -339,7 +339,7 @@ export async function runMketyPublicAssistant(input: {
 
     const answer = await ensureCriticalPublicFacts(
       input.message,
-      sanitizePublicAssistantAnswer(response.text),
+      sanitizePublicAssistantAnswer(response.text, input.message),
     );
     if (!answer) {
       throw new PublicAssistantRuntimeError('Mkety AI did not return a usable answer.', 503);
