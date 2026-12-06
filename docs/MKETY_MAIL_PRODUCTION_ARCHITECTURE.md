@@ -259,18 +259,18 @@ Marketing must use a marketing-capable engine when introduced.
 
 ## Cloudflare CI token permissions
 
-The repository `CLOUDFLARE_API_TOKEN` used by the Mkety Mail production workflow must be scoped to the Mkety Cloudflare account and include the permissions required by the existing Mkety deployment plus:
+The repository `CLOUDFLARE_API_TOKEN` used by the Mkety Mail production workflow must be scoped to the Mkety Cloudflare account and include the permissions required for deployment, DNS snapshots and writes, Email Sending, R2, Queues and event subscriptions:
 
 - **Workers R2 Storage Write** — list/create/manage the Mail R2 bucket.
 - **Queues Edit** — create/list Mail send, delivery-event and dead-letter queues, publish jobs and manage queue subscriptions.
 - **Email Sending: Edit** — use Cloudflare Email Service sending for onboarded domains.
-- **Zone Settings Write** — enable Email Routing DNS for customer domains.
-- **Email Routing Rules Write** — create/update inbound routing rules when Mkety automates mailbox delivery.
 - **Email Routing Addresses Write** — create forwarding destinations when external-inbox forwarding is used.
+
+The separate GitHub Actions secret `CLOUDFLARE_API_TOKEN_2` is the Email Routing credential. The production workflow attaches it to the authenticated `mkety-app-host` Worker as `MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN`; it requires `Zone Settings Read/Write` and `Email Routing Rules Read/Write` on the `mkety.com` zone. This token is used only for Email Routing settings, routing DNS and rule APIs.
 
 The production workflow fails before application deployment if R2/Queues/Event Subscription permissions are absent. Never broaden the token to unrelated Cloudflare accounts.
 
-Authenticated Mail domain setup and guarded first-party cutover run on the separate `mkety-app-host` Worker and use Cloudflare's v4 API. The Mail release attaches the existing GitHub Actions secret `CLOUDFLARE_API_TOKEN` only to that Worker under the runtime binding name `MKETY_MAIL_CLOUDFLARE_API_TOKEN`; it is not a different API credential or provider. The application does not fall back to deployment-token environment variables. This reuses the repository token's full permissions in the app-host runtime, so the token must be limited to the Mkety Cloudflare account and `mkety.com` zone wherever its permissions allow. The API operations require zone lookup, DNS record read/write for the saved rollback snapshot, Email Routing settings and rule management, Email Sending management, and account Queue read/write for Email Sending event subscriptions. Never paste the token into chat or application forms.
+Authenticated Mail domain setup and guarded first-party cutover run on the separate `mkety-app-host` Worker and use Cloudflare's v4 API. The Mail release attaches `CLOUDFLARE_API_TOKEN` as `MKETY_MAIL_CLOUDFLARE_API_TOKEN` for zone lookup, DNS snapshots/updates, Email Sending and account queue/event operations. It separately attaches `CLOUDFLARE_API_TOKEN_2` as `MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN` for Email Routing settings, routing DNS and recipient rules. The application never falls back between these tokens or to the deployment token. Keep both tokens limited to the Mkety account and their required `mkety.com` zone permissions. Never paste either token into chat or application forms.
 
 First-party Email Sending setup creates only the provider-returned `cf-bounce` MX/SPF and DKIM records. It reads each exact DNS owner first, skips matching records, and fails closed on conflicting sender records. It preserves apex MX, DMARC, and unrelated TXT records; root inbound routing stays disabled until the separate acceptance and rollback gates pass.
 

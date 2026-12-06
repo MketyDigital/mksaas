@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 
 import { requirePlatformControlAccess } from '@/features/platform-content/server/authorization';
 import { db } from '@/shared/db';
+import { withServerActionDatabase } from '@/shared/db/server-action';
 import {
   mailDomainCutoverChecks,
   mailDomainCutovers,
@@ -208,7 +209,7 @@ export type MailTestRouteActionState =
   | { status: 'success'; count: number }
   | { status: 'error'; code: string; reference?: string };
 
-export async function prepareFirstPartyMailTestRoutes(
+async function prepareFirstPartyMailTestRoutesImpl(
   opsTenantSlug: string,
   _previousState: MailTestRouteActionState,
   _formData: FormData,
@@ -443,7 +444,18 @@ export async function prepareFirstPartyMailTestRoutes(
     return fail('test-unexpected', reference);
   }
 }
-export async function removeFirstPartyMailTestRoutes(opsTenantSlug: string) {
+
+export async function prepareFirstPartyMailTestRoutes(
+  opsTenantSlug: string,
+  previousState: MailTestRouteActionState,
+  formData: FormData,
+): Promise<MailTestRouteActionState> {
+  return withServerActionDatabase(() =>
+    prepareFirstPartyMailTestRoutesImpl(opsTenantSlug, previousState, formData),
+  );
+}
+
+async function removeFirstPartyMailTestRoutesImpl(opsTenantSlug: string) {
   const actor = await requireMailOps(opsTenantSlug);
   const root = await getFirstPartyRoot(opsTenantSlug);
   const ingress = await db.query.mailDomains.findFirst({
@@ -479,6 +491,10 @@ export async function removeFirstPartyMailTestRoutes(opsTenantSlug: string) {
   });
   revalidatePath(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
   redirect(`/ops/${opsTenantSlug}/platform-control/mail-operations?testRoutesRemoved=${removed}`);
+}
+
+export async function removeFirstPartyMailTestRoutes(opsTenantSlug: string) {
+  return withServerActionDatabase(() => removeFirstPartyMailTestRoutesImpl(opsTenantSlug));
 }
 
 export async function activateFirstPartyMailRootRouting(opsTenantSlug: string, formData: FormData) {

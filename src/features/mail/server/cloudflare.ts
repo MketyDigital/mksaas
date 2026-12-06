@@ -20,16 +20,17 @@ function withRequestTimeout<T>(
 }
 
 function env(){
-  // Mail's app-host runtime has a dedicated, zone-scoped credential. Never
-  // fall back to the broader deploy token used by release automation.
+  // General Mail operations use the existing Mail token. Email Routing uses a
+  // separate token so its route-management scope does not replace the other
+  // Cloudflare permissions Mail already uses.
   const token=process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN||'';
+  const routingToken=process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN||'';
   const accountId=process.env.MKETY_MAIL_CLOUDFLARE_ACCOUNT_ID||process.env.CLOUDFLARE_ACCOUNT_ID||'';
-  return {token,accountId};
+  return {token,routingToken,accountId};
 }
 
-async function cfFetch(path:string,init:RequestInit={}){
-  const {token}=env();
-  if(!token) throw new Error('Cloudflare mail automation is not configured.');
+async function cloudflareFetch(token:string,path:string,init:RequestInit,missingTokenMessage:string){
+  if(!token) throw new Error(missingTokenMessage);
   return withRequestTimeout(CF_REQUEST_TIMEOUT_MS,init.signal,async(signal)=>{
     const response=await fetch(API+path,{
       ...init,
@@ -51,6 +52,16 @@ async function cfFetch(path:string,init:RequestInit={}){
     }
     return payload;
   });
+}
+
+async function cfFetch(path:string,init:RequestInit={}){
+  const {token}=env();
+  return cloudflareFetch(token,path,init,'Cloudflare mail automation is not configured.');
+}
+
+async function cfRoutingFetch(path:string,init:RequestInit={}){
+  const {routingToken}=env();
+  return cloudflareFetch(routingToken,path,init,'Cloudflare mail routing is not configured.');
 }
 
 type CloudflareDnsRecord={
@@ -163,7 +174,7 @@ export async function findCloudflareZone(domain:string){
 
 
 export async function setCloudflareEmailCatchAll(zoneId:string,workerName='mkety-mail-ingress'){
-  const payload=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/catch_all`,{
+  const payload=await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/catch_all`,{
     method:'PUT',
     body:JSON.stringify({
       name:'Mkety Mail catch-all',
@@ -177,7 +188,7 @@ export async function setCloudflareEmailCatchAll(zoneId:string,workerName='mkety
 }
 
 export async function getCloudflareEmailCatchAll(zoneId:string){
-  const payload=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/catch_all`);
+  const payload=await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/catch_all`);
   return (payload?.result as {id?:string;enabled?:boolean;actions?:Array<{type?:string;value?:string[]}>}|undefined)||null;
 }
 
@@ -207,7 +218,7 @@ export async function restoreCloudflareRootMailDnsRecords(zoneId:string,snapshot
 }
 
 export async function getCloudflareEmailRoutingDns(zoneId:string){
-  const payload=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/dns`);
+  const payload=await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/dns`);
   return Array.isArray(payload?.result)?payload.result as Array<{type?:string;name?:string;content?:string;priority?:number}>:[];
 }
 
@@ -229,7 +240,7 @@ export async function getPublicCloudflareDnsRecords(name:string,type:string){
 }
 
 export async function createCloudflareEmailWorkerRule(zoneId:string,address:string,workerName='mkety-mail-ingress'){
-  const list=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules?per_page=100`);
+  const list=await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules?per_page=100`);
   const existingRows=Array.isArray(list?.result)?list.result as Array<{
     id?:string;
     matchers?:Array<{type?:string;field?:string;value?:string}>;
@@ -243,7 +254,7 @@ export async function createCloudflareEmailWorkerRule(zoneId:string,address:stri
     if(!pointsToWorker) throw new Error('The Cloudflare recipient route is already owned by another destination.');
     return {id:existing.id};
   }
-  const payload=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules`,{
+  const payload=await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules`,{
     method:'POST',
     body:JSON.stringify({
       name:`Mkety Mail · ${address}`,
@@ -257,24 +268,24 @@ export async function createCloudflareEmailWorkerRule(zoneId:string,address:stri
 }
 
 export async function deleteCloudflareEmailWorkerRule(zoneId:string,address:string,workerName='mkety-mail-ingress'){
-  const list=await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules?per_page=100`);
+  const list=await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules?per_page=100`);
   const rows=Array.isArray(list?.result)?list.result as Array<{id?:string;matchers?:Array<{type?:string;field?:string;value?:string}>;actions?:Array<{type?:string;value?:string[]}>}>:[];
   const rule=rows.find((item)=>item.matchers?.some((matcher)=>matcher.type==='literal'&&matcher.field==='to'&&matcher.value?.toLowerCase()===address.toLowerCase()));
   if(!rule) return false;
   if(!rule.id||!rule.actions?.some((action)=>action.type==='worker'&&action.value?.includes(workerName))) throw new Error('The Cloudflare recipient route is not owned by Mkety Mail.');
-  await cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/${encodeURIComponent(rule.id)}`,{method:'DELETE'});
+  await cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/${encodeURIComponent(rule.id)}`,{method:'DELETE'});
   return true;
 }
 
 export async function enableCloudflareEmailRouting(zoneId:string,domain:string){
-  return cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/dns`,{
+  return cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/dns`,{
     method:'POST',
     body:JSON.stringify({name:domain}),
   });
 }
 
 export async function disableCloudflareEmailRouting(zoneId:string){
-  return cfFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/dns`,{method:'DELETE'});
+  return cfRoutingFetch(`/zones/${encodeURIComponent(zoneId)}/email/routing/dns`,{method:'DELETE'});
 }
 
 export async function getCloudflareEmailSending(zoneId:string,domain:string){
