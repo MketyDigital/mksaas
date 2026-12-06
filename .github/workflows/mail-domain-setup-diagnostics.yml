@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 7
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      MAIL_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
+      MAIL_CLOUDFLARE_ROUTING_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Validate Cloudflare access without printing credentials
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo 'Missing repository Cloudflare API token.'; exit 1; }
-          [ -n "${MAIL_CLOUDFLARE_API_TOKEN:-}" ] || { echo 'Missing repository Mail Cloudflare API token (CLOUDFLARE_API_TOKEN_2).'; exit 1; }
+          [ -n "${MAIL_CLOUDFLARE_ROUTING_API_TOKEN:-}" ] || { echo 'Missing repository Mail Cloudflare routing token (CLOUDFLARE_API_TOKEN_2).'; exit 1; }
           [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] || { echo 'Missing repository Cloudflare account ID.'; exit 1; }
           echo 'Cloudflare credentials are present; values are masked.'
 
@@ -46,39 +46,54 @@ jobs:
           console.log(JSON.stringify({
             event:'mail_app_host_secret_presence',
             mail_cloudflare_token_configured:names.has('MKETY_MAIL_CLOUDFLARE_API_TOKEN'),
+            mail_cloudflare_routing_token_configured:names.has('MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN'),
             mail_cloudflare_account_id_configured:names.has('MKETY_MAIL_CLOUDFLARE_ACCOUNT_ID')
           }));
           NODE
 
-      - name: Verify repository Cloudflare token read and write permissions without creating resources
+      - name: Verify split Cloudflare token permissions without creating resources
         shell: bash
         run: |
           set -euo pipefail
           api='https://api.cloudflare.com/client/v4'
-          auth=(-H "Authorization: Bearer ${MAIL_CLOUDFLARE_API_TOKEN}" -H 'Accept: application/json')
+          mail_auth=(-H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Accept: application/json')
+          routing_auth=(-H "Authorization: Bearer ${MAIL_CLOUDFLARE_ROUTING_API_TOKEN}" -H 'Accept: application/json')
 
           probe() {
             label="$1"
             path="$2"
             output="$3"
-            code="$(curl --connect-timeout 5 --max-time 20 -sS -o "$output" -w '%{http_code}' "${auth[@]}" "$api$path" || true)"
+            code="$(curl --connect-timeout 5 --max-time 20 -sS -o "$output" -w '%{http_code}' "${mail_auth[@]}" "$api$path" || true)"
             FILE="$output" LABEL="$label" HTTP_STATUS="$code" node <<'NODE'
           const fs=require('node:fs');
           let body={};
           try { body=JSON.parse(fs.readFileSync(process.env.FILE,'utf8')); } catch {}
           const codes=Array.isArray(body.errors)?body.errors.map(x=>x?.code).filter(Number.isInteger):[];
           const out={event:'mail_cloudflare_repo_credential_probe',check:process.env.LABEL,http_status:Number(process.env.HTTP_STATUS),success:body.success===true,error_codes:codes};
-          if(process.env.LABEL==='token_verify'&&body.result?.status) out.token_status=String(body.result.status);
           console.log(JSON.stringify(out));
           NODE
           }
 
-          # These POST probes intentionally omit every required body field. Cloudflare must reject them during validation; they cannot create a domain, DNS record, or subscription.
+          probe_routing() {
+            label="$1"
+            path="$2"
+            output="$3"
+            code="$(curl --connect-timeout 5 --max-time 20 -sS -o "$output" -w '%{http_code}' "${routing_auth[@]}" "$api$path" || true)"
+            FILE="$output" LABEL="$label" HTTP_STATUS="$code" node <<'NODE'
+          const fs=require('node:fs');
+          let body={};
+          try { body=JSON.parse(fs.readFileSync(process.env.FILE,'utf8')); } catch {}
+          const codes=Array.isArray(body.errors)?body.errors.map(x=>x?.code).filter(Number.isInteger):[];
+          console.log(JSON.stringify({event:'mail_cloudflare_routing_probe',check:process.env.LABEL,http_status:Number(process.env.HTTP_STATUS),success:body.success===true,error_codes:codes}));
+          NODE
+          }
+
+          # These POST probes omit required resource fields and are expected to stop at validation.
           probe_nonmutating_write() {
             label="$1"
             path="$2"
             output="$3"
-            code="$(curl --connect-timeout 5 --max-time 20 -sS -X POST -o "$output" -w '%{http_code}' "${auth[@]}" -H 'Content-Type: application/json' --data '{}' "$api$path" || true)"
+            code="$(curl --connect-timeout 5 --max-time 20 -sS -X POST -o "$output" -w '%{http_code}' "${mail_auth[@]}" -H 'Content-Type: application/json' --data '{}' "$api$path" || true)"
             FILE="$output" LABEL="$label" HTTP_STATUS="$code" node <<'NODE'
           const fs=require('node:fs');
           let body={};
@@ -93,7 +108,6 @@ jobs:
           }));
           NODE
           }
-          probe token_verify '/user/tokens/verify' /tmp/cf-token-verify.json
           probe zone_lookup '/zones?name=mkety.com&status=active&per_page=10' /tmp/cf-zone.json
 
           zone_id="$(node <<'NODE'
@@ -109,7 +123,9 @@ jobs:
           if [ -n "$zone_id" ]; then
             encoded_zone="$(node -e "process.stdout.write(encodeURIComponent(process.argv[1]))" "$zone_id")"
             probe dns_records_read "/zones/$encoded_zone/dns_records?per_page=1" /tmp/cf-dns-read.json
-            probe email_routing_read "/zones/$encoded_zone/email/routing" /tmp/cf-routing-read.json
+            probe_routing email_routing_read "/zones/$encoded_zone/email/routing" /tmp/cf-routing-read.json
+            probe_routing email_routing_rules_read "/zones/$encoded_zone/email/routing/rules?per_page=5" /tmp/cf-routing-rules-read.json
+            probe_routing email_routing_dns_read "/zones/$encoded_zone/email/routing/dns?subdomain=inbound-test.mkety.com" /tmp/cf-routing-dns-read.json
             probe email_sending_read "/zones/$encoded_zone/email/sending/subdomains?per_page=100" /tmp/cf-sending-read.json
 
             subdomain_id="$(ZONE_FILE=/tmp/cf-sending-read.json node <<'NODE'
@@ -133,6 +149,14 @@ jobs:
             probe_nonmutating_write email_sending_write "/zones/$encoded_zone/email/sending/subdomains" /tmp/cf-sending-write-probe.json
             probe_nonmutating_write dns_write "/zones/$encoded_zone/dns_records" /tmp/cf-dns-write-probe.json
             probe_nonmutating_write event_subscription_write "/accounts/$CLOUDFLARE_ACCOUNT_ID/event_subscriptions/subscriptions" /tmp/cf-events-write-probe.json
+            routing_write_code="$(curl --connect-timeout 5 --max-time 20 -sS -X POST -o /tmp/cf-routing-rules-write-probe.json -w '%{http_code}' "${routing_auth[@]}" -H 'Content-Type: application/json' --data '{}' "$api/zones/$encoded_zone/email/routing/rules" || true)"
+            FILE=/tmp/cf-routing-rules-write-probe.json LABEL=email_routing_rules_write HTTP_STATUS="$routing_write_code" node <<'NODE'
+          const fs=require('node:fs');
+          let body={};
+          try { body=JSON.parse(fs.readFileSync(process.env.FILE,'utf8')); } catch {}
+          const codes=Array.isArray(body.errors)?body.errors.map(x=>x?.code).filter(Number.isInteger):[];
+          console.log(JSON.stringify({event:'mail_cloudflare_nonmutating_write_probe',check:process.env.LABEL,http_status:Number(process.env.HTTP_STATUS),success:body.success===true,error_codes:codes}));
+          NODE
           else
             echo '{"event":"mail_cloudflare_repo_credential_probe","check":"zone_scoped_checks","skipped":"active mkety.com zone not uniquely returned"}'
           fi
