@@ -230,6 +230,7 @@ jobs:
     timeout-minutes: 30
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       VERIFIED_SHA: ${{ needs.authorize.outputs.verified_sha }}
       MKETY_FIRST_PARTY_MAIL_TENANT_ID: ${{ needs.production-db.outputs.first_party_mail_tenant_id }}
@@ -269,8 +270,61 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo 'CLOUDFLARE_API_TOKEN missing'; exit 1; }
+          [ -n "${MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN:-}" ] || { echo 'CLOUDFLARE_API_TOKEN_2 is required for Mail Email Routing.'; exit 1; }
           [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] || { echo 'CLOUDFLARE_ACCOUNT_ID missing'; exit 1; }
           curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID" >/tmp/cf-account.json
+
+      - name: Verify Mail Email Routing scopes before deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          api='https://api.cloudflare.com/client/v4'
+          auth=(-H "Authorization: Bearer $MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN" -H 'Accept: application/json')
+          zone_response="$(curl --connect-timeout 5 --max-time 20 -fsS "${auth[@]}" "$api/zones?name=mkety.com&status=active&per_page=10")"
+          zone_id="$(ZONE_RESPONSE="$zone_response" node <<'NODE'
+          const x=JSON.parse(process.env.ZONE_RESPONSE||'{}');
+          const rows=Array.isArray(x.result)?x.result.filter(z=>z.name==='mkety.com'&&z.status==='active'):[];
+          if(!x.success||rows.length!==1||typeof rows[0].id!=='string') throw new Error('Expected exactly one active mkety.com zone for the Mail routing token.');
+          process.stdout.write(rows[0].id);
+          NODE
+          )"
+          encoded_zone="$(node -e "process.stdout.write(encodeURIComponent(process.argv[1]))" "$zone_id")"
+
+          check_routing_read() {
+            label="$1"
+            path="$2"
+            output="/tmp/mail-routing-${label}.json"
+            code="$(curl --connect-timeout 5 --max-time 20 -sS -o "$output" -w '%{http_code}' "${auth[@]}" "$api$path" || true)"
+            if [ "$code" != '200' ]; then
+              echo "::error::Mail Email Routing $label read failed with HTTP $code using CLOUDFLARE_API_TOKEN_2."
+              exit 1
+            fi
+            FILE="$output" LABEL="$label" node <<'NODE'
+          const fs=require('node:fs');
+          const x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'));
+          if(x.success!==true) throw new Error('Mail Email Routing '+process.env.LABEL+' read returned an unsuccessful Cloudflare response.');
+          console.log('Mail Email Routing '+process.env.LABEL+' read verified.');
+          NODE
+          }
+
+          check_routing_read settings "/zones/$encoded_zone/email/routing"
+          check_routing_read rules "/zones/$encoded_zone/email/routing/rules?per_page=1"
+          check_routing_read routing_dns "/zones/$encoded_zone/email/routing/dns"
+
+          # Missing rule fields make this an invalid request; a 400/422 response
+          # proves authorization reached validation without creating a route.
+          write_code="$(curl --connect-timeout 5 --max-time 20 -sS -X POST -o /tmp/mail-routing-rule-write-probe.json -w '%{http_code}' "${auth[@]}" -H 'Content-Type: application/json' --data '{}' "$api/zones/$encoded_zone/email/routing/rules" || true)"
+          if [ "$write_code" != '400' ] && [ "$write_code" != '422' ]; then
+            echo "::error::Mail Email Routing rule write validation probe returned HTTP $write_code; expected Cloudflare to reject the empty rule body before mutation."
+            exit 1
+          fi
+          FILE=/tmp/mail-routing-rule-write-probe.json node <<'NODE'
+          const fs=require('node:fs');
+          const x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'));
+          if(x.success===true) throw new Error('The invalid Email Routing write probe unexpectedly succeeded.');
+          if(!Array.isArray(x.errors)||!x.errors.length) throw new Error('Email Routing write probe did not return validation errors.');
+          console.log('Mail Email Routing rule write permission reached request validation without creating a rule.');
+          NODE
 
       - name: Verify Mail infrastructure permissions before deployment
         shell: bash
@@ -443,9 +497,10 @@ jobs:
           SEND_QUEUE_ID: ${{ steps.infra.outputs.send_queue_id }}
           EVENT_QUEUE_ID: ${{ steps.infra.outputs.event_queue_id }}
           MIGRATION_QUEUE_ID: ${{ steps.infra.outputs.migration_queue_id }}
-          # Reuse the repository's existing Cloudflare API token for Mail's
-          # authenticated app-host operations; this is the same Cloudflare v4 API.
+          # Keep general Mail operations on the existing Cloudflare token.
           MKETY_MAIL_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # Email Routing has its own scoped credential; do not swap the general token.
+          MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
           MKETY_FIRST_PARTY_MAIL_TENANT_ID: ${{ needs.production-db.outputs.first_party_mail_tenant_id }}
         run: |
           set -euo pipefail
@@ -500,8 +555,14 @@ jobs:
             echo "::add-mask::$MKETY_MAIL_CLOUDFLARE_API_TOKEN"
             put "$APP_HOST_WORKER_NAME" MKETY_MAIL_CLOUDFLARE_API_TOKEN "$MKETY_MAIL_CLOUDFLARE_API_TOKEN"
           else
-            echo '::warning::No GitHub-managed Mail Cloudflare token was supplied; any existing dedicated app-host token is left unchanged.'
+            echo '::warning::No GitHub-managed general Mail Cloudflare token was supplied; any existing app-host token is left unchanged.'
           fi
+          [ -n "${MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN:-}" ] || {
+            echo '::error::Mail Email Routing runtime token is missing.'
+            exit 1
+          }
+          echo "::add-mask::$MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN"
+          put "$APP_HOST_WORKER_NAME" MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN "$MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN"
           # External IMAP/SMTP remains fail-closed until the dedicated TCP gateway
           # passes TLS, app-password, mailbox and send acceptance.
           put "$PRODUCTION_WORKER_NAME" MKETY_MAIL_EXTERNAL_CLIENTS_ENABLED 'false'
@@ -534,7 +595,7 @@ jobs:
           const start=raw.indexOf('[');
           const rows=start>=0?JSON.parse(raw.slice(start)):[];
           const names=new Set(rows.map((row)=>row.name));
-          const required=['MKETY_FIRST_PARTY_MAIL_TENANT_ID','MKETY_MAIL_INTERNAL_SECRET','MKETY_MAIL_CONTENT_URL','MKETY_MAIL_CLOUDFLARE_ACCOUNT_ID','MKETY_MAIL_QUEUE_ID','MKETY_MAIL_EVENT_QUEUE_ID','MKETY_MAIL_MIGRATION_QUEUE_ID'];
+          const required=['MKETY_FIRST_PARTY_MAIL_TENANT_ID','MKETY_MAIL_INTERNAL_SECRET','MKETY_MAIL_CONTENT_URL','MKETY_MAIL_CLOUDFLARE_ACCOUNT_ID','MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN','MKETY_MAIL_QUEUE_ID','MKETY_MAIL_EVENT_QUEUE_ID','MKETY_MAIL_MIGRATION_QUEUE_ID'];
           const missing=required.filter((name)=>!names.has(name));
           if(missing.length) {
             throw new Error('Missing required Mail runtime bindings on app-host Worker: '+missing.join(', '));
@@ -542,8 +603,10 @@ jobs:
           console.log('First-party tenant and Mail storage bindings verified on authenticated app-host Worker.');
           const mailTokenConfigured=names.has('MKETY_MAIL_CLOUDFLARE_API_TOKEN');
           if(process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN&&!mailTokenConfigured) throw new Error('Dedicated Mail Cloudflare token was not attached to app-host.');
-          if(mailTokenConfigured) console.log('Dedicated Mail Cloudflare runtime token verified on authenticated app-host Worker.');
-          else console.log('::warning::Dedicated Mail Cloudflare runtime token is missing; domain provisioning and guarded cutover remain unavailable.');
+          if(mailTokenConfigured) console.log('General Mail Cloudflare runtime token verified on authenticated app-host Worker.');
+          else console.log('::warning::General Mail Cloudflare runtime token is missing; Mail provisioning and outbound setup may be unavailable.');
+          if(!names.has('MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN')) throw new Error('Mail Email Routing runtime token was not attached to app-host.');
+          console.log('Email Routing-specific Cloudflare runtime token verified on authenticated app-host Worker.');
           NODE
 
           # Exercise the authenticated content Worker and its R2 binding with a

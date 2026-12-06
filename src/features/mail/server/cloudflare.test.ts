@@ -1,14 +1,22 @@
-import { ensureCloudflareEmailSendingDns, findCloudflareZone } from './cloudflare';
+import {
+  createCloudflareEmailWorkerRule,
+  ensureCloudflareEmailSendingDns,
+  findCloudflareZone,
+  getCloudflareEmailRouting,
+} from './cloudflare';
 
 describe('Mail Cloudflare runtime credentials', () => {
   const originalFetch = global.fetch;
   const originalMailToken = process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN;
+  const originalRoutingToken = process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN;
   const originalDeployToken = process.env.CLOUDFLARE_API_TOKEN;
 
   afterEach(() => {
     global.fetch = originalFetch;
     if (originalMailToken === undefined) delete process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN;
     else process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN = originalMailToken;
+    if (originalRoutingToken === undefined) delete process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN;
+    else process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN = originalRoutingToken;
     if (originalDeployToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
     else process.env.CLOUDFLARE_API_TOKEN = originalDeployToken;
   });
@@ -16,6 +24,7 @@ describe('Mail Cloudflare runtime credentials', () => {
   it('uses the dedicated Mail token for runtime Cloudflare requests', async () => {
     process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN = 'mail-scoped-token';
     process.env.CLOUDFLARE_API_TOKEN = 'deployment-token';
+    process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN = 'routing-token';
     const mockFetch = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ success: true, result: [{ id: 'zone-1', name: 'mkety.com' }] }),
@@ -26,8 +35,46 @@ describe('Mail Cloudflare runtime credentials', () => {
     expect(new Headers(mockFetch.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer mail-scoped-token');
   });
 
+  it('uses the routing-only token for Email Routing rules', async () => {
+    process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN = 'mail-scoped-token';
+    process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN = 'routing-scoped-token';
+    const mockFetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, result: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, result: { id: 'rule-1' } }),
+      });
+    global.fetch = mockFetch as typeof fetch;
+
+    await expect(
+      createCloudflareEmailWorkerRule('zone-1', 'test-mkety-info@inbound-test.mkety.com'),
+    ).resolves.toEqual({ id: 'rule-1' });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of mockFetch.mock.calls) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer routing-scoped-token');
+    }
+    expect(String(mockFetch.mock.calls[0][0])).toContain('/email/routing/rules?per_page=100');
+    expect(mockFetch.mock.calls[1][1]?.method).toBe('POST');
+  });
+
+  it('fails closed when the routing-only token is missing even if the general Mail token exists', async () => {
+    process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN = 'mail-scoped-token';
+    delete process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN;
+    const mockFetch = jest.fn();
+    global.fetch = mockFetch as typeof fetch;
+
+    await expect(getCloudflareEmailRouting('zone-1')).rejects.toThrow('Cloudflare mail routing is not configured.');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('fails closed when only the broad deploy token is configured', async () => {
     delete process.env.MKETY_MAIL_CLOUDFLARE_API_TOKEN;
+    delete process.env.MKETY_MAIL_CLOUDFLARE_ROUTING_API_TOKEN;
     process.env.CLOUDFLARE_API_TOKEN = 'deployment-token';
     const mockFetch = jest.fn();
     global.fetch = mockFetch as typeof fetch;
