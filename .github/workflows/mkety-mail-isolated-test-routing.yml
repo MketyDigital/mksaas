@@ -95,7 +95,7 @@ jobs:
           console.log(JSON.stringify({event:'mail_test_subdomain_dns_before',record_count:rows.length,cloudflare_mx_count:cloudflareMx.length,spf_count:spf.length}));
           NODE
 
-          initial_mx_count="$(FILE=/tmp/test-domain-dns-before.json node -e "const x=JSON.parse(require('node:fs').readFileSync(process.env.FILE,'utf8'));process.stdout.write(String((x.result||[]).filter(r=>String(r.type||'').toUpperCase()==='MX'&&String(r.content||'').toLowerCase().replace(/\\.$/,'').endsWith('.mx.cloudflare.net')).length))")"
+          initial_mx_count="$(FILE=/tmp/test-domain-dns-before.json node -e "const x=JSON.parse(require('node:fs').readFileSync(process.env.FILE,'utf8'));process.stdout.write(String((x.result||[]).filter(r=>String(r.type||'').toUpperCase()==='MX'&&String(r.content||'').toLowerCase().replace(/\.$/,'').endsWith('.mx.cloudflare.net')).length))")"
           if [ "$initial_mx_count" -lt 3 ]; then
             write_code="$(curl --connect-timeout 5 --max-time 30 -sS -X POST -o /tmp/test-routing-enable.json -w '%{http_code}' "${routing_auth[@]}" -H 'Content-Type: application/json' --data '{"name":"inbound-test.mkety.com"}' "$api/zones/$zone_id/email/routing/dns" || true)"
             FILE=/tmp/test-routing-enable.json HTTP_STATUS="$write_code" node <<'NODE'
