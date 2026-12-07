@@ -1,0 +1,136 @@
+name: Mkety Mail isolated test routing setup
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/mkety-mail-isolated-test-routing.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ensure-isolated-test-routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CF_ROUTING_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
+      CF_DNS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Enable Email Routing only for inbound-test.mkety.com
+        shell: bash
+        run: |
+          set -euo pipefail
+          api='https://api.cloudflare.com/client/v4'
+          test_domain='inbound-test.mkety.com'
+          [ -n "$CF_ROUTING_TOKEN" ] || { echo '::error::CLOUDFLARE_API_TOKEN_2 is missing.'; exit 1; }
+          [ -n "$CF_DNS_TOKEN" ] || { echo '::error::CLOUDFLARE_API_TOKEN is missing for read-only DNS checks.'; exit 1; }
+
+          routing_auth=(-H "Authorization: Bearer $CF_ROUTING_TOKEN" -H 'Accept: application/json')
+          dns_auth=(-H "Authorization: Bearer $CF_DNS_TOKEN" -H 'Accept: application/json')
+
+          zone_code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/mail-zone.json -w '%{http_code}' "${routing_auth[@]}" "$api/zones?name=mkety.com&status=active&per_page=10" || true)"
+          if [ "$zone_code" != '200' ]; then
+            echo "::error::Routing token could not read the mkety.com zone (HTTP $zone_code)."
+            exit 1
+          fi
+          zone_id="$(node <<'NODE'
+          const fs=require('node:fs');
+          const x=JSON.parse(fs.readFileSync('/tmp/mail-zone.json','utf8'));
+          const rows=Array.isArray(x.result)?x.result.filter(z=>z.name==='mkety.com'&&z.status==='active'):[];
+          if(x.success!==true||rows.length!==1||typeof rows[0].id!=='string') process.exit(1);
+          process.stdout.write(rows[0].id);
+          NODE
+          )"
+          echo "Resolved exactly one active mkety.com zone."
+
+          snapshot_apex_mx() {
+            local output="$1"
+            local code
+            code="$(curl --connect-timeout 5 --max-time 20 -sS -o "$output" -w '%{http_code}' "${dns_auth[@]}" "$api/zones/$zone_id/dns_records?name=mkety.com&type=MX&per_page=100" || true)"
+            if [ "$code" != '200' ]; then
+              echo "::error::Could not read root-domain MX records (HTTP $code)."
+              exit 1
+            fi
+            FILE="$output" node <<'NODE'
+          const fs=require('node:fs');
+          const x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'));
+          if(x.success!==true||!Array.isArray(x.result)) process.exit(1);
+          const root=x.result.map(r=>({type:r.type,name:r.name,content:r.content,priority:r.priority??null})).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+          process.stdout.write(JSON.stringify(root));
+          NODE
+          }
+
+          before_apex="$(snapshot_apex_mx /tmp/root-mx-before.json)"
+          echo "Captured root MX snapshot; no root-domain write will be issued."
+
+          settings_code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/routing-settings-before.json -w '%{http_code}' "${routing_auth[@]}" "$api/zones/$zone_id/email/routing" || true)"
+          FILE=/tmp/routing-settings-before.json HTTP_STATUS="$settings_code" node <<'NODE'
+          const fs=require('node:fs');
+          let x={}; try{x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'))}catch{}
+          const r=x.result||{};
+          console.log(JSON.stringify({event:'mail_email_routing_status_before',http_status:Number(process.env.HTTP_STATUS),success:x.success===true,name:r.name||null,enabled:typeof r.enabled==='boolean'?r.enabled:null,status:r.status||null}));
+          NODE
+
+          dns_code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/test-domain-dns-before.json -w '%{http_code}' "${dns_auth[@]}" "$api/zones/$zone_id/dns_records?name=$test_domain&per_page=100" || true)"
+          if [ "$dns_code" != '200' ]; then
+            echo "::error::Could not read existing test-subdomain DNS (HTTP $dns_code)."
+            exit 1
+          fi
+          FILE=/tmp/test-domain-dns-before.json node <<'NODE'
+          const fs=require('node:fs');
+          const x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'));
+          if(x.success!==true||!Array.isArray(x.result)) process.exit(1);
+          const rows=x.result.map(r=>({type:String(r.type||'').toUpperCase(),name:r.name,content:r.content,priority:r.priority??null}));
+          if(rows.some(r=>['CNAME','NS'].includes(r.type))) throw new Error('The isolated test subdomain has a CNAME or NS conflict; refusing to change it.');
+          const mx=rows.filter(r=>r.type==='MX');
+          const cloudflareMx=mx.filter(r=>String(r.content||'').toLowerCase().replace(/\.$/,'').endsWith('.mx.cloudflare.net'));
+          const otherMx=mx.filter(r=>!cloudflareMx.includes(r));
+          const spf=rows.filter(r=>r.type==='TXT'&&String(r.content||'').replaceAll('"','').trim().toLowerCase().startsWith('v=spf1'));
+          if(otherMx.length||spf.some(r=>!String(r.content||'').toLowerCase().includes('_spf.mx.cloudflare.net'))) {
+            throw new Error('The isolated test subdomain contains a conflicting MX or SPF record; refusing to replace it.');
+          }
+          console.log(JSON.stringify({event:'mail_test_subdomain_dns_before',record_count:rows.length,cloudflare_mx_count:cloudflareMx.length,spf_count:spf.length}));
+          NODE
+
+          initial_mx_count="$(FILE=/tmp/test-domain-dns-before.json node -e "const x=JSON.parse(require('node:fs').readFileSync(process.env.FILE,'utf8'));process.stdout.write(String((x.result||[]).filter(r=>String(r.type||'').toUpperCase()==='MX'&&String(r.content||'').toLowerCase().replace(/\.$/,'').endsWith('.mx.cloudflare.net')).length))")"
+          if [ "$initial_mx_count" -lt 3 ]; then
+            write_code="$(curl --connect-timeout 5 --max-time 30 -sS -X POST -o /tmp/test-routing-enable.json -w '%{http_code}' "${routing_auth[@]}" -H 'Content-Type: application/json' --data '{"name":"inbound-test.mkety.com"}' "$api/zones/$zone_id/email/routing/dns" || true)"
+            FILE=/tmp/test-routing-enable.json HTTP_STATUS="$write_code" node <<'NODE'
+          const fs=require('node:fs');
+          let x={}; try{x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'))}catch{}
+          const r=x.result||{};
+          const errors=Array.isArray(x.errors)?x.errors.map(e=>({code:Number.isInteger(e?.code)?e.code:null,message:String(e?.message||'').slice(0,240)})):[];
+          console.log(JSON.stringify({event:'mail_test_subdomain_enable',http_status:Number(process.env.HTTP_STATUS),success:x.success===true,name:r.name||null,enabled:typeof r.enabled==='boolean'?r.enabled:null,status:r.status||null,error_details:errors}));
+          if(process.env.HTTP_STATUS!=='200'||x.success!==true) process.exit(1);
+          NODE
+            echo 'The Email Routing API accepted the isolated test-subdomain enable request.'
+          else
+            echo "The isolated test subdomain already has $initial_mx_count Cloudflare MX records; no enable write was needed."
+          fi
+
+          after_code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/test-domain-dns-after.json -w '%{http_code}' "${dns_auth[@]}" "$api/zones/$zone_id/dns_records?name=$test_domain&per_page=100" || true)"
+          if [ "$after_code" != '200' ]; then
+            echo "::error::Could not verify test-subdomain DNS after the enable attempt (HTTP $after_code)."
+            exit 1
+          fi
+          FILE=/tmp/test-domain-dns-after.json node <<'NODE'
+          const fs=require('node:fs');
+          const x=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'));
+          if(x.success!==true||!Array.isArray(x.result)) process.exit(1);
+          const rows=x.result.map(r=>({type:String(r.type||'').toUpperCase(),content:String(r.content||'').replaceAll('"','').trim()}));
+          const mx=rows.filter(r=>r.type==='MX');
+          const cloudflareMx=mx.filter(r=>r.content.toLowerCase().replace(/\.$/,'').endsWith('.mx.cloudflare.net'));
+          const spf=rows.filter(r=>r.type==='TXT'&&r.content.toLowerCase().startsWith('v=spf1')&&r.content.toLowerCase().includes('_spf.mx.cloudflare.net'));
+          console.log(JSON.stringify({event:'mail_test_subdomain_dns_after',record_count:rows.length,cloudflare_mx_count:cloudflareMx.length,spf_count:spf.length}));
+          if(cloudflareMx.length<3||cloudflareMx.length!==mx.length||spf.length<1) process.exit(1);
+          NODE
+
+          after_apex="$(snapshot_apex_mx /tmp/root-mx-after.json)"
+          if [ "$before_apex" != "$after_apex" ]; then
+            echo '::error::Root-domain MX changed during the isolated test-domain operation.'
+            exit 1
+          fi
+          echo 'Verified root-domain MX is unchanged.'
