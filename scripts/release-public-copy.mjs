@@ -173,6 +173,30 @@ async function unchanged(b) {
   same(await settings(), b.settings, 'Worker settings/domain mappings/triggers');
   same(resources(await version(b.id)), b.resources, 'Original version configuration');
 }
+// Extract text with a real HTML parser, not a string sanitizer. The result is
+// used only for acceptance assertions and is never rendered or evaluated.
+function visibleText(html) {
+  return execFileSync('python3', ['-c', [
+    'import sys',
+    'from html.parser import HTMLParser',
+    'class VisibleText(HTMLParser):',
+    '    def __init__(self):',
+    '        super().__init__(convert_charrefs=True)',
+    '        self.hidden = 0',
+    '        self.parts = []',
+    '    def handle_starttag(self, tag, attrs):',
+    "        if tag in ('script', 'style', 'template'): self.hidden += 1",
+    "        if not self.hidden and tag == 'a':",
+    "            self.parts.extend(value for key, value in attrs if key == 'href' and value)",
+    '    def handle_endtag(self, tag):',
+    "        if tag in ('script', 'style', 'template') and self.hidden: self.hidden -= 1",
+    '    def handle_data(self, data):',
+    '        if not self.hidden: self.parts.append(data)',
+    'parser = VisibleText()',
+    'parser.feed(sys.stdin.read())',
+    "print(' '.join(parser.parts))",
+  ].join('\n')], { input: html, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+}
 async function smoke(expectNew) {
   for (const [url, required] of [
     ['https://mkety.com/api/health', []],
@@ -191,7 +215,7 @@ async function smoke(expectNew) {
       try {
         const response = await fetch(url, { redirect: 'follow', cache: 'no-store', headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(30000) });
         const html = await response.text();
-        const visible = html.replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+        const visible = visibleText(html);
         ok = response.ok && required.every(s => visible.includes(s));
         if (expectNew && url.endsWith('/mail')) ok = ok && !/coming\s+soon|production-certified|gateway certification|gateway acceptance|will ship/i.test(visible);
       } catch { ok = false; }
