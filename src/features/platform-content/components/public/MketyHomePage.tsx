@@ -382,6 +382,48 @@ export function MketyHomePage({ content }: MketyHomePageProps) {
         </div>
       </section>
 
+      <section className="px-4 py-10 md:py-12">
+        <div className="container mx-auto grid gap-6 rounded-[2rem] border border-primary/15 bg-card/55 p-6 md:p-10 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
+          <div>
+            <p className="text-sm font-semibold uppercase tracking-[0.25em] text-primary">Mkety Assist</p>
+            <h2 className="mt-3 text-3xl font-bold tracking-tight md:text-4xl">Better customer conversations, with less manual work.</h2>
+            <p className="mt-4 max-w-2xl leading-7 text-muted-foreground">
+              Configure intelligent assistants with your own business knowledge, automate customer conversations,
+              manage follow-ups and bring your team in when customers need personal attention.
+            </p>
+            <p className="mt-3 text-sm font-semibold">Business plans from $100/month.</p>
+            <Button asChild className="mt-6 rounded-xl"><Link href="https://assist.mkety.com">Explore Mkety Assist <ArrowRight className="ml-2 h-4 w-4" /></Link></Button>
+          </div>
+          <div className="rounded-3xl border bg-background/80 p-6">
+            <p className="font-semibold">Your assistants, knowledge and conversations in one workspace</p>
+            <p className="mt-2 leading-7 text-muted-foreground">
+              Connect supported messaging channels, manage assistant behavior and track MKredit usage with your own subscription.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="px-4 py-10 md:py-12">
+        <div className="container mx-auto grid gap-6 rounded-[2rem] border border-primary/15 bg-card/55 p-6 md:p-10 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
+          <div>
+            <p className="text-sm font-semibold uppercase tracking-[0.25em] text-primary">Mkety LMS</p>
+            <h2 className="mt-3 text-3xl font-bold tracking-tight md:text-4xl">Your own learning platform. Your own brand.</h2>
+            <p className="mt-4 max-w-2xl leading-7 text-muted-foreground">
+              Run courses, manage learners, deliver protected learning media, administer assessments and issue certificates
+              with subscription-based learning management software.
+            </p>
+            <p className="mt-3 text-sm font-semibold">Business subscriptions from $100/month.</p>
+            <Button asChild className="mt-6 rounded-xl"><Link href="/lms">Explore Mkety LMS <ArrowRight className="ml-2 h-4 w-4" /></Link></Button>
+          </div>
+          <div className="rounded-3xl border bg-background/80 p-6">
+            <p className="font-semibold">Learning software in action</p>
+            <p className="mt-2 leading-7 text-muted-foreground">
+              <Link href="https://academy.mkety.com" className="font-medium text-primary hover:underline">Mkety Academy</Link> runs on Mkety LMS, the same learning platform available to subscribers.
+            </p>
+          </div>
+        </div>
+      </section>
+
       <div id="academy">
         <PublicContentSection section={academy} muted />
       </div>
