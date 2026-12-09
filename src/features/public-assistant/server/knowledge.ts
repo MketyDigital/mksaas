@@ -134,7 +134,7 @@ export async function getPublicProductKnowledge(product: string) {
     };
   }
 
-  if (/\b(mkety assist|assist mkety com|assist)\b/.test(normalized)) {
+  if ((normalized === 'assist' || /\b(mkety assist|assist mkety com)\b/.test(normalized))) {
     return {
       key: 'assist',
       title: 'Mkety Assist',
@@ -154,7 +154,7 @@ export async function getPublicProductKnowledge(product: string) {
     };
   }
 
-  if (/\b(mkety mail|mail mkety com|business email|shared inbox|transactional email|mail)\b/.test(normalized)) {
+  if ((normalized === 'mail' || /\b(mkety mail|mail mkety com|business email|shared inbox|transactional email)\b/.test(normalized))) {
     return {
       key: 'mail',
       title: 'Mkety Mail',
