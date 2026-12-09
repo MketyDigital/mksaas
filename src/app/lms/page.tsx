@@ -24,7 +24,7 @@ const features = [
 
 export default async function LmsProductPage() {
   const host = (await headers()).get('host')?.toLowerCase().split(':')[0];
-  if (host !== 'mkety.com' && host !== 'www.mkety.com' && host !== 'localhost' && host !== '127.0.0.1') notFound();
+  if (host !== 'mkety.com' && host !== 'www.mkety.com' && host !== 'localhost' && host !== '127.0.0.1' && host !== 'mkety-public-candidate.dry-glitter-7e16.workers.dev') notFound();
 
   return (
     <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8">

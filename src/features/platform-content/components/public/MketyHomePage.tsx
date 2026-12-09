@@ -418,7 +418,7 @@ export function MketyHomePage({ content }: MketyHomePageProps) {
           <div className="rounded-3xl border bg-background/80 p-6">
             <p className="font-semibold">Learning software in action</p>
             <p className="mt-2 leading-7 text-muted-foreground">
-              <Link href="https://academy.mkety.com" className="font-medium text-primary hover:underline">Mkety Academy</Link> runs on Mkety LMS, the same learning platform available to subscribers.
+              Mkety Academy runs on Mkety LMS, the same learning platform available to subscribers. <Link href="/lms#faq" className="font-medium text-primary hover:underline">See Mkety LMS in action.</Link>
             </p>
           </div>
         </div>

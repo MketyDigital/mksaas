@@ -1,6 +1,6 @@
 const body = `# Mkety
 
-> Mkety Platform is an AI-powered software platform for building applications, AI agents, automations and digital business systems. Self-service AI, Automation and Deploy Workspaces connect projects, teams, APIs, usage, credits and billing. Mkety One bundles the standard Workspaces. SolutionHub provides reusable starting points; Mail, Media and Academy are additional products, while Enterprise & Custom extends Mkety for specialized requirements.
+> Mkety Platform is an AI-powered software platform for building applications, AI agents, automations and digital business systems. Self-service AI, Automation and Deploy Workspaces connect projects, teams, APIs, usage, credits and billing. Mkety One bundles the standard Workspaces. SolutionHub provides reusable starting points; Mail, Media, Assist and LMS are additional subscription software products; Mkety Academy uses Mkety LMS, while Enterprise & Custom extends Mkety for specialized requirements.
 
 ## Find the right next step
 - Explore public capabilities and straightforward self-service plans at https://mkety.com/pricing; ready customers can choose a plan and complete checkout there.
@@ -22,6 +22,8 @@ const body = `# Mkety
 - https://ai.mkety.com — focused Mkety AI product/console surface; Enterprise AI is separately entitled from the normal AI Workspace
 - https://app.mkety.com — authenticated Mkety Platform control plane
 - https://media.mkety.com — Mkety Media
+- https://assist.mkety.com — Mkety Assist customer conversation software
+- https://mkety.com/lms — Mkety LMS learning management software
 - https://trade.mkety.com — specialized Trading access
 - *.mkety.app — customer preview and production deployment hostnames
 
@@ -43,7 +45,10 @@ Deploy Workspace: managed web/API/serverless deployment, preview and production 
 Trading Workspace: specialized Custom/Enterprise trading automation and infrastructure.
 
 ## Mkety Mail
-Mkety Mail is separately subscribed from the normal Mkety Platform plans. Public monthly plans are Mail Starter $4.99, Mail Growth $9.99 and Mail Business $24.99, with the standard 1/3/6/12-month prepaid discount ladder. Enterprise Mail is custom. Public plans have explicit domain, mailbox, seat, shared-inbox, storage, outbound-message and Customer Update limits; self-service limits fail closed rather than creating surprise postpaid billing; customers upgrade plan or use Enterprise for more capacity. Marketing campaigns remain Coming Soon.
+Mkety Mail is separately subscribed from the normal Mkety Platform plans. Public monthly plans are Mail Starter $4.99, Mail Growth $9.99 and Mail Business $24.99, with the standard 1/3/6/12-month prepaid discount ladder. Enterprise Mail is custom. Public plans have explicit domain, mailbox, seat, shared-inbox, storage, outbound-message and Customer Update limits; self-service limits fail closed rather than creating surprise postpaid billing; customers upgrade plan or use Enterprise for more capacity.
+
+## Mkety Assist and LMS
+Mkety Assist is conversational AI and customer engagement software with business plans from $100/month and agreement-based MKredits. Mkety LMS is branded learning management software with business subscriptions from $100/month. Mkety Academy runs on Mkety LMS as a live product example. Visit the product pages for access and subscription details.
 
 ## Enterprise AI
 Enterprise AI is separately entitled from the normal AI Workspace. It is the Enterprise product layer for branded customer-facing assistants, production channels, custom domains, API/PaaS use, operator handoff, contracted usage/limits, advanced security, private/dedicated model routing, custom integrations and SLA/support terms where agreed.

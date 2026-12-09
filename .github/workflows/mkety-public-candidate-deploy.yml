@@ -371,7 +371,7 @@ jobs:
         run: |
           set -euo pipefail
           routes=(
-            '/' '/platform' '/workspaces' '/domains' '/solutions' '/academy' '/pricing' '/enterprise' '/mail' '/trust' '/infrastructure'
+            '/' '/platform' '/workspaces' '/domains' '/solutions' '/academy' '/lms' '/pricing' '/enterprise' '/mail' '/trust' '/infrastructure'
             '/about' '/docs' '/privacy' '/terms' '/contact' '/sitemap.xml' '/robots.txt' '/llms.txt'
           )
           quarantine='Next\.js SaaS AI Template|Auth\.js v5|OpenNext|Vercel|under development|\bWIP\b|github\.com/MketyDigital|MketyDigital|mksaas|origin\.mkety\.com'
@@ -443,7 +443,13 @@ jobs:
           grep -Fq 'Mail Business' /tmp/mkety-mail-page.html || { echo 'Candidate Mail page missing Mail Business.'; exit 1; }
           grep -Fq "\$24.99" /tmp/mkety-mail-page.html || { echo 'Candidate Mail page missing Mail Business price.'; exit 1; }
           grep -Fq 'Enterprise Mail' /tmp/mkety-mail-page.html || { echo 'Candidate Mail page missing Enterprise Mail.'; exit 1; }
-          grep -Fq 'Marketing' /tmp/mkety-mail-page.html || { echo 'Candidate Mail page missing Marketing Coming Soon boundary.'; exit 1; }
+          if grep -Eiq 'coming soon|production-certified|gateway certification|gateway acceptance|will ship' /tmp/mkety-mail-page.html; then
+            echo 'Candidate Mail page exposes unfinished feature language.'; exit 1
+          fi
+          fetch_candidate_page '/lms' /tmp/mkety-lms-page.html
+          grep -Fq 'Your own learning platform. Your own brand.' /tmp/mkety-lms-page.html
+          grep -Fq 'academy.mkety.com' /tmp/mkety-lms-page.html
+          grep -Fq 'Can I see Mkety LMS in action?' /tmp/mkety-lms-page.html
 
           fetch_candidate_page '/enterprise' /tmp/mkety-enterprise-page.html
           grep -Fq 'Enterprise AI' /tmp/mkety-enterprise-page.html || { echo 'Candidate Enterprise page missing Enterprise AI.'; exit 1; }
@@ -454,6 +460,8 @@ jobs:
           grep -Fq 'Custom / Enterprise' /tmp/mkety-workspaces-page.html || { echo 'Workspaces page missing Trading Custom / Enterprise positioning.'; exit 1; }
 
           fetch_candidate_page '/' /tmp/mkety-home-page.html
+          grep -Fq 'Explore Mkety Assist' /tmp/mkety-home-page.html
+          grep -Fq 'Explore Mkety LMS' /tmp/mkety-home-page.html
           if grep -Fq 'academy.mkety.com' /tmp/mkety-home-page.html; then echo 'Homepage must not bypass AI-first Academy discovery.'; exit 1; fi
 
           for image in class1.jpg class2.jpg class3.jpg class4.jpg class5.jpg; do

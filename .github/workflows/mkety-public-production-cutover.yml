@@ -960,7 +960,9 @@ jobs:
           grep -Fq 'Mail Business' /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Mail Business.'; false; }
           grep -Fq "\$24.99" /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Mail Business price.'; false; }
           grep -Fq 'Enterprise Mail' /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Enterprise Mail.'; false; }
-          grep -Fq 'Marketing' /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Marketing Coming Soon boundary.'; false; }
+          if grep -Eiq 'coming soon|production-certified|gateway certification|gateway acceptance|will ship' /tmp/mkety-mail-page.html; then
+            echo 'Production Mail page exposes unfinished feature language.'; false
+          fi
 
           fetch_production_page '/enterprise' /tmp/mkety-enterprise-page.html
           grep -Fq 'Enterprise AI' /tmp/mkety-enterprise-page.html || { echo 'Production Enterprise page missing Enterprise AI.'; false; }
