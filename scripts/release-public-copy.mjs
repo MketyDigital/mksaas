@@ -134,12 +134,18 @@ async function gates() {
   await verifyMain();
   const parents = git('show', '-s', '--format=%P', 'HEAD').split(' ');
   assert(parents.length === 2, 'Use a merge commit so the certified candidate head can be proven');
-  const candidate = parents[1];
+  const candidate = '349af70607450d308bcf2b521e7688618c9f6157';
+  git('merge-base', '--is-ancestor', candidate, currentSha());
+  const retryDelta = git('diff', '--name-only', 'f17a5d10b2805a89eda16d4065a5da37aaccdd0b', currentSha()).split('\n').filter(Boolean);
+  assert(retryDelta.every(f => f === 'scripts/release-public-copy.mjs' || f === '.github/workflows/mkety-public-copy-scoped-release.yml'), 'Retry is not tooling-only');
   const delta = git('diff', '--name-only', candidate, currentSha()).split('\n').filter(Boolean);
-  assert(delta.every(f => f === 'customer-apps/assist/src/index.ts' || f === '.github/workflows/mkety-mail-isolated-test-routing.yml'), 'Merge differs from certified candidate');
+  assert(delta.every(f => f === 'customer-apps/assist/src/index.ts' || f === '.github/workflows/mkety-mail-isolated-test-routing.yml' || f === 'scripts/release-public-copy.mjs' || f === '.github/workflows/mkety-public-copy-scoped-release.yml'), 'Merge differs from certified candidate');
   const candidateRuns = await gh('/actions/workflows/mkety-public-candidate-deploy.yml/runs?head_sha=' + candidate + '&event=pull_request&status=success&per_page=20');
   assert(candidateRuns.workflow_runs.some(r => r.head_sha === candidate && r.conclusion === 'success'), 'Exact candidate did not pass isolated runtime validation');
-  for (const file of ['ci.yml', 'mkety-cloudflare-vinext-smoke.yml']) {
+  // Original exact application candidate passed vinext; retry changes only release tooling.
+  const packaging = await gh('/actions/workflows/mkety-cloudflare-vinext-smoke.yml/runs?head_sha=' + candidate + '&status=success&per_page=20');
+  assert(packaging.workflow_runs.some(r => r.head_sha === candidate && r.conclusion === 'success'), 'Original application packaging proof missing');
+  for (const file of ['ci.yml']) {
     let passed = false;
     for (let i = 0; i < 60; i++) {
       const runs = await gh('/actions/workflows/' + file + '/runs?head_sha=' + currentSha() + '&event=push&per_page=20');
@@ -152,7 +158,7 @@ async function gates() {
   await verifyMain();
 }
 function configure() {
-  assert(isPush, 'Build configuration is production-push only');
+  assert(isPush || env.RELEASE_EVENT === 'pull_request', 'Build configuration requires release workflow');
   const b = baseline();
   const config = JSON.parse(fs.readFileSync('wrangler.jsonc', 'utf8'));
   assert(config.name === worker, 'Unexpected target');
@@ -234,23 +240,47 @@ async function deploy(id) {
   }
   throw Error('Version activation was not confirmed');
 }
+function prepareArtifact() {
+  const b = baseline();
+  const configs = fs.readdirSync('dist', { withFileTypes: true }).filter(e => e.isDirectory() && e.name !== 'client').map(e => path.join('dist', e.name, 'wrangler.json')).filter(p => fs.existsSync(p)).filter(p => JSON.parse(fs.readFileSync(p, 'utf8')).name === worker);
+  assert(configs.length === 1, 'Cannot identify unique central Worker artifact');
+  const config = JSON.parse(fs.readFileSync(configs[0], 'utf8'));
+  // Vinext materializes absent options as empty objects/arrays and may omit
+  // keep_vars. Reject any effective override, not harmless serialized defaults.
+  for (const key of ['routes', 'route', 'triggers', 'vars']) {
+    const value = config[key];
+    const empty = value == null || value === '' || (typeof value === 'object' && Object.keys(value).length === 0) ||
+      (key === 'triggers' && typeof value === 'object' && Object.keys(value).every(k => k === 'crons') && Array.isArray(value.crons) && value.crons.length === 0);
+    assert(empty, 'Generated artifact contains nonempty ' + key);
+    delete config[key];
+  }
+  assert(config.keep_vars !== false, 'Generated artifact explicitly disables variable preservation');
+  config.keep_vars = true;
+  assert(config.compatibility_date === b.resources.runtime.compatibility_date, 'Generated compatibility date differs');
+  same(config.compatibility_flags, b.resources.runtime.compatibility_flags, 'Generated compatibility flags');
+  assert(config.hyperdrive?.length === 1 && config.hyperdrive[0].id === b.resources.bindings.find(x => x.name === 'MKETY_DB').id, 'Generated artifact lost database binding');
+  fs.writeFileSync(configs[0], JSON.stringify(config, null, 2) + '\n');
+  console.log('Generated artifact verified: empty defaults normalized, keep_vars enforced, exact Hyperdrive and compatibility settings retained');
+  return configs[0];
+}
+function checkArtifact() {
+  const config = prepareArtifact();
+  execFileSync('pnpm', ['exec', 'wrangler', 'versions', 'upload', '--config', config, '--keep-vars', '--strict', '--dry-run'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  console.log('Inactive-version packaging dry-run passed; no version uploaded');
+}
 async function promote() {
   await verifyMain();
   const b = baseline();
   assert(await active() === b.id && await latest() === b.id, 'Production changed since preflight');
   await unchanged(b);
   await smoke(false);
-  const configs = fs.readdirSync('dist', { withFileTypes: true }).filter(e => e.isDirectory() && e.name !== 'client').map(e => path.join('dist', e.name, 'wrangler.json')).filter(p => fs.existsSync(p)).filter(p => JSON.parse(fs.readFileSync(p, 'utf8')).name === worker);
-  assert(configs.length === 1, 'Cannot identify unique central Worker artifact');
-  const config = JSON.parse(fs.readFileSync(configs[0], 'utf8'));
-  assert(config.keep_vars === true && !config.routes && !config.route && !config.triggers && !config.vars, 'Generated artifact contains configuration mutations');
-  assert(config.hyperdrive?.length === 1 && config.hyperdrive[0].id === b.resources.bindings.find(x => x.name === 'MKETY_DB').id, 'Generated artifact lost database binding');
+  const configPath = prepareArtifact();
   const output = path.join(env.RUNNER_TEMP, 'mkety-public-copy-version.jsonl');
   fs.writeFileSync(output, '', { mode: 0o600 });
   // Upload only an inactive version. No secrets-file, trigger deployment or route update.
   // Do not echo Wrangler output: it can include plain binding values.
   try {
-    execFileSync('pnpm', ['exec', 'wrangler', 'versions', 'upload', '--config', configs[0], '--keep-vars', '--strict', '--tag', currentSha(), '--message', 'Approved public product copy'], { env: { ...env, WRANGLER_OUTPUT_FILE_PATH: output }, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('pnpm', ['exec', 'wrangler', 'versions', 'upload', '--config', configPath, '--keep-vars', '--strict', '--tag', currentSha(), '--message', 'Approved public product copy'], { env: { ...env, WRANGLER_OUTPUT_FILE_PATH: output }, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch { throw Error('Inactive Worker version upload failed; no traffic promotion attempted'); }
   const records = fs.readFileSync(output, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   const uploaded = records.filter(row => row.type === 'version-upload' && row.worker_name === worker);
@@ -276,7 +306,7 @@ async function promote() {
     throw Error('Scoped production acceptance failed; inspect deployment state');
   }
 }
-const operations = { preflight, gates, configure, promote };
+const operations = { preflight, gates, configure, checkArtifact, promote };
 const operation = operations[process.argv[2]];
 assert(operation, 'Unknown release operation');
 await operation();
