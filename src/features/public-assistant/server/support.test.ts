@@ -19,6 +19,10 @@ describe('Mkety public support-agent behavior', () => {
     );
   });
 
+  it.each(['Mkety Assist', 'Mkety LMS', 'Mkety Mail'])('retrieves product facts for %s pricing and links', (product) => {
+    expect(planPublicSupportTools('Where can I see ' + product + ' pricing?')).toContain('get_public_product_summary');
+  });
+
   it('recognizes generic media-storage questions as Mkety product questions', () => {
     expect(planPublicSupportTools('Do you offer media storage and file hosting?')).toEqual(
       expect.arrayContaining(['search_public_docs', 'get_public_product_summary']),
