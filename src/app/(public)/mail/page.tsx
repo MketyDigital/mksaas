@@ -142,7 +142,7 @@ export default async function MketyMailPublicPage() {
   const plans = activePlans.map((active) => ({
     ...MAIL_COMMERCIAL_PLANS[active.key as MailPlanKey],
     name: active.name,
-    description: active.description,
+    description: externalClientsEnabled ? active.description : active.description.replace(/API\s*\/\s*SMTP/gi, 'API'),
     amountMinor: active.amountMinor,
   }));
 
