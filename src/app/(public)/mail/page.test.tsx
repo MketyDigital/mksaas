@@ -11,23 +11,23 @@ jest.mock('@/shared/db/request', () => ({
   },
 }));
 
-let externalClients = false;
-jest.mock('@/features/mail/server/external-clients', () => ({ mailExternalClientsEnabled: () => externalClients }));
+let mockExternalClients = false;
+jest.mock('@/features/mail/server/external-clients', () => ({ mailExternalClientsEnabled: () => mockExternalClients }));
 
 import MketyMailPublicPage from './page';
 
 describe('public Mail catalog request lifecycle', () => {
   it('shows only available public features without release-roadmap wording', async () => {
     catalog.mockResolvedValue([]);
-    externalClients = false;
+    mockExternalClients = false;
     const disabled = JSON.stringify(await MketyMailPublicPage());
     expect(disabled).not.toMatch(/coming soon|production-certified|gateway certification|will ship/i);
     expect(disabled).not.toContain('Mail apps & device setup');
-    externalClients = true;
+    mockExternalClients = true;
     const enabled = JSON.stringify(await MketyMailPublicPage());
     expect(enabled).toContain('Mail apps & device setup');
     expect(enabled).not.toMatch(/coming soon|production-certified|gateway certification|will ship/i);
-    externalClients = false;
+    mockExternalClients = false;
   });
 
   it('reads active Mail plans with a fresh database context for each page request', async () => {
