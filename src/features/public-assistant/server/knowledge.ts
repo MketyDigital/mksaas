@@ -134,6 +134,36 @@ export async function getPublicProductKnowledge(product: string) {
     };
   }
 
+  if (/\b(mkety assist|assist mkety com|assist)\b/.test(normalized)) {
+    return {
+      key: 'assist',
+      title: 'Mkety Assist',
+      summary: 'Subscription software for customer conversations, business knowledge, supported Telegram messaging, follow-ups, human handoff and branded workspaces.',
+      path: 'https://assist.mkety.com',
+      commercialModel: 'Business plans from $100/month, with agreement-based MKredits and capabilities. Request a workspace or demo via /contact.',
+    };
+  }
+
+  if (/\b(lms|learning management)\b/.test(normalized)) {
+    return {
+      key: 'lms',
+      title: 'Mkety LMS',
+      summary: 'Subscription-based learning management software for branded learning environments, courses, learners, assessments, certificates and protected media. Mkety Academy runs on Mkety LMS as a live example.',
+      path: '/lms',
+      commercialModel: 'Business subscriptions from $100/month. Plan allowances apply; request a subscription via /contact.',
+    };
+  }
+
+  if (/\b(mkety mail|mail mkety com|business email|shared inbox|transactional email|mail)\b/.test(normalized)) {
+    return {
+      key: 'mail',
+      title: 'Mkety Mail',
+      summary: 'Business email software with mailboxes, aliases, forwarding, shared inboxes, Customer Updates, transactional email and delivery analytics.',
+      path: '/mail',
+      commercialModel: 'Separate Mail subscriptions. See /mail for published plans, prices and allowances; existing customers access https://mail.mkety.com.',
+    };
+  }
+
   if (normalized.includes('trading')) {
     const homepage = await getPublishedHomepageContent();
     const trading = homepage.workspaces.items.find((item) => item.key === 'trading');
