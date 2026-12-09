@@ -65,6 +65,9 @@ export function resolvePublicRoute(destination: string): { label: string; path: 
   ) {
     return { label: 'Mkety Media', path: 'https://media.mkety.com' };
   }
+  if (/\b(mkety assist|assist mkety com|assist)\b/.test(normalized)) return { label: 'Mkety Assist', path: 'https://assist.mkety.com' };
+  if (/\b(lms|learning management)\b/.test(normalized)) return { label: 'Mkety LMS', path: '/lms' };
+  if (/\b(mkety mail|mail mkety com|business email|shared inbox|transactional email|mail)\b/.test(normalized)) return { label: 'Mkety Mail', path: '/mail' };
   const alias = Object.entries(ROUTE_ALIASES)
     .sort(([a], [b]) => b.length - a.length)
     .find(([key]) => normalized === key || normalized.includes(key));
