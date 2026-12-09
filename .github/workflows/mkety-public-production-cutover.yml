@@ -960,7 +960,33 @@ jobs:
           grep -Fq 'Mail Business' /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Mail Business.'; false; }
           grep -Fq "\$24.99" /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Mail Business price.'; false; }
           grep -Fq 'Enterprise Mail' /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Enterprise Mail.'; false; }
-          grep -Fq 'Marketing' /tmp/mkety-mail-page.html || { echo 'Production Mail page missing Marketing Coming Soon boundary.'; false; }
+          python3 <<'PY'
+          from html.parser import HTMLParser
+          import re
+          class VisibleText(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.hidden = 0
+                  self.parts = []
+              def handle_starttag(self, tag, attrs):
+                  if tag in ('script', 'style', 'template'):
+                      self.hidden += 1
+              def handle_endtag(self, tag):
+                  if tag in ('script', 'style', 'template') and self.hidden:
+                      self.hidden -= 1
+              def handle_data(self, data):
+                  if not self.hidden:
+                      self.parts.append(data)
+          parser = VisibleText()
+          with open('/tmp/mkety-mail-page.html', encoding='utf-8', errors='replace') as source:
+              parser.feed(source.read())
+          visible = ' '.join(parser.parts)
+          match = re.search(r'coming\s+soon|production-certified|gateway certification|gateway acceptance|will ship', visible, re.I)
+          if match:
+              raise SystemExit('Production Mail page exposes unfinished visible wording: ' + match.group(0))
+          if 'Secure business communication, built into Mkety Mail.' not in visible:
+              raise SystemExit('Production Mail page missing revised product copy')
+          PY
 
           fetch_production_page '/enterprise' /tmp/mkety-enterprise-page.html
           grep -Fq 'Enterprise AI' /tmp/mkety-enterprise-page.html || { echo 'Production Enterprise page missing Enterprise AI.'; false; }

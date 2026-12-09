@@ -20,6 +20,12 @@ describe('Public Mkety AI support tools', () => {
     expect(resolvePublicRoute('media storage')).toEqual({ label: 'Mkety Media', path: 'https://media.mkety.com' });
   });
 
+  it('resolves standalone product routes without confusing LMS with Academy', () => {
+    expect(resolvePublicRoute('Mkety Assist')).toEqual({ label: 'Mkety Assist', path: 'https://assist.mkety.com' });
+    expect(resolvePublicRoute('Mkety LMS')).toEqual({ label: 'Mkety LMS', path: '/lms' });
+    expect(resolvePublicRoute('Mkety Mail')).toEqual({ label: 'Mkety Mail', path: '/mail' });
+  });
+
   it('does not invent a private/internal route for an unknown destination', () => {
     expect(resolvePublicRoute('admin billing database')).toBeNull();
   });

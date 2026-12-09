@@ -11,7 +11,6 @@ import {
   KeyRound,
   LockKeyhole,
   Mail,
-  MessagesSquare,
   ServerCog,
   ShieldCheck,
   Smartphone,
@@ -71,7 +70,7 @@ const productFeatures = [
     Icon: Code2,
     items: [
       'Send application and website email through the Mkety Mail developer API.',
-      'Use the transactional REST API today; SMTP is available only after the dedicated gateway is production-certified.',
+      'Integrate transactional messages into your applications through the REST API.',
       'Create scoped Mkety Mail API credentials without exposing underlying infrastructure credentials.',
       'Receive signed delivery, deferred, bounce, failure, rejection and complaint events through webhooks.',
     ],
@@ -80,9 +79,9 @@ const productFeatures = [
     title: 'Mail apps & device setup',
     Icon: Smartphone,
     items: [
-      'External IMAP/SMTP mail-client access is available only after the dedicated gateway passes production acceptance.',
-      'Autoconfiguration and autodiscover remain disabled until external-client gateway acceptance.',
-      'Mkety publishes IMAP/SMTP connection details only after the gateway is production-certified.',
+      'Connect supported external mail clients using IMAP and SMTP.',
+      'Use published connection settings for compatible mail applications.',
+      'Manage app-specific credentials for supported devices.',
       'App credentials can be revoked independently without changing your main Mkety login.',
     ],
   },
@@ -133,7 +132,7 @@ const trustFeatures = [
     title: 'Auditable commercial controls',
     Icon: Database,
     description:
-      'Mail access comes from verified Mkety Billing settlement and the workspace.mail entitlement. Browser return pages never grant access by themselves, and important operations are auditable.',
+      'Manage your Mail subscription and authorized team access through your Mkety account, with verified billing and auditable operations.',
   },
 ];
 
@@ -143,7 +142,7 @@ export default async function MketyMailPublicPage() {
   const plans = activePlans.map((active) => ({
     ...MAIL_COMMERCIAL_PLANS[active.key as MailPlanKey],
     name: active.name,
-    description: active.description,
+    description: externalClientsEnabled ? active.description : active.description.replace(/API\s*\/\s*SMTP/gi, 'API'),
     amountMinor: active.amountMinor,
   }));
 
@@ -160,7 +159,6 @@ export default async function MketyMailPublicPage() {
         <p className="mx-auto mt-6 max-w-3xl text-lg leading-8 text-muted-foreground">
           Run branded business inboxes on your own domain, shared support and sales inboxes, customer updates,
           transactional application email, delivery analytics and domain controls with one Mkety account and clear commercial limits.
-          External mail-client access will be enabled only after the dedicated gateway is production-certified.
         </p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <a href="#mail-plans" className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-3 font-semibold text-primary-foreground">
@@ -185,7 +183,7 @@ export default async function MketyMailPublicPage() {
           </p>
         </div>
         <div className="mt-10 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {productFeatures.map(({ title, Icon, items }) => (
+          {productFeatures.filter(({ Icon }) => Icon !== Smartphone || externalClientsEnabled).map(({ title, Icon, items }) => (
             <article className="rounded-2xl border bg-card p-6" key={title}>
               <Icon className="h-6 w-6 text-primary" />
               <h3 className="mt-4 text-lg font-semibold">{title}</h3>
@@ -218,7 +216,7 @@ export default async function MketyMailPublicPage() {
               ['Inbox', 'Day-to-day person-to-person business email.'],
               ['Shared inbox', 'Team-owned conversations for support, sales, orders and operations.'],
               ['Customer Updates', 'Service and business updates to existing customers within approved recipient and quota limits.'],
-              ['Transactional', 'Application-generated messages through API/SMTP, templates and signed webhooks.'],
+              ['Transactional', externalClientsEnabled ? 'Application-generated messages through API/SMTP, templates and signed webhooks.' : 'Application-generated messages through the API, templates and signed webhooks.'],
             ].map(([title, description]) => (
               <div className="rounded-xl border bg-background p-4" key={title}>
                 <p className="font-semibold">{title}</p>
@@ -232,7 +230,7 @@ export default async function MketyMailPublicPage() {
       <section className="mt-20">
         <div className="max-w-3xl">
           <p className="text-sm font-semibold uppercase tracking-[0.2em] text-primary">Trust & security</p>
-          <h2 className="mt-3 text-3xl font-bold tracking-tight">Mkety controls the product boundary. Infrastructure credentials stay behind it.</h2>
+          <h2 className="mt-3 text-3xl font-bold tracking-tight">Secure business communication, built into Mkety Mail.</h2>
           <p className="mt-4 text-muted-foreground">
             Mkety Mail uses managed edge, routing, queueing, storage and delivery infrastructure behind Mkety-owned controls.
             Customers interact with Mkety domains, credentials, dashboards and APIs rather than provider consoles or provider secrets.
@@ -279,7 +277,7 @@ export default async function MketyMailPublicPage() {
                   <li>{limits.customerUpdateDeliveriesPerMonth.toLocaleString()} Customer Update deliveries / month</li>
                   <li>Up to {limits.maxRecipientsPerCustomerUpdate.toLocaleString()} recipients per Customer Update</li>
                   <li>Inbox, aliases, forwarding, templates, API access, webhooks and analytics</li>
-                  <li>{externalClientsEnabled?'Secure app-password and mail-client setup':'Mail-client access after gateway certification'}</li>
+                  {externalClientsEnabled && <li>Secure app-password and mail-client setup</li>}
                 </ul>
                 <div className="mt-8 grid gap-2">
                   <Link className="inline-flex justify-center rounded-xl bg-primary px-5 py-3 font-semibold text-primary-foreground" href={`/signup?plan=${plan.key}`}>
@@ -298,7 +296,7 @@ export default async function MketyMailPublicPage() {
           <div className="rounded-2xl border bg-muted/30 p-6">
             <p className="font-semibold">Clear limits instead of surprise overage</p>
             <p className="mt-2 text-sm text-muted-foreground">
-              When a self-service commercial limit is reached, protected operations fail closed. Upgrade to a higher Mail plan or
+              When you reach your plan limits, upgrade to a higher Mail plan or
               discuss Enterprise Mail for more capacity. Safety, reputation and provider limits may remain stricter than commercial quota.
             </p>
           </div>
@@ -315,22 +313,13 @@ export default async function MketyMailPublicPage() {
         </div>
       </section>
 
-      <section className="mt-20 grid gap-5 md:grid-cols-2">
-        <div className="rounded-2xl border p-6">
-          <MessagesSquare className="h-6 w-6 text-primary" />
-          <h2 className="mt-4 text-xl font-semibold">Marketing — coming soon</h2>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Newsletters, promotions, audience segmentation, campaign automation and marketing-specific reporting will ship through a
-            dedicated Mkety marketing engine. They are intentionally separated from core inbox and transactional sending so marketing
-            permissions, consent, unsubscribe and reputation controls can be handled correctly.
-          </p>
-        </div>
+      <section className="mt-20">
         <div className="rounded-2xl border p-6">
           <Webhook className="h-6 w-6 text-primary" />
           <h2 className="mt-4 text-xl font-semibold">Built to connect</h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Mkety Mail is designed to work with websites, applications, automations and external mail clients through Mkety APIs,
-            signed webhooks, product integrations and SMTP/IMAP only after that dedicated gateway is production-certified, while preserving tenant and credential boundaries.
+            Connect Mkety Mail with websites, applications and automations through Mkety APIs, signed webhooks and product integrations.
+            {externalClientsEnabled && ' Connect supported external mail clients through IMAP and SMTP.'}
           </p>
         </div>
       </section>

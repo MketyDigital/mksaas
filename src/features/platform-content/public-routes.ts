@@ -11,6 +11,7 @@ export const MKETY_PUBLIC_ROUTES = [
   { path: '/platform', key: 'platform', label: 'Platform', sitemap: true, priority: 0.9 },
   { path: '/workspaces', key: 'workspaces', label: 'Workspaces', sitemap: true, priority: 0.9 },
   { path: '/solutions', key: 'solutions', label: 'SolutionHub', sitemap: true, priority: 0.9 },
+  { path: '/lms', key: 'lms', label: 'Mkety LMS', sitemap: true, priority: 0.8 },
   { path: '/academy', key: 'academy', label: 'Academy', sitemap: true, priority: 0.8 },
   { path: '/pricing', key: 'pricing', label: 'Pricing', sitemap: true, priority: 0.8 },
   { path: '/enterprise', key: 'enterprise', label: 'Enterprise', sitemap: true, priority: 0.8 },
