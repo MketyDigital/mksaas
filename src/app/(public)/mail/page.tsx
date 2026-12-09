@@ -80,8 +80,8 @@ const productFeatures = [
     Icon: Smartphone,
     items: [
       'Connect supported external mail clients using IMAP and SMTP.',
-      'Use published connection settings for compatible mail applications.'
-      'Manage app-specific credentials for supported devices.'
+      'Use published connection settings for compatible mail applications.',
+      'Manage app-specific credentials for supported devices.',
       'App credentials can be revoked independently without changing your main Mkety login.',
     ],
   },
