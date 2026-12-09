@@ -43,6 +43,9 @@ function inferPublicRouteDestination(message: string) {
   const normalized = message.toLowerCase();
   const candidates: Array<[RegExp, string]> = [
     [/\b(mkety media|media\.mkety\.com|media storage|media delivery|file storage|file hosting|image hosting|video hosting)\b/, 'media'],
+    [/\b(mkety assist|assist\.mkety\.com)\b/, 'assist'],
+    [/\b(lms|learning management)\b/, 'lms'],
+    [/\b(mkety mail|mail\.mkety\.com|business email|shared inbox|transactional email)\b/, 'mail'],
     [/\b(docs?|documentation)\b/, 'docs'],
     [/\b(price|pricing|plans?|billing|credits?)\b/, 'pricing'],
     [/\b(academy|training|education)\b/, 'academy'],
@@ -115,6 +118,7 @@ const PRICING_REQUEST_PATTERN = /\b(price|pricing|plan|plans|cost|billing|subscr
 const ACADEMY_ACCESS_PATTERN = /\b(academy|training|education)\b/i;
 const MEDIA_REQUEST_PATTERN = /\b(mkety media|media\.mkety\.com|media storage|media delivery|file storage|file hosting|image hosting|video hosting)\b/i;
 const MEDIA_DESTINATION_REQUEST_PATTERN = /\b(where|access|open|visit|go to|link|website|url|products?|features?|plans?|pricing|signup|sign up|join)\b/i;
+const STANDALONE_PRODUCT_PATTERN = /\b(mkety assist|assist\.mkety\.com|mkety lms|lms|learning management|mkety mail|mail\.mkety\.com|business email|shared inbox|transactional email|mkety media|media\.mkety\.com|media storage|media delivery|file storage|file hosting|image hosting|video hosting|mkety trading|trade\.mkety\.com)\b/i;
 const ACCESS_REQUEST_PATTERN = /\b(where|access|open|visit|go to|link|website|url)\b/i;
 
 function normalizeMoneyLabel(value: string) {
@@ -124,7 +128,7 @@ function normalizeMoneyLabel(value: string) {
 async function ensureCriticalPublicFacts(message: string, answer: string) {
   const additions: string[] = [];
 
-  if (PRICING_REQUEST_PATTERN.test(message)) {
+  if (PRICING_REQUEST_PATTERN.test(message) && !STANDALONE_PRODUCT_PATTERN.test(message)) {
     const plans = (await getPublicPricingKnowledge()).filter((plan) => plan.key !== 'enterprise');
     const missing = plans.filter((plan) => {
       const price = normalizeMoneyLabel(plan.priceLabel);
@@ -142,6 +146,7 @@ async function ensureCriticalPublicFacts(message: string, answer: string) {
 
   if (
     ACADEMY_ACCESS_PATTERN.test(message) &&
+    !/\b(lms|learning management)\b/i.test(message) &&
     ACCESS_REQUEST_PATTERN.test(message) &&
     !/academy\.mkety\.com/i.test(answer)
   ) {
