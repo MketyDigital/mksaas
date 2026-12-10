@@ -1,0 +1,38 @@
+import { CloudflarePagesApiTransport } from '../src/features/deploy/server/providers/cloudflare-pages';
+import { parseStaticSiteArtifact } from '../src/features/deploy/server/providers/static-site-artifact';
+
+const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? '';
+const apiToken = process.env.CLOUDFLARE_API_TOKEN ?? '';
+const runId = process.env.GITHUB_RUN_ID ?? '';
+
+if (!accountId || !apiToken || !/^\d{1,20}$/.test(runId)) {
+  throw new Error('Cloudflare Pages smoke requires account credentials and a GitHub Actions run id.');
+}
+
+const projectName = `mkety-pages-smoke-${runId}`;
+const marker = `Mkety Pages provider smoke ${runId}`;
+const transport = new CloudflarePagesApiTransport({ accountId, apiToken });
+const artifact = parseStaticSiteArtifact({
+  files: [
+    {
+      path: 'index.html',
+      content: `<!doctype html><meta charset="utf-8"><title>Pages smoke</title><h1>${marker}</h1>`,
+      contentType: 'text/html; charset=utf-8',
+    },
+  ],
+});
+
+let deploymentUrl = '';
+try {
+  const deployment = await transport.deploy({ projectName, artifact, releaseRef: marker });
+  deploymentUrl = deployment.url;
+  const response = await fetch(deployment.url, { redirect: 'error' });
+  const html = await response.text();
+  if (!response.ok || !html.includes(marker)) {
+    throw new Error('Cloudflare Pages smoke could not verify the deployed test page.');
+  }
+  console.log(`Cloudflare Pages smoke passed: ${deployment.url}`);
+} finally {
+  await transport.deleteProject(projectName);
+  console.log(`Removed temporary Pages project ${projectName}${deploymentUrl ? ` (${deploymentUrl})` : ''}.`);
+}

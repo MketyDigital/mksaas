@@ -157,4 +157,15 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
     }
     throw new Error('Cloudflare Pages production deployment did not finish in time.');
   }
+
+  async deleteProject(projectName: string) {
+    if (!/^[a-z0-9][a-z0-9-]{1,56}[a-z0-9]$/.test(projectName)) {
+      throw new Error('Static site project name is invalid.');
+    }
+    await this.request<unknown>(
+      this.path(`/projects/${encodeURIComponent(projectName)}`),
+      { method: 'DELETE' },
+      { allowNotFound: true },
+    );
+  }
 }
