@@ -4,13 +4,18 @@ const accountId = 'a'.repeat(32);
 const artifact = {
   files: [{ path: 'index.html', content: '<h1>Hello</h1>', contentType: 'text/html; charset=utf-8' }],
 };
-const ok = (result: unknown, status = 200) => new Response(JSON.stringify({ success: true, result }), { status });
+const ok = (result: unknown, status = 200) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => ({ success: status >= 200 && status < 300, result }),
+  }) as Response;
 
 describe('Cloudflare Pages API transport', () => {
   it('creates a Pages project, uploads missing assets, and deploys the production manifest', async () => {
     const fetcher = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValueOnce(new Response('{}', { status: 404 }))
+      .mockResolvedValueOnce(ok({}, 404))
       .mockResolvedValueOnce(ok({ name: 'mkety-acme-site', production_branch: 'main' }))
       .mockResolvedValueOnce(ok({ jwt: 'upload-jwt' }))
       .mockResolvedValueOnce(ok(['4b214a5d71afee6f818a599f43db3e56']))
@@ -53,7 +58,7 @@ describe('Cloudflare Pages API transport', () => {
     const failing = new CloudflarePagesApiTransport({
       accountId,
       apiToken: 'opaque',
-      fetcher: async () => new Response('{}', { status: 403 }),
+      fetcher: async () => ok({}, 403),
     });
     await expect(failing.deploy({ projectName: 'mkety-acme-site', artifact, releaseRef: 'r1' })).rejects.toThrow(
       /Cloudflare Pages deployment failed/,

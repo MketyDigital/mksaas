@@ -67,6 +67,20 @@ describe('AI Studio app builder', () => {
   });
 
   it('directs users without Deploy entitlement to the Deploy workspace', () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        answer: 'I drafted a small page.',
+        appProposal: {
+          name: 'Support Portal',
+          description: 'A simple help page.',
+          html: '<h1>Help</h1>',
+          artifact: {
+            files: [{ path: 'index.html', content: '<h1>Help</h1>', contentType: 'text/html; charset=utf-8' }],
+          },
+        },
+      }),
+    }) as jest.Mock;
     render(
       <AiStudioClient
         canCreateAgents
@@ -77,6 +91,11 @@ describe('AI Studio app builder', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('tab', { name: /Build a small app/i }));
+    fireEvent.change(screen.getByLabelText('Message Mkety AI'), { target: { value: 'Build a help page.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Support Portal')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Publish with Deploy/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open Deploy workspace' })).toHaveAttribute(
       'href',

@@ -84,7 +84,7 @@ describe('project AI Studio route', () => {
         actorUserId: 'user-1',
         taskClass: 'smart',
         maxOutputTokens: 1_200,
-        system: expect.stringContaining('Do not call tools'),
+        system: expect.stringContaining('Only call prepare_agent_draft when the user explicitly asks'),
       }),
     );
     expect(mockedRunCentralAi.mock.calls[0]?.[0]).not.toHaveProperty('tools');
