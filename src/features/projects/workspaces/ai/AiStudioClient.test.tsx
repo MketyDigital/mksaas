@@ -66,7 +66,7 @@ describe('AI Studio app builder', () => {
     await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
   });
 
-  it('directs users without Deploy entitlement to the Deploy workspace', () => {
+  it('directs users without Deploy entitlement to the Deploy workspace', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
