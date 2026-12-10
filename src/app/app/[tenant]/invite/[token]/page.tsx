@@ -2,7 +2,7 @@
  * Invite Acceptance Page
  *
  * Validates an invite token and redirects to sign-in if needed,
- * or directly to onboarding if already authenticated.
+ * or to the workspace if already authenticated.
  */
 
 import { XCircle } from 'lucide-react';
@@ -11,6 +11,7 @@ import { redirect } from 'next/navigation';
 
 import { acceptInvite, validateInviteToken } from '@/features/admin/services/invite-service';
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
+import { withRequestDatabase } from '@/shared/db/request';
 import { auth } from '@/shared/lib/auth';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
@@ -19,6 +20,10 @@ interface InvitePageProps {
 }
 
 export default async function InvitePage({ params }: InvitePageProps) {
+  return withRequestDatabase(() => renderInvitePage({ params }));
+}
+
+async function renderInvitePage({ params }: InvitePageProps) {
   const { tenant: tenantSlug, token } = await params;
 
   // Verify tenant exists
@@ -51,8 +56,8 @@ export default async function InvitePage({ params }: InvitePageProps) {
 
   if (!session?.user?.id) {
     // Not authenticated - redirect to sign in with callback
-    const callbackUrl = encodeURIComponent(`/app/${tenantSlug}/invite/${token}`);
-    redirect(`/login?callbackUrl=${callbackUrl}&invite_email=${encodeURIComponent(inviteData.email)}`);
+    const returnTo = encodeURIComponent(`/app/${tenantSlug}/invite/${token}`);
+    redirect(`/login?returnTo=${returnTo}`);
   }
 
   // Verify email matches
@@ -78,8 +83,8 @@ export default async function InvitePage({ params }: InvitePageProps) {
     );
   }
 
-  // Success - redirect to onboarding
-  redirect(`/app/${tenantSlug}/onboarding/cv`);
+  // The workspace is available after membership is established.
+  redirect(`/app/${tenantSlug}`);
 }
 
 // Error component

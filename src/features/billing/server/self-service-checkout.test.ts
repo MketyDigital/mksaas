@@ -48,6 +48,23 @@ function adapter(overrides: Partial<BillingGatewayAdapter> = {}): BillingGateway
 }
 
 describe('createSelfServiceCheckout', () => {
+  it('resumes an existing matching checkout without creating another provider payment', async () => {
+    const repo = repository();
+    repo.prepareCheckout = jest.fn().mockResolvedValue({
+      checkoutId: 'checkout-1', tenantId: 'tenant-1', subscriptionId: 'subscription-1',
+      billingPeriodId: 'period-1', amountExpectedMinor: 4842n, currency: 'USD',
+      resumeUrl: 'https://pay.example/existing',
+    });
+    const createCheckout = jest.fn();
+    const result = await createSelfServiceCheckout(repo, adapter({ createCheckout }), {
+      tenantId: 'tenant-1', planKey: 'ai-workspace', termKey: '3m',
+      returnUrl: 'https://mkety.com/payment/success', cancelUrl: 'https://mkety.com/payment/cancelled',
+    });
+    expect(result.checkoutUrl).toBe('https://pay.example/existing');
+    expect(createCheckout).not.toHaveBeenCalled();
+    expect(repo.ready).not.toHaveBeenCalled();
+  });
+
   it('uses the server-owned billing amount and persists the provider redirect', async () => {
     const repo = repository();
     const gateway = adapter();

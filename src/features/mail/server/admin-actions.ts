@@ -1,8 +1,9 @@
 'use server';
 
-import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lte, or } from 'drizzle-orm';
 
 import { revalidatePath } from 'next/cache';
+import { deliverTenantInvitation } from '@/features/admin/services/invitation-mail';
 import { seedSelfServiceBillingCatalog } from '@/features/billing/server/catalog-seed';
 import { formatUsdMinorUnits, parseUsdAmountToMinorUnits } from '@/features/enterprise-checkout/domain';
 import { enterpriseCheckoutService } from '@/features/enterprise-checkout/server/service';
@@ -23,10 +24,10 @@ import {
   mailEnterpriseOffers,
   mailMailboxes,
   mailWorkspaces,
+  roles,
   tenantEntitlementOverrides,
-  tenantMemberships,
+  tenantInvitations,
   tenants,
-  users,
 } from '@/shared/db/schema';
 import { withServerActionDatabase } from '@/shared/db/server-action';
 import { requirePermission } from '@/shared/lib/permissions';
@@ -420,6 +421,13 @@ export interface MailEnterpriseOfferPaymentLink {
   redirectUrl: string;
   status: 'checkout_created' | 'awaiting_confirmation';
   notificationQueued: boolean;
+  workspaceInvitation?: { queued: boolean; url?: string };
+}
+
+class MailOfferSetupError extends Error {
+  constructor(readonly workspaceId: string, readonly workspaceSlug: string, readonly invitationUrl?: string) {
+    super('Mail offer setup requires operator review.');
+  }
 }
 
 async function createMailEnterpriseOfferPaymentLinkImpl(
@@ -436,11 +444,16 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
   if (provider !== 'flutterwave' && provider !== 'kora') {
     throw new Error('Mail Enterprise checkout supports Flutterwave or Kora only.');
   }
-  const tenant = await db.query.tenants.findFirst({
-    where: eq(tenants.id, targetTenantId),
-    columns: { id: true, slug: true, name: true },
+  const newWorkspace = targetTenantId === 'new';
+  const newWorkspaceName = String(formData.get('newWorkspaceName') ?? '').trim();
+  const ownerEmail = String(formData.get('workspaceOwnerEmail') ?? '').trim().toLowerCase();
+  if (newWorkspace && (newWorkspaceName.length < 2 || newWorkspaceName.length > 160 || ownerEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail))) {
+    throw new Error('Enter a workspace name and a valid workspace owner email.');
+  }
+  let tenant = newWorkspace ? null : await db.query.tenants.findFirst({
+    where: eq(tenants.id, targetTenantId), columns: { id: true, slug: true, name: true },
   });
-  if (!tenant || tenant.id === getFirstPartyMailTenantId() || tenant.slug === 'mkety-ops') {
+  if (!newWorkspace && (!tenant || tenant.id === getFirstPartyMailTenantId() || tenant.slug === 'mkety-ops')) {
     throw new Error('Select an eligible customer workspace for the Mail offer.');
   }
 
@@ -455,7 +468,7 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
     maxRecipientsPerCustomerUpdate: Number(formData.get('maxRecipientsPerCustomerUpdate')),
   };
   const offerInput = parseMailEnterpriseOfferInput({
-    tenantId: tenant.id,
+    tenantId: tenant?.id ?? '00000000-0000-0000-0000-000000000000',
     name,
     description: String(formData.get('description') ?? ''),
     amountMinor,
@@ -464,34 +477,47 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
   });
   const fullName = String(formData.get('customerName') ?? '').trim();
   const email = String(formData.get('customerEmail') ?? '').trim().toLowerCase();
-  const companyName = String(formData.get('companyName') ?? '').trim() || tenant.name;
   if (fullName.length < 2 || fullName.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Enter the customer billing contact name and a valid email address.');
   }
-  const [customerMember] = await db.select({ userId: users.id })
-    .from(tenantMemberships)
-    .innerJoin(users, eq(users.id, tenantMemberships.userId))
-    .where(and(
-      eq(tenantMemberships.tenantId, tenant.id),
-      sql`lower(${users.email}) = ${email}`,
-      isNotNull(users.emailVerified),
-    ))
-    .limit(1);
-  if (!customerMember) {
-    throw new Error('The billing contact must have a verified account in this workspace. Invite them first, then issue the payment link.');
+  let workspaceInvitation: MailEnterpriseOfferPaymentLink['workspaceInvitation'];
+  if (newWorkspace) {
+    const slugBase = newWorkspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 70) || 'customer';
+    const slug = `${slugBase}-${crypto.randomUUID().slice(0, 8)}`;
+    const token = `${crypto.randomUUID().replaceAll('-', '')}${crypto.randomUUID().replaceAll('-', '')}`;
+    const expiresAt = new Date(Date.now() + 7 * 86_400_000);
+    const created = await db.transaction(async (tx) => {
+      const [workspace] = await tx.insert(tenants).values({ name: newWorkspaceName, slug }).returning({ id: tenants.id, slug: tenants.slug, name: tenants.name });
+      const [role] = await tx.insert(roles).values({ tenantId: workspace.id, name: 'Admin', slug: 'admin', description: 'Full workspace administration access', isSystem: true }).returning({ id: roles.id });
+      const [invite] = await tx.insert(tenantInvitations).values({ tenantId: workspace.id, email: ownerEmail, token, role: 'admin', roleId: role.id, expiresAt, invitedByUserId: actor.userId }).returning({ id: tenantInvitations.id });
+      await tx.insert(auditEvents).values({ tenantId: workspace.id, action: 'mail.enterprise_workspace.created', entityType: 'tenant', entityId: workspace.id, metadata: { actorUserId: actor.userId, invitationId: invite.id } });
+      return { workspace, invite };
+    });
+    tenant = created.workspace;
+    const inviteUrl = `https://app.mkety.com/app/${encodeURIComponent(slug)}/invite/${token}`;
+    const delivery = await deliverTenantInvitation(newWorkspaceName, { id: created.invite.id, email: ownerEmail, token, firstName: null, message: null, expiresAt, inviteUrl }, sendPlatformMail);
+    workspaceInvitation = { queued: delivery === 'queued', ...(delivery === 'pending' ? { url: inviteUrl } : {}) };
+    revalidatePath(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
   }
+  if (!tenant) throw new Error('Select an eligible customer workspace for the Mail offer.');
+  const targetTenant = tenant;
+  const companyName = String(formData.get('companyName') ?? '').trim() || targetTenant.name;
+  // The payer can be a billing contact outside the workspace. The offer and
+  // the resulting entitlement remain bound to the selected customer tenant.
 
   const now = new Date();
-  const offer = await db.transaction(async (tx) => {
+  let offer: { id: string } | undefined;
+  try {
+  offer = await db.transaction(async (tx) => {
     const [lockedTenant] = await tx.select({ id: tenants.id })
       .from(tenants)
-      .where(eq(tenants.id, tenant.id))
+      .where(eq(tenants.id, targetTenant.id))
       .for('update')
       .limit(1);
     if (!lockedTenant) throw new Error('Select an eligible customer workspace for the Mail offer.');
 
     await tx.update(mailEnterpriseOffers).set({ status: 'expired', updatedAt: now }).where(and(
-      eq(mailEnterpriseOffers.tenantId, tenant.id),
+      eq(mailEnterpriseOffers.tenantId, targetTenant.id),
       eq(mailEnterpriseOffers.status, 'active'),
       isNotNull(mailEnterpriseOffers.endsAt),
       lte(mailEnterpriseOffers.endsAt, now),
@@ -500,7 +526,7 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
     const [existingOffer] = await tx.select({ id: mailEnterpriseOffers.id })
       .from(mailEnterpriseOffers)
       .where(and(
-        eq(mailEnterpriseOffers.tenantId, tenant.id),
+        eq(mailEnterpriseOffers.tenantId, targetTenant.id),
         or(
           eq(mailEnterpriseOffers.status, 'draft'),
           eq(mailEnterpriseOffers.status, 'awaiting_payment'),
@@ -514,12 +540,12 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
 
     const [workspace] = await tx.select({ status: mailWorkspaces.status })
       .from(mailWorkspaces)
-      .where(eq(mailWorkspaces.tenantId, tenant.id))
+      .where(eq(mailWorkspaces.tenantId, targetTenant.id))
       .limit(1);
     if (workspace?.status === 'suspended') throw new Error('A suspended Mail workspace cannot receive a new offer.');
 
     const [created] = await tx.insert(mailEnterpriseOffers).values({
-      tenantId: tenant.id,
+      tenantId: targetTenant.id,
       name: offerInput.name,
       description: offerInput.description,
       amountMinor: offerInput.amountMinor,
@@ -533,52 +559,53 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
     return created;
   });
 
-  try {
     const checkout = await enterpriseCheckoutService.createEnterpriseCheckout({
       fullName,
       companyName,
       email,
       scopeId: 'mail',
       projectName: offerInput.name,
-      projectDescription: offerInput.description ?? `Mkety Mail Enterprise offer for ${tenant.name}.`,
+      projectDescription: offerInput.description ?? `Mkety Mail Enterprise offer for ${targetTenant.name}.`,
       amount: formatUsdMinorUnits(offerInput.amountMinor),
       currency: 'USD',
       provider,
     }, {
-      idempotencyKey: `mail-offer-${offer.id}`,
+      idempotencyKey: `mail-offer-${offer!.id}`,
       mailEnterpriseOfferId: offer.id,
-      mailEnterpriseTenantId: tenant.id,
+      mailEnterpriseTenantId: targetTenant.id,
       onOrderCreated: async (orderId) => {
-        const [associated] = await db.update(mailEnterpriseOffers).set({
-          orderId,
-          status: 'awaiting_payment',
-          updatedAt: new Date(),
-        }).where(and(
-          eq(mailEnterpriseOffers.id, offer.id),
-          eq(mailEnterpriseOffers.status, 'draft'),
-          isNull(mailEnterpriseOffers.orderId),
-        )).returning({ id: mailEnterpriseOffers.id });
-        if (!associated) throw new Error('Mail Enterprise offer could not be linked to its payment order.');
+        await db.transaction(async (tx) => {
+          const [associated] = await tx.update(mailEnterpriseOffers).set({
+            orderId,
+            status: 'awaiting_payment',
+            updatedAt: new Date(),
+          }).where(and(
+            eq(mailEnterpriseOffers.id, offer!.id),
+            eq(mailEnterpriseOffers.status, 'draft'),
+            isNull(mailEnterpriseOffers.orderId),
+          )).returning({ id: mailEnterpriseOffers.id });
+          if (!associated) throw new Error('Mail Enterprise offer could not be linked to its payment order.');
+          await tx.insert(auditEvents).values({
+            tenantId: targetTenant.id,
+            action: 'mail.enterprise_offer.checkout_started',
+            entityType: 'mail_enterprise_offer',
+            entityId: offer!.id,
+            changes: { status: 'awaiting_payment', amountMinor: offerInput.amountMinor.toString(), currency: 'USD', termDays: offerInput.termDays },
+            metadata: { actorUserId: actor.userId, targetTenantId: targetTenant.id, orderId, provider },
+          });
+        });
       },
       onCheckoutFailed: async (orderId) => {
         const [cancelled] = await db.update(mailEnterpriseOffers).set({
           status: 'cancelled',
           updatedAt: new Date(),
         }).where(and(
-          eq(mailEnterpriseOffers.id, offer.id),
+          eq(mailEnterpriseOffers.id, offer!.id),
           eq(mailEnterpriseOffers.status, 'awaiting_payment'),
           eq(mailEnterpriseOffers.orderId, orderId),
         )).returning({ id: mailEnterpriseOffers.id });
         if (!cancelled) throw new Error('Failed Mail Enterprise offer could not be cancelled for retry.');
       },
-    });
-    await logAuditEvent({
-      actorId: actor.userId,
-      action: 'mail.enterprise_offer.payment_link_created',
-      entityType: 'mail_enterprise_offer',
-      entityId: offer.id,
-      changes: { status: 'awaiting_payment', amountMinor: offerInput.amountMinor.toString(), currency: 'USD', termDays: offerInput.termDays },
-      metadata: { targetTenantId: tenant.id, orderId: checkout.orderId, provider },
     });
     const notification = await sendPlatformMail({
       category: 'billing',
@@ -586,11 +613,14 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
       subject: `Your ${offerInput.name} payment link is ready`,
       text: [
         `Review the agreed Mkety Mail Enterprise offer: ${offerInput.name}.`,
+        offerInput.description ? `Scope: ${offerInput.description}` : '',
         `Amount: USD ${formatUsdMinorUnits(offerInput.amountMinor)}.`,
+        `Access term: ${offerInput.termDays === null ? 'no expiry' : `${offerInput.termDays} days from verified payment`}.`,
+        `Included limits: ${offerInput.limits.domains} domains; ${offerInput.limits.mailboxes} mailboxes; ${offerInput.limits.teamSeats} team seats; ${offerInput.limits.sharedInboxes} shared inboxes; ${offerInput.limits.storageGb} GB storage; ${offerInput.limits.outboundMessagesPerMonth} outbound messages per month; ${offerInput.limits.customerUpdateDeliveriesPerMonth} customer update deliveries per month; ${offerInput.limits.maxRecipientsPerCustomerUpdate} recipients per customer update.`,
         `Payment provider: ${provider}.`,
         `Complete payment securely here: ${checkout.redirectUrl}`,
         'Mail access and included limits activate after verified payment settles.',
-      ].join('\n\n'),
+      ].filter(Boolean).join('\n\n'),
       idempotencyKey: `mail-enterprise-offer-payment-link:${offer.id}`,
     }).catch(() => ({ ok: false as const }));
     revalidatePath(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
@@ -601,15 +631,17 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
       redirectUrl: checkout.redirectUrl,
       status: checkout.status,
       notificationQueued: notification.ok,
+      workspaceInvitation,
     };
   } catch (error) {
-    await db.update(mailEnterpriseOffers).set({ status: 'cancelled', updatedAt: new Date() })
+    if (offer) await db.update(mailEnterpriseOffers).set({ status: 'cancelled', updatedAt: new Date() })
       .where(and(
         eq(mailEnterpriseOffers.id, offer.id),
         eq(mailEnterpriseOffers.status, 'draft'),
         isNull(mailEnterpriseOffers.orderId),
       ));
     revalidatePath(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
+    if (newWorkspace) throw new MailOfferSetupError(targetTenant.id, targetTenant.slug, workspaceInvitation?.url);
     throw error;
   }
 }
@@ -617,8 +649,37 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
 export async function createMailEnterpriseOfferPaymentLink(
   opsTenantSlug: string,
   formData: FormData,
-): Promise<MailEnterpriseOfferPaymentLink> {
-  return withServerActionDatabase(() => createMailEnterpriseOfferPaymentLinkImpl(opsTenantSlug, formData));
+): Promise<{ ok: true; checkout: MailEnterpriseOfferPaymentLink } | { ok: false; message: string; reference?: string; invitationUrl?: string; workspaceId?: string }> {
+  try {
+    const checkout = await withServerActionDatabase(() => createMailEnterpriseOfferPaymentLinkImpl(opsTenantSlug, formData));
+    return { ok: true, checkout };
+  } catch (error) {
+    if (error instanceof MailOfferSetupError) {
+      return { ok: false, message: `Workspace ${error.workspaceSlug} was created. Check recent offers before retrying with this workspace.`, invitationUrl: error.invitationUrl, workspaceId: error.workspaceId };
+    }
+    const message = error instanceof Error ? error.message : '';
+    const safeMessages = [
+      'Select an eligible customer workspace for the Mail offer.',
+      'Enter a workspace name and a valid workspace owner email.',
+      'Enter the customer billing contact name and a valid email address.',
+      'This workspace already has an active Mail Enterprise offer or a payment awaiting settlement.',
+      'A suspended Mail workspace cannot receive a new offer.',
+      'Amount must be between $10.00 and $1,000,000.00.',
+      'Amount must be a USD decimal value with at most two decimal places.',
+      'Select a valid customer workspace.',
+      'Offer name must be between 2 and 180 characters.',
+      'Offer description is too long.',
+      'Offer amount must be between USD 10.00 and USD 1,000,000.00.',
+      'Offer term must be between 1 and 3650 days, or unlimited.',
+    ];
+    if (safeMessages.includes(message) || /^Offer limit (domains|mailboxes|teamSeats|sharedInboxes|storageGb|outboundMessagesPerMonth|customerUpdateDeliveriesPerMonth|maxRecipientsPerCustomerUpdate) is invalid\.$/.test(message)) {
+      return { ok: false, message };
+    }
+    const reference = crypto.randomUUID();
+    // Do not log customer input, provider responses, credentials, or SQL.
+    console.error(`[mail-enterprise-offer:${reference}]`, { errorName: error instanceof Error ? error.name : 'UnknownError' });
+    return { ok: false, message: 'The offer could not be created. Check existing offers before retrying, and contact support with this reference.', reference };
+  }
 }
 
 

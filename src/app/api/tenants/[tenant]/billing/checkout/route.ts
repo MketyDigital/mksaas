@@ -15,6 +15,7 @@ import { getAvailableMketyPaymentProviders } from '@/features/payments/provider-
 import { buildTenantPaymentReturnPath } from '@/features/payments/return-path';
 import { getMketyPaymentSettings } from '@/features/payments/settings';
 import { db } from '@/shared/db';
+import { withRequestDatabase } from '@/shared/db/request';
 import { tenantMemberships } from '@/shared/db/schema';
 import { auth } from '@/shared/lib/auth';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -31,6 +32,10 @@ function json(data: unknown, status = 200) {
 }
 
 export async function POST(request: Request, context: RouteContext) {
+  return withRequestDatabase(() => createCheckout(request, context));
+}
+
+async function createCheckout(request: Request, context: RouteContext) {
   const session = await auth(request);
   if (!session?.user?.id) return json({ success: false, message: 'Unauthorized.' }, 401);
 
@@ -154,7 +159,7 @@ export async function POST(request: Request, context: RouteContext) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Checkout could not be created.';
-    const status = /already has a current Mkety .*subscription/i.test(message) ? 409 : 502;
+    const status = /already has a current Mkety .*subscription|previous checkout is still pending/i.test(message) ? 409 : 502;
     return json({ success: false, message }, status);
   }
 }

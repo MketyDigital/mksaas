@@ -7,6 +7,7 @@ import {
 import { buildMketyPaymentMetadata, resolveMketyPaymentRoute } from '@/features/payments/reference';
 import { getMketyPaymentSettings } from '@/features/payments/settings';
 import { createLogger } from '@/shared/lib/logger';
+import { withRequestDatabase } from '@/shared/db/request';
 
 const logger = createLogger({ module: 'mkety-flutterwave-checkout-broker' });
 
@@ -131,7 +132,9 @@ export async function POST(request: Request) {
       return json({ success: false, message: 'Mkety payment reference does not match the requested source.' }, 400);
     }
 
-    const paymentSettings = await getMketyPaymentSettings();
+    const paymentSettings = source === 'saas' || source === 'enterprise'
+      ? await withRequestDatabase(() => getMketyPaymentSettings())
+      : await getMketyPaymentSettings();
     const quote = await quoteFlutterwaveCollection({
       canonicalAmountMinor,
       canonicalCurrency: 'USD',

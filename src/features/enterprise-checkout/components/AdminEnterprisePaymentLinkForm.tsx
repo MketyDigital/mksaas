@@ -10,10 +10,10 @@ interface AdminEnterprisePaymentLinkFormProps {
 }
 
 export function AdminEnterprisePaymentLinkForm({ tenant, providers }: AdminEnterprisePaymentLinkFormProps) {
-  const [provider, setProvider] = useState<'nowpayments' | 'flutterwave' | 'kora'>(
-    providers[0] ?? 'nowpayments',
+  const [provider, setProvider] = useState<'nowpayments' | 'flutterwave' | 'kora'>(providers[0] ?? 'nowpayments');
+  const [result, setResult] = useState<{ orderId: string; redirectUrl: string; notificationQueued: boolean } | null>(
+    null,
   );
-  const [result, setResult] = useState<{ orderId: string; redirectUrl: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -47,7 +47,11 @@ export function AdminEnterprisePaymentLinkForm({ tenant, providers }: AdminEnter
           provider,
           installmentLabel: String(form.get('installmentLabel') ?? ''),
         });
-        setResult({ orderId: created.orderId, redirectUrl: created.redirectUrl });
+        setResult({
+          orderId: created.orderId,
+          redirectUrl: created.redirectUrl,
+          notificationQueued: created.notificationQueued,
+        });
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Unable to create Enterprise payment link.');
       }
@@ -65,7 +69,8 @@ export function AdminEnterprisePaymentLinkForm({ tenant, providers }: AdminEnter
         <h2 className="text-xl font-semibold">Issue negotiated payment link</h2>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
           Enter only the amount agreed with the customer. For deposits or milestones, issue one link per installment
-          amount. Create the link, copy it, and send it to the customer. Fulfilment remains separate until payment is verified.
+          amount. Create the link, copy it, and send it to the customer. Fulfilment remains separate until payment is
+          verified.
         </p>
       </div>
 
@@ -137,30 +142,40 @@ export function AdminEnterprisePaymentLinkForm({ tenant, providers }: AdminEnter
       <fieldset>
         <legend className="text-sm font-medium">Customer payment method</legend>
         <div className="mt-3 grid gap-3 md:grid-cols-3">
-          {providers.includes('nowpayments') ? <button
-            type="button"
-            onClick={() => setProvider('nowpayments')}
-            className={`rounded-xl border p-4 text-left ${provider === 'nowpayments' ? 'border-primary bg-primary/5' : 'border-border'}`}
-          >
-            <span className="font-semibold">Crypto checkout</span>
-            <span className="mt-1 block text-sm text-muted-foreground">Create a secure crypto payment link.</span>
-          </button> : null}
-          {providers.includes('flutterwave') ? <button
-            type="button"
-            onClick={() => setProvider('flutterwave')}
-            className={`rounded-xl border p-4 text-left ${provider === 'flutterwave' ? 'border-primary bg-primary/5' : 'border-border'}`}
-          >
-            <span className="font-semibold">Flutterwave Inline</span>
-            <span className="mt-1 block text-sm text-muted-foreground">Open Flutterwave securely over the Mkety payment page.</span>
-          </button> : null}
-          {providers.includes('kora') ? <button
-            type="button"
-            onClick={() => setProvider('kora')}
-            className={`rounded-xl border p-4 text-left ${provider === 'kora' ? 'border-primary bg-primary/5' : 'border-border'}`}
-          >
-            <span className="font-semibold">Card / bank via Kora</span>
-            <span className="mt-1 block text-sm text-muted-foreground">Open Kora securely inside the Mkety payment page.</span>
-          </button> : null}
+          {providers.includes('nowpayments') ? (
+            <button
+              type="button"
+              onClick={() => setProvider('nowpayments')}
+              className={`rounded-xl border p-4 text-left ${provider === 'nowpayments' ? 'border-primary bg-primary/5' : 'border-border'}`}
+            >
+              <span className="font-semibold">Crypto checkout</span>
+              <span className="mt-1 block text-sm text-muted-foreground">Create a secure crypto payment link.</span>
+            </button>
+          ) : null}
+          {providers.includes('flutterwave') ? (
+            <button
+              type="button"
+              onClick={() => setProvider('flutterwave')}
+              className={`rounded-xl border p-4 text-left ${provider === 'flutterwave' ? 'border-primary bg-primary/5' : 'border-border'}`}
+            >
+              <span className="font-semibold">Flutterwave Inline</span>
+              <span className="mt-1 block text-sm text-muted-foreground">
+                Open Flutterwave securely over the Mkety payment page.
+              </span>
+            </button>
+          ) : null}
+          {providers.includes('kora') ? (
+            <button
+              type="button"
+              onClick={() => setProvider('kora')}
+              className={`rounded-xl border p-4 text-left ${provider === 'kora' ? 'border-primary bg-primary/5' : 'border-border'}`}
+            >
+              <span className="font-semibold">Card / bank via Kora</span>
+              <span className="mt-1 block text-sm text-muted-foreground">
+                Open Kora securely inside the Mkety payment page.
+              </span>
+            </button>
+          ) : null}
         </div>
       </fieldset>
 
@@ -177,6 +192,11 @@ export function AdminEnterprisePaymentLinkForm({ tenant, providers }: AdminEnter
         <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
           <p className="text-sm font-semibold">Payment link created</p>
           <p className="mt-1 text-xs text-muted-foreground">Order: {result.orderId}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {result.notificationQueued
+              ? 'A copy of the agreement and payment link was emailed to the customer.'
+              : 'The link is ready, but the email could not be queued. Copy it and share it with the customer.'}
+          </p>
           <div className="mt-3 break-all rounded-lg bg-background p-3 text-xs">{result.redirectUrl}</div>
           <button type="button" onClick={copyLink} className="mt-3 rounded-lg border px-3 py-2 text-sm font-medium">
             Copy payment link

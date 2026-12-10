@@ -12,7 +12,8 @@ jest.mock('drizzle-orm', () => ({
   sql: jest.fn(),
 }));
 jest.mock('@/features/billing/server/catalog-seed', () => ({ seedSelfServiceBillingCatalog: jest.fn() }));
-jest.mock('@/features/enterprise-checkout/server/service', () => ({ enterpriseCheckoutService: {} }));
+jest.mock('@/features/enterprise-checkout/server/service', () => ({ enterpriseCheckoutService: { createEnterpriseCheckout: jest.fn() } }));
+jest.mock('@/features/admin/services/invitation-mail', () => ({ deliverTenantInvitation: jest.fn() }));
 jest.mock('@/features/enterprise-checkout/domain', () => ({
   formatUsdMinorUnits: jest.fn(),
   parseUsdAmountToMinorUnits: jest.fn(),
@@ -31,7 +32,10 @@ jest.mock('@/shared/db/platform-control-mutation', () => ({
   runPlatformControlMutation: jest.fn(({ work }) => work()),
 }));
 jest.mock('@/shared/db/schema', () => ({
-  tenants: { id: 'tenants.id', slug: 'tenants.slug' },
+  tenants: { id: 'tenants.id', slug: 'tenants.slug', name: 'tenants.name' },
+  roles: { id: 'roles.id' },
+  tenantInvitations: { id: 'invitations.id' },
+  mailEnterpriseOffers: { id: 'offers.id', tenantId: 'offers.tenantId', status: 'offers.status', endsAt: 'offers.endsAt', orderId: 'offers.orderId' },
   tenantEntitlementOverrides: {
     id: 'overrides.id',
     tenantId: 'overrides.tenantId',
@@ -56,13 +60,18 @@ import { requirePlatformControlAccess } from '@/features/platform-content/server
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import { db } from '@/shared/db';
 import { withServerActionDatabase } from '@/shared/db/server-action';
-import { auditEvents, mailWorkspaces, tenantEntitlementOverrides, tenants } from '@/shared/db/schema';
+import { auditEvents, mailEnterpriseOffers, mailWorkspaces, roles, tenantEntitlementOverrides, tenantInvitations, tenants } from '@/shared/db/schema';
 import { requirePermission } from '@/shared/lib/permissions';
 import { logAuditEvent } from '@/shared/services/audit-service';
 import { createFirstPartySmtpCredentialRecord } from '@/features/mail/server/first-party-smtp-credential';
 import { getFirstPartyMailTenantId } from './runtime-config';
 
-import { bootstrapFirstPartyMailWorkspace, createFirstPartySmtpCredential } from './admin-actions';
+import { bootstrapFirstPartyMailWorkspace, createFirstPartySmtpCredential, createMailEnterpriseOfferPaymentLink } from './admin-actions';
+import { enterpriseCheckoutService } from '@/features/enterprise-checkout/server/service';
+import { formatUsdMinorUnits, parseUsdAmountToMinorUnits } from '@/features/enterprise-checkout/domain';
+import { parseMailEnterpriseOfferInput } from '../commercial/enterprise-offers';
+import { deliverTenantInvitation } from '@/features/admin/services/invitation-mail';
+import { sendPlatformMail } from '@/features/mail/server/platform-sender';
 
 const mockRequireAccess = requirePlatformControlAccess as jest.MockedFunction<typeof requirePlatformControlAccess>;
 const mockRequirePermission = requirePermission as jest.MockedFunction<typeof requirePermission>;
@@ -72,6 +81,50 @@ const mockWithServerActionDatabase = withServerActionDatabase as jest.MockedFunc
 const mockHasEntitlement = hasEntitlement as jest.MockedFunction<typeof hasEntitlement>;
 const mockCreateCredential = createFirstPartySmtpCredentialRecord as jest.MockedFunction<typeof createFirstPartySmtpCredentialRecord>;
 const mockGetFirstPartyTenantId = getFirstPartyMailTenantId as jest.MockedFunction<typeof getFirstPartyMailTenantId>;
+
+describe('new Mail Enterprise customer', () => {
+  it('creates a workspace and owner invite, then sends the contract to a separate payer', async () => {
+    jest.clearAllMocks();
+    mockWithServerActionDatabase.mockImplementation(async (work) => work());
+    mockRequireAccess.mockResolvedValue({ userId: 'operator-1' } as never);
+    mockRequirePermission.mockResolvedValue(undefined as never);
+    (parseUsdAmountToMinorUnits as jest.Mock).mockReturnValue(10000n);
+    (formatUsdMinorUnits as jest.Mock).mockReturnValue('100.00');
+    (parseMailEnterpriseOfferInput as jest.Mock).mockImplementation((input) => input);
+    (deliverTenantInvitation as jest.Mock).mockResolvedValue('queued');
+    (sendPlatformMail as jest.Mock).mockResolvedValue({ ok: true });
+    let selectCount = 0;
+    const selectRows = [[{ id: 'tenant-1' }], [], []];
+    const tx = {
+      select: jest.fn(() => {
+        const chain = { from: jest.fn(), where: jest.fn(), for: jest.fn(), limit: jest.fn() };
+        chain.from.mockReturnValue(chain); chain.where.mockReturnValue(chain); chain.for.mockReturnValue(chain);
+        chain.limit.mockResolvedValue(selectRows[selectCount++]);
+        return chain;
+      }),
+      insert: jest.fn((table) => ({ values: jest.fn(() => ({ returning: jest.fn(async () => {
+        if (table === tenants) return [{ id: 'tenant-1', slug: 'new-tenant', name: 'New customer' }];
+        if (table === roles) return [{ id: 'role-1' }];
+        if (table === tenantInvitations) return [{ id: 'invite-1' }];
+        if (table === mailEnterpriseOffers) return [{ id: 'offer-1' }];
+        return [];
+      }) })) })),
+      update: jest.fn(() => ({ set: jest.fn(() => ({ where: jest.fn(() => ({ returning: jest.fn().mockResolvedValue([{ id: 'offer-1' }]) })) })) })),
+    };
+    mockTransaction.mockImplementation(async (work) => work(tx));
+    (enterpriseCheckoutService.createEnterpriseCheckout as jest.Mock).mockImplementation(async (_input, context) => {
+      await context.onOrderCreated('order-1');
+      return { orderId: 'order-1', provider: 'kora', redirectUrl: 'https://mkety.com/pay', status: 'checkout_created' };
+    });
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ targetTenantId: 'new', newWorkspaceName: 'New customer', workspaceOwnerEmail: 'owner@example.com', offerName: 'Mail agreement', amountUsd: '100', termDays: '365', provider: 'kora', customerName: 'Billing contact', customerEmail: 'payer@example.com', domains: '1', mailboxes: '2', teamSeats: '1', sharedInboxes: '1', storageGb: '10', outboundMessagesPerMonth: '100', customerUpdateDeliveriesPerMonth: '100', maxRecipientsPerCustomerUpdate: '10' })) form.set(key, value);
+    const result = await createMailEnterpriseOfferPaymentLink('mkety-ops', form);
+    expect(result.ok).toBe(true);
+    expect(deliverTenantInvitation).toHaveBeenCalledWith('New customer', expect.objectContaining({ email: 'owner@example.com' }), expect.any(Function));
+    expect(sendPlatformMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'payer@example.com', text: expect.stringContaining('365 days') }));
+    expect(tx.insert).toHaveBeenCalledWith(auditEvents);
+  });
+});
 
 describe('first-party SMTP credential server action', () => {
   beforeEach(() => {

@@ -1,5 +1,9 @@
 # Current Repository Workstream Status
 
+## Mail status clarification — 2026-12-10
+
+The owner reports that Mail acceptance is complete and that sending and inbound Mail are working. The remaining intentionally deferred item is switching inbound delivery for Mkety's own `@mkety.com` domain; keep its existing inbound routing and MX in place. This is owner-reported operational status, not a fresh independent verification or authorization to change DNS, enable external clients, rotate credentials, or perform a root-domain cutover. The dated readiness evidence below remains the last repository-recorded independent snapshot until refreshed.
+
 **Updated:** 2026-11-29 (Mail production and read-only Cloudflare diagnostics refreshed; other live production details remain as last verified on 2026-11-03)
 **Verified main:** `a604ceeb7bb659b8a33f6104ab1919cdbf127d7b`
 

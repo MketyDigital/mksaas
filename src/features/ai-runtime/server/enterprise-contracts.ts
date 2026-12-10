@@ -114,12 +114,13 @@ async function createEnterpriseAiContractVersionImpl(
   const fundingMode = String(formData.get('fundingMode') ?? 'full_period') === 'prepaid_partial'
     ? 'prepaid_partial'
     : 'full_period';
+  const minimumFundingValue = String(formData.get('minimumFundingUsd') ?? '').trim();
   const minimumFundingMinor = fundingMode === 'prepaid_partial'
-    ? parseUsdMinorField(formData.get('minimumFundingUsd') ?? formData.get('monthlyPriceUsd'), 'minimum funding')
+    ? parseUsdMinorField(minimumFundingValue || formData.get('monthlyPriceUsd'), 'minimum funding')
     : amountMinor;
   if (minimumFundingMinor > amountMinor) throw new Error('Minimum funding cannot exceed the monthly commitment.');
   const managedCostShareBps = parseCostShareBps(formData.get('managedCostSharePercent'));
-  const setupFeeMinor = parseUsdMinorField(formData.get('setupFeeUsd') ?? '0', 'setup fee', { allowZero: true });
+  const setupFeeMinor = parseUsdMinorField(String(formData.get('setupFeeUsd') ?? '').trim() || '0', 'setup fee', { allowZero: true });
   const creditRollover = String(formData.get('creditRollover') ?? 'yes') !== 'no';
   const operationsReserveBps = parseBps(
     formData.get('operationsReservePercent'),

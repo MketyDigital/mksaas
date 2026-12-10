@@ -8,6 +8,8 @@ export interface PreparedSelfServiceCheckout {
   billingPeriodId: string;
   amountExpectedMinor: bigint;
   currency: string;
+  /** A previously created checkout for the same plan, term and provider. */
+  resumeUrl?: string;
 }
 
 export interface SelfServiceCheckoutRepository {
@@ -16,6 +18,8 @@ export interface SelfServiceCheckoutRepository {
     planKey: SelfServiceBillingPlanKey;
     termKey: SelfServiceBillingTermKey;
     provider: string;
+    collectionCurrency?: string;
+    payCurrency?: string;
     now: Date;
   }): Promise<PreparedSelfServiceCheckout>;
 
@@ -62,9 +66,19 @@ export async function createSelfServiceCheckout(
     planKey: input.planKey,
     termKey: input.termKey,
     provider: adapter.provider,
+    collectionCurrency: input.collectionCurrency,
+    payCurrency: input.payCurrency,
     now,
   });
 
+  if (prepared.resumeUrl) {
+    return {
+      checkoutId: prepared.checkoutId,
+      subscriptionId: prepared.subscriptionId,
+      checkoutUrl: prepared.resumeUrl,
+      provider: adapter.provider,
+    };
+  }
 
   try {
     const gateway = await adapter.createCheckout({
