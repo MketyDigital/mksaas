@@ -1,4 +1,5 @@
 import { runCentralAi } from '@/features/ai-runtime/providers/central-runtime';
+import { createStaticAppArtifact, parseStaticAppProposal } from '@/features/projects/workspaces/ai/static-app-artifact';
 import { requireProjectAccess } from '@/features/projects/server/access';
 import { withRequestDatabase } from '@/shared/db/request';
 import { env } from '@/shared/lib/env';
@@ -59,12 +60,27 @@ export async function POST(request: Request, context: { params: Promise<{ tenant
 
     const system =
       mode === 'prototype'
-        ? `You are Mkety AI Studio, a helpful product and prototype guide for the project "${access.project.name}" in the workspace "${access.tenant.name}".
-Help the user explore a small app idea by clarifying the problem, intended user, key screens, a short user flow, visual direction, and important edge cases. Use a compact outline and plain language. Offer a lightweight text wireframe when it helps. The user is exploring a prototype only: do not write to project files, call tools, run code, create resources, or deploy anything. Do not claim that you built, changed, tested, or launched an application. Ask one focused question when a missing detail would materially change the prototype.`
+        ? `You are Mkety AI Studio, a project-scoped helper and simple static app builder for project "${access.project.name}" in workspace "${access.tenant.name}".
+Help the user shape and build a small single-page web app. When the requirements are clear enough, call only the provided prepare_static_app function with a short name, description, and complete self-contained HTML document. The page may use inline CSS and small inline JavaScript for local interactions. Do not include remote scripts, remote styles, remote images, network calls, forms that submit data, iframes, object/embed elements, credentials, or access to project secrets. Keep the app small and explain what it does. This function only returns a draft for the user to review; it does not save, mutate project state, run the app on the server, or deploy it. Do not claim that an app is deployed. Ask one focused question if an important requirement is missing.`
         : `You are Mkety AI Studio, the chat and helper for the project "${access.project.name}" in the workspace "${access.tenant.name}".
 Answer naturally and helpfully. Explain concepts, think through options, draft plans, and help the user understand how they might approach a problem. Do not call tools, take actions, change settings, edit files, send messages, or deploy anything. Never claim that you performed work. If the user asks to make a change, explain what they could do and ask before treating a draft as approved.`;
 
     try {
+      const appTool = {
+        name: 'prepare_static_app',
+        description:
+          'Propose one small self-contained static web app for the user to review. This does not save or deploy it.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 80 },
+            description: { type: 'string', maxLength: 300 },
+            html: { type: 'string', minLength: 1, maxLength: 48000 },
+          },
+          required: ['name', 'description', 'html'],
+          additionalProperties: false,
+        },
+      };
       const response = await runCentralAi({
         tenantId: access.tenant.id,
         projectId: access.project.id,
@@ -74,12 +90,47 @@ Answer naturally and helpfully. Explain concepts, think through options, draft p
         taskClass: 'smart',
         maxOutputTokens: mode === 'prototype' ? 1_600 : 1_200,
         temperature: 0.5,
+        ...(mode === 'prototype' ? { tools: [appTool] } : {}),
       });
+      if (mode === 'prototype' && response.toolCalls?.length) {
+        if (response.toolCalls.length !== 1 || response.toolCalls[0]?.name !== appTool.name) {
+          return json(
+            { error: 'Mkety AI returned an unsupported app-building action. Please refine the request and try again.' },
+            502,
+          );
+        }
+        let rawProposal: unknown;
+        try {
+          rawProposal = JSON.parse(response.toolCalls[0].argumentsJson);
+        } catch {
+          return json({ error: 'Mkety AI returned an invalid app draft. Please try again.' }, 502);
+        }
+        const proposal = parseStaticAppProposal(rawProposal);
+        if (!proposal)
+          return json(
+            { error: 'The app draft was too large or incomplete. Please simplify the request and try again.' },
+            422,
+          );
+        return json({
+          answer:
+            response.text.trim() ||
+            `I drafted ${proposal.name}. Review the preview below before requesting deployment.`,
+          appProposal: { ...proposal, artifact: createStaticAppArtifact(proposal) },
+        });
+      }
       if (!response.text.trim()) return json({ error: 'Mkety AI did not return a response. Please try again.' }, 503);
       return json({ answer: response.text });
     } catch (error) {
       logger.error({ error, tenantId: access.tenant.id, projectId: access.project.id }, 'AI Studio response failed');
-      return json({ error: 'Mkety AI could not complete that response. Try again in a moment.' }, 503);
+      const message = error instanceof Error ? error.message : '';
+      return json(
+        {
+          error: message.includes('Tool calling is not yet enabled')
+            ? 'App generation is not available on the selected AI model route right now. Chat & help is still available.'
+            : 'Mkety AI could not complete that response. Try again in a moment.',
+        },
+        503,
+      );
     }
   });
 }

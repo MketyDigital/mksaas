@@ -1,16 +1,22 @@
 'use client';
 
+import Link from 'next/link';
 import { LoaderCircle, MessageCircle, RotateCcw, Send, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
+import { createCustomerDeploymentRequest } from '@/features/deploy/actions';
+import type { CustomerDeploymentArtifact } from '@/features/deploy/server/providers/customer-deployment-artifact';
+import type { StaticAppProposal } from './static-app-artifact';
 
 type StudioMode = 'chat' | 'prototype';
 type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: StudioMode };
 
 interface AiStudioClientProps {
+  canRequestPreview: boolean;
   projectName: string;
   projectSlug: string;
+  previewEnvironments: Array<{ id: string; label: string }>;
   tenantSlug: string;
 }
 
@@ -23,12 +29,22 @@ const suggestions: Record<StudioMode, string[]> = {
   ],
 };
 
-export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudioClientProps) {
+export function AiStudioClient({
+  canRequestPreview,
+  projectName,
+  projectSlug,
+  previewEnvironments,
+  tenantSlug,
+}: AiStudioClientProps) {
   const [mode, setMode] = useState<StudioMode>('chat');
   const [messages, setMessages] = useState<StudioMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [appProposal, setAppProposal] = useState<(StaticAppProposal & { artifact: CustomerDeploymentArtifact }) | null>(
+    null,
+  );
+  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(previewEnvironments[0]?.id ?? '');
 
   async function sendMessage(value = draft) {
     const text = value.trim();
@@ -52,10 +68,15 @@ export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudi
           }),
         },
       );
-      const result = (await response.json().catch(() => null)) as { answer?: string; error?: string } | null;
+      const result = (await response.json().catch(() => null)) as {
+        answer?: string;
+        error?: string;
+        appProposal?: (StaticAppProposal & { artifact: CustomerDeploymentArtifact }) | null;
+      } | null;
       if (!response.ok || !result?.answer) {
         throw new Error(result?.error || 'Mkety AI could not complete that response. Try again in a moment.');
       }
+      if (result.appProposal) setAppProposal(result.appProposal);
       setMessages([...nextMessages, { role: 'assistant', content: result.answer, mode }]);
     } catch (cause) {
       setMessages(messages);
@@ -69,6 +90,7 @@ export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudi
   function startNewChat() {
     setMessages([]);
     setDraft('');
+    setAppProposal(null);
     setError(null);
   }
 
@@ -81,10 +103,10 @@ export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudi
           </div>
           <div>
             <p className="text-sm font-medium text-muted-foreground">AI Studio · {projectName}</p>
-            <h1 className="mt-1 text-xl font-semibold">Think it through, then sketch it</h1>
+            <h1 className="mt-1 text-xl font-semibold">Think it through, then build a preview</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              Ask for help or explore a prototype idea. This first version keeps the chat in this page and only replies;
-              it does not edit project files or deploy anything.
+              Ask for help, or generate a small static app prototype. AI drafts are shown for review; deployment is an
+              explicit request and needs Platform Control approval.
             </p>
           </div>
         </div>
@@ -117,7 +139,7 @@ export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudi
           className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${mode === 'prototype' ? 'bg-primary text-primary-foreground' : 'border hover:bg-muted'}`}
         >
           <Sparkles className="h-4 w-4" aria-hidden="true" />
-          Prototype an idea
+          Build a small app
         </button>
       </div>
 
@@ -134,7 +156,7 @@ export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudi
             </p>
             <p className="mt-1 text-sm text-muted-foreground">
               {mode === 'prototype'
-                ? 'Get a lightweight concept, screens, flow and interaction outline you can review before any implementation exists.'
+                ? 'Describe a small single-page app. Review its sandboxed preview, then request an approved preview deployment when a non-production environment is ready.'
                 : 'Ask naturally about Mkety AI, your project, or an idea you are working through.'}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
@@ -177,6 +199,94 @@ export function AiStudioClient({ projectName, projectSlug, tenantSlug }: AiStudi
           </div>
         )}
       </div>
+
+      {appProposal ? (
+        <section className="space-y-4 border-t bg-card p-4 md:p-5" aria-labelledby="ai-studio-app-preview-heading">
+          <div className="mx-auto w-full max-w-4xl">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Draft app · not deployed
+                </p>
+                <h2 id="ai-studio-app-preview-heading" className="mt-1 text-lg font-semibold">
+                  {appProposal.name}
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">{appProposal.description}</p>
+              </div>
+              <button
+                className="rounded-md border px-3 py-2 text-sm"
+                onClick={() => setAppProposal(null)}
+                type="button"
+              >
+                Discard draft
+              </button>
+            </div>
+            <iframe
+              className="mt-4 h-[480px] w-full rounded-xl border bg-white"
+              title={`${appProposal.name} sandboxed app preview`}
+              srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'"><meta name="referrer" content="no-referrer">${appProposal.html}`}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+            />
+            <p className="mt-2 text-xs text-muted-foreground">
+              The preview is sandboxed. External resources, network requests, form submissions, and access to this
+              workspace are blocked.
+            </p>
+
+            {canRequestPreview && previewEnvironments.length > 0 ? (
+              <form action={createCustomerDeploymentRequest} className="mt-4 flex flex-wrap items-end gap-3">
+                <input name="tenantSlug" type="hidden" value={tenantSlug} />
+                <input name="projectSlug" type="hidden" value={projectSlug} />
+                <input name="releaseRef" type="hidden" value="ai-studio-static-preview" />
+                <input name="sourceRef" type="hidden" value="ai-studio-static-app" />
+                <input name="artifactJson" type="hidden" value={JSON.stringify(appProposal.artifact)} />
+                <label className="grid gap-1 text-sm">
+                  <span>Non-production environment</span>
+                  <select
+                    className="min-w-64 rounded-md border bg-background px-3 py-2"
+                    name="environmentId"
+                    onChange={(event) => setSelectedEnvironmentId(event.target.value)}
+                    required
+                    value={selectedEnvironmentId}
+                  >
+                    {previewEnvironments.map((environment) => (
+                      <option key={environment.id} value={environment.id}>
+                        {environment.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={!selectedEnvironmentId}
+                  type="submit"
+                >
+                  Request preview approval
+                </button>
+                <p className="basis-full text-xs text-muted-foreground">
+                  This stores the app bundle and creates a pending request. Platform Control must approve before
+                  isolated preview deployment. Preview availability also depends on customer app routing readiness.
+                  Production and domains are not changed.
+                </p>
+              </form>
+            ) : canRequestPreview ? (
+              <div className="mt-4 rounded-lg border p-3 text-sm">
+                <p>Create a non-production application environment in Deploy before requesting a preview.</p>
+                <Link
+                  className="mt-2 inline-block font-medium text-primary hover:underline"
+                  href={`/app/${tenantSlug}/projects/${projectSlug}/deploy`}
+                >
+                  Open Deploy workspace
+                </Link>
+              </div>
+            ) : (
+              <p className="mt-4 text-sm text-muted-foreground">
+                A project manager with Deploy access can request an approved non-production preview.
+              </p>
+            )}
+          </div>
+        </section>
+      ) : null}
 
       {error ? (
         <p role="alert" className="border-t bg-destructive/5 px-5 py-3 text-sm text-destructive md:px-6">

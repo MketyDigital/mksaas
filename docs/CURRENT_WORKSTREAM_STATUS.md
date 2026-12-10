@@ -1,5 +1,13 @@
 # Current Repository Workstream Status
 
+## AI Studio app-builder first slice — 2026-12-10
+
+- **Status: IN PROGRESS.** The user expanded the first AI Studio slice to include bounded tools, explicit mutations, and preview deployment. The approved scope is in [`superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md`](./superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md).
+- Existing project agents, knowledge, playground/run records, versioning/publishing, and Deploy approval workflow are reused. AI-generated app output is a proposed static bundle; it must not mutate state or deploy until a project manager explicitly requests a preview and Platform Control approves it.
+- The customer router is not active. The last recorded blocker is Cloudflare dispatch-namespace read returning 403 and missing `MKETY_DEPLOYMENT_LOOKUP_SECRET` binding. Live customer preview execution remains blocked until the access/binding issue is resolved and the isolated router is smoke-tested.
+- Current implementation branch: `codex/workspace-ai-builder-v1`, draft PR #551. It began as chat/prototype-only and is being expanded to this scope. Enterprise customer inference remains OFF; Assist and Mail routing are outside this workstream.
+- Exact implementation evidence and final next step will be added here before the PR is considered complete.
+
 ## Mail status clarification — 2026-12-10
 
 The owner reports that Mail acceptance is complete and that sending and inbound Mail are working. The remaining intentionally deferred item is switching inbound delivery for Mkety's own `@mkety.com` domain; keep its existing inbound routing and MX in place. This is owner-reported operational status, not a fresh independent verification or authorization to change DNS, enable external clients, rotate credentials, or perform a root-domain cutover. The dated readiness evidence below remains the last repository-recorded independent snapshot until refreshed.

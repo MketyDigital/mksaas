@@ -63,8 +63,8 @@ describe('project AI Studio route', () => {
       source: 'managed',
     } as never);
     const request = makeRequest({
-      mode: 'prototype',
-      messages: [{ role: 'user', content: 'Sketch a support portal.' }],
+      mode: 'chat',
+      messages: [{ role: 'user', content: 'Help me plan a support portal.' }],
     });
 
     const response = await POST(request, { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) });
@@ -78,11 +78,92 @@ describe('project AI Studio route', () => {
         projectId: 'project-1',
         actorUserId: 'user-1',
         taskClass: 'smart',
-        maxOutputTokens: 1_600,
-        system: expect.stringContaining('do not write to project files'),
+        maxOutputTokens: 1_200,
+        system: expect.stringContaining('Do not call tools'),
       }),
     );
     expect(mockedRunCentralAi.mock.calls[0]?.[0]).not.toHaveProperty('tools');
+  });
+
+  it('returns a validated static app proposal from the allowlisted tool call without mutating state', async () => {
+    mockedRunCentralAi.mockResolvedValue({
+      text: '',
+      provider: 'workers-ai',
+      nativeModel: 'model',
+      source: 'managed',
+      toolCalls: [
+        {
+          id: 'tool-1',
+          name: 'prepare_static_app',
+          argumentsJson: JSON.stringify({
+            name: 'Support Portal',
+            description: 'A compact help center landing page.',
+            html: '<!doctype html><html><body><h1>Help centre</h1></body></html>',
+          }),
+        },
+      ],
+    } as never);
+
+    const response = await POST(
+      makeRequest({ mode: 'prototype', messages: [{ role: 'user', content: 'Build a help centre.' }] }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result).toMatchObject({
+      appProposal: {
+        name: 'Support Portal',
+        description: 'A compact help center landing page.',
+        html: '<!doctype html><html><body><h1>Help centre</h1></body></html>',
+        artifact: {
+          mainModule: 'index.js',
+          modules: [{ name: 'index.js', contentType: 'application/javascript+module' }],
+        },
+      },
+    });
+    expect(result.appProposal.artifact.modules[0].source).toContain("connect-src 'none'");
+    expect(mockedRunCentralAi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        projectId: 'project-1',
+        actorUserId: 'user-1',
+        tools: [expect.objectContaining({ name: 'prepare_static_app' })],
+      }),
+    );
+  });
+
+  it('rejects unsupported or malformed app-builder tool calls', async () => {
+    for (const toolCall of [
+      { name: 'run_sql', argumentsJson: '{}' },
+      { name: 'prepare_static_app', argumentsJson: '{not-json' },
+      {
+        name: 'prepare_static_app',
+        argumentsJson: JSON.stringify({ name: 'Too big', description: '', html: 'x'.repeat(48_001) }),
+      },
+    ]) {
+      mockedRunCentralAi.mockResolvedValue({ text: '', toolCalls: [toolCall] } as never);
+      const response = await POST(
+        makeRequest({ mode: 'prototype', messages: [{ role: 'user', content: 'Build it.' }] }),
+        { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+      );
+      expect(response.status).not.toBe(200);
+    }
+  });
+
+  it('does not expose a draft when tool support is unavailable on the selected runtime', async () => {
+    mockedRunCentralAi.mockRejectedValue(new Error('Tool calling is not yet enabled for external managed adapters.'));
+    const response = await POST(
+      makeRequest({ mode: 'prototype', messages: [{ role: 'user', content: 'Build it.' }] }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+
+    expect(response.status).toBe(503);
+    expect(mockedRunCentralAi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tools: [expect.objectContaining({ name: 'prepare_static_app' })],
+      }),
+    );
   });
 
   it('does not invoke AI for a project the user cannot access', async () => {
