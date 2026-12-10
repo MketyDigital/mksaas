@@ -1,22 +1,25 @@
 'use client';
 
 import Link from 'next/link';
-import { LoaderCircle, MessageCircle, RotateCcw, Send, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import { Github, LoaderCircle, MessageCircle, Paperclip, RotateCcw, Send, Sparkles, X } from 'lucide-react';
+import { useState, type ChangeEvent } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
-import { createCustomerDeploymentRequest } from '@/features/deploy/actions';
-import type { CustomerDeploymentArtifact } from '@/features/deploy/server/providers/customer-deployment-artifact';
+import { publishStaticSite } from '@/features/deploy/static-site-actions';
+import type { StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
+import { createAiStudioAgentDraft } from './actions';
 import type { StaticAppProposal } from './static-app-artifact';
 
 type StudioMode = 'chat' | 'prototype';
-type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: StudioMode };
+type StudioSource = { name: string; content: string };
+type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: StudioMode; sources?: string[] };
 
 interface AiStudioClientProps {
-  canRequestPreview: boolean;
+  canCreateAgents: boolean;
+  canPublishStaticSite: boolean;
+  publishedUrl?: string;
   projectName: string;
   projectSlug: string;
-  previewEnvironments: Array<{ id: string; label: string }>;
   tenantSlug: string;
 }
 
@@ -30,10 +33,11 @@ const suggestions: Record<StudioMode, string[]> = {
 };
 
 export function AiStudioClient({
-  canRequestPreview,
+  canCreateAgents,
+  canPublishStaticSite,
+  publishedUrl,
   projectName,
   projectSlug,
-  previewEnvironments,
   tenantSlug,
 }: AiStudioClientProps) {
   const [mode, setMode] = useState<StudioMode>('chat');
@@ -41,16 +45,105 @@ export function AiStudioClient({
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
-  const [appProposal, setAppProposal] = useState<(StaticAppProposal & { artifact: CustomerDeploymentArtifact }) | null>(
-    null,
-  );
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(previewEnvironments[0]?.id ?? '');
+  const [appProposal, setAppProposal] = useState<(StaticAppProposal & { artifact: StaticSiteArtifact }) | null>(null);
+  const [agentProposal, setAgentProposal] = useState<{ name: string; instructions: string } | null>(null);
+  const [sources, setSources] = useState<StudioSource[]>([]);
+  const [githubRepositories, setGitHubRepositories] = useState<Array<{ fullName: string; defaultBranch: string }>>([]);
+  const [selectedGitHubRepository, setSelectedGitHubRepository] = useState('');
+  const [githubPath, setGitHubPath] = useState('README.md');
+  const [githubStatus, setGitHubStatus] = useState<string | null>(null);
+  const [isLoadingGitHub, setIsLoadingGitHub] = useState(false);
+
+  function addSources(incoming: StudioSource[]) {
+    const byName = new Map(sources.map((source) => [source.name, source]));
+    for (const source of incoming) byName.set(source.name, source);
+    const next = [...byName.values()];
+    if (next.length > 3) throw new Error('Attach up to three files per message.');
+    const totalBytes = next.reduce((total, item) => total + new TextEncoder().encode(item.content).byteLength, 0);
+    if (totalBytes > 32_000) throw new Error('Attached files must total 32 KB or less.');
+    setSources(next);
+  }
+
+  async function attachLocalFiles(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    setError(null);
+    try {
+      const added: StudioSource[] = [];
+      for (const file of Array.from(input.files ?? [])) {
+        if (file.size <= 0 || file.size > 16_000) throw new Error(`${file.name} must be a non-empty file under 16 KB.`);
+        const content = await file.text();
+        if (!content.trim() || content.includes('\0')) throw new Error(`${file.name} does not look like a text file.`);
+        added.push({ name: file.name.slice(0, 200), content });
+      }
+      addSources(added);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The file could not be attached.');
+    } finally {
+      input.value = '';
+    }
+  }
+
+  async function loadGitHubRepositories() {
+    setIsLoadingGitHub(true);
+    setGitHubStatus(null);
+    try {
+      const response = await fetch(
+        `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/github-source`,
+        { cache: 'no-store' },
+      );
+      const result = (await response.json().catch(() => null)) as {
+        repositories?: Array<{ fullName: string; defaultBranch: string }>;
+        error?: string;
+      } | null;
+      if (!response.ok || !result?.repositories) throw new Error(result?.error ?? 'GitHub could not be loaded.');
+      setGitHubRepositories(result.repositories);
+      setSelectedGitHubRepository((current) => current || result.repositories?.[0]?.fullName || '');
+      setGitHubStatus(
+        result.repositories.length
+          ? `${result.repositories.length} repositories available.`
+          : 'No repositories were found.',
+      );
+    } catch (cause) {
+      setGitHubStatus(cause instanceof Error ? cause.message : 'GitHub could not be loaded.');
+    } finally {
+      setIsLoadingGitHub(false);
+    }
+  }
+
+  async function attachGitHubFile() {
+    const [owner, repository] = selectedGitHubRepository.split('/');
+    if (!owner || !repository || !githubPath.trim()) return;
+    setIsLoadingGitHub(true);
+    setGitHubStatus(null);
+    try {
+      const response = await fetch(
+        `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/github-source`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ owner, repository, path: githubPath.trim() }),
+        },
+      );
+      const result = (await response.json().catch(() => null)) as { source?: StudioSource; error?: string } | null;
+      if (!response.ok || !result?.source) throw new Error(result?.error ?? 'GitHub could not read that file.');
+      addSources([result.source]);
+      setGitHubStatus(`Attached ${result.source.name}.`);
+    } catch (cause) {
+      setGitHubStatus(cause instanceof Error ? cause.message : 'GitHub could not read that file.');
+    } finally {
+      setIsLoadingGitHub(false);
+    }
+  }
 
   async function sendMessage(value = draft) {
     const text = value.trim();
     if (!text || isSending) return;
 
-    const nextMessages = [...messages, { role: 'user' as const, content: text, mode }];
+    const attachedSources = sources;
+    const nextMessages = [
+      ...messages,
+      { role: 'user' as const, content: text, mode, sources: attachedSources.map(({ name }) => name) },
+    ];
     setMessages(nextMessages);
     setDraft('');
     setError(null);
@@ -65,19 +158,23 @@ export function AiStudioClient({
           body: JSON.stringify({
             mode,
             messages: nextMessages.map(({ role, content }) => ({ role, content })),
+            sources: attachedSources,
           }),
         },
       );
       const result = (await response.json().catch(() => null)) as {
         answer?: string;
         error?: string;
-        appProposal?: (StaticAppProposal & { artifact: CustomerDeploymentArtifact }) | null;
+        appProposal?: (StaticAppProposal & { artifact: StaticSiteArtifact }) | null;
+        agentProposal?: { name: string; instructions: string } | null;
       } | null;
       if (!response.ok || !result?.answer) {
         throw new Error(result?.error || 'Mkety AI could not complete that response. Try again in a moment.');
       }
       if (result.appProposal) setAppProposal(result.appProposal);
+      if (result.agentProposal) setAgentProposal(result.agentProposal);
       setMessages([...nextMessages, { role: 'assistant', content: result.answer, mode }]);
+      setSources([]);
     } catch (cause) {
       setMessages(messages);
       setDraft(text);
@@ -91,6 +188,8 @@ export function AiStudioClient({
     setMessages([]);
     setDraft('');
     setAppProposal(null);
+    setAgentProposal(null);
+    setSources([]);
     setError(null);
   }
 
@@ -105,8 +204,8 @@ export function AiStudioClient({
             <p className="text-sm font-medium text-muted-foreground">AI Studio · {projectName}</p>
             <h1 className="mt-1 text-xl font-semibold">Think it through, then build a preview</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              Ask for help, or generate a small static app prototype. AI drafts are shown for review; deployment is an
-              explicit request and needs Platform Control approval.
+              Ask for help, or generate a small static app prototype. Review the draft, then publish through Deploy to
+              Cloudflare Pages when this workspace has access.
             </p>
           </div>
         </div>
@@ -143,6 +242,50 @@ export function AiStudioClient({
         </button>
       </div>
 
+      {agentProposal ? (
+        <section className="space-y-3 border-t bg-card p-4 md:p-5" aria-labelledby="ai-studio-agent-draft-heading">
+          <div className="mx-auto w-full max-w-3xl">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Agent draft · not created
+            </p>
+            <h2 id="ai-studio-agent-draft-heading" className="mt-1 text-lg font-semibold">
+              {agentProposal.name}
+            </h2>
+            <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 text-sm">
+              {agentProposal.instructions}
+            </pre>
+            {canCreateAgents ? (
+              <form action={createAiStudioAgentDraft} className="mt-3 flex flex-wrap items-center gap-3">
+                <input name="tenantSlug" type="hidden" value={tenantSlug} />
+                <input name="projectSlug" type="hidden" value={projectSlug} />
+                <input name="name" type="hidden" value={agentProposal.name} />
+                <input name="instructions" type="hidden" value={agentProposal.instructions} />
+                <button
+                  className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
+                  type="submit"
+                >
+                  Create agent draft
+                </button>
+                <button
+                  className="rounded-md border px-3 py-2 text-sm"
+                  onClick={() => setAgentProposal(null)}
+                  type="button"
+                >
+                  Discard
+                </button>
+                <span className="text-xs text-muted-foreground">
+                  Creates a draft only. Publishing remains a separate action.
+                </span>
+              </form>
+            ) : (
+              <p className="mt-3 text-sm text-muted-foreground">
+                A project manager with AI Workspace access can create this draft.
+              </p>
+            )}
+          </div>
+        </section>
+      ) : null}
+
       <div
         className="flex-1 space-y-4 overflow-y-auto bg-muted/20 p-4 md:p-6"
         role="log"
@@ -158,6 +301,10 @@ export function AiStudioClient({
               {mode === 'prototype'
                 ? 'Describe a small single-page app. Review its sandboxed preview, then request an approved preview deployment when a non-production environment is ready.'
                 : 'Ask naturally about Mkety AI, your project, or an idea you are working through.'}
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              The general AI Workspace is separate from Enterprise AI. Connect project files when you want the helper to
+              use them as context.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               {suggestions[mode].map((suggestion) => (
@@ -188,6 +335,9 @@ export function AiStudioClient({
                   tenantSlug={tenantSlug}
                   isUserMessage={message.role === 'user'}
                 />
+                {message.sources?.length ? (
+                  <p className="mt-2 text-xs text-muted-foreground">Attached: {message.sources.join(', ')}</p>
+                ) : null}
               </article>
             ))}
             {isSending ? (
@@ -233,45 +383,25 @@ export function AiStudioClient({
               workspace are blocked.
             </p>
 
-            {canRequestPreview && previewEnvironments.length > 0 ? (
-              <form action={createCustomerDeploymentRequest} className="mt-4 flex flex-wrap items-end gap-3">
+            {canPublishStaticSite ? (
+              <form action={publishStaticSite} className="mt-4 flex flex-wrap items-end gap-3">
                 <input name="tenantSlug" type="hidden" value={tenantSlug} />
                 <input name="projectSlug" type="hidden" value={projectSlug} />
-                <input name="releaseRef" type="hidden" value="ai-studio-static-preview" />
-                <input name="sourceRef" type="hidden" value="ai-studio-static-app" />
                 <input name="artifactJson" type="hidden" value={JSON.stringify(appProposal.artifact)} />
-                <label className="grid gap-1 text-sm">
-                  <span>Non-production environment</span>
-                  <select
-                    className="min-w-64 rounded-md border bg-background px-3 py-2"
-                    name="environmentId"
-                    onChange={(event) => setSelectedEnvironmentId(event.target.value)}
-                    required
-                    value={selectedEnvironmentId}
-                  >
-                    {previewEnvironments.map((environment) => (
-                      <option key={environment.id} value={environment.id}>
-                        {environment.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
                 <button
-                  className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={!selectedEnvironmentId}
+                  className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
                   type="submit"
                 >
-                  Request preview approval
+                  Publish with Deploy
                 </button>
                 <p className="basis-full text-xs text-muted-foreground">
-                  This stores the app bundle and creates a pending request. Platform Control must approve before
-                  isolated preview deployment. Preview availability also depends on customer app routing readiness.
-                  Production and domains are not changed.
+                  This publishes a static site to the workspace’s Cloudflare Pages production site. A workspace manager
+                  with Deploy access can publish directly; no extra Platform Control approval is required.
                 </p>
               </form>
-            ) : canRequestPreview ? (
+            ) : (
               <div className="mt-4 rounded-lg border p-3 text-sm">
-                <p>Create a non-production application environment in Deploy before requesting a preview.</p>
+                <p>A workspace manager with Deploy access can publish this static site.</p>
                 <Link
                   className="mt-2 inline-block font-medium text-primary hover:underline"
                   href={`/app/${tenantSlug}/projects/${projectSlug}/deploy`}
@@ -279,14 +409,119 @@ export function AiStudioClient({
                   Open Deploy workspace
                 </Link>
               </div>
-            ) : (
-              <p className="mt-4 text-sm text-muted-foreground">
-                A project manager with Deploy access can request an approved non-production preview.
-              </p>
             )}
           </div>
         </section>
       ) : null}
+
+      {publishedUrl ? (
+        <aside className="border-t bg-emerald-50 p-4 text-sm text-emerald-950" role="status">
+          Static site published:{' '}
+          <a className="font-medium underline" href={publishedUrl} rel="noreferrer" target="_blank">
+            {publishedUrl}
+          </a>
+        </aside>
+      ) : null}
+
+      <section className="space-y-3 border-t bg-card px-4 py-3 md:px-5" aria-label="AI Studio sources">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-muted">
+            <Paperclip className="h-4 w-4" aria-hidden="true" />
+            Add text files
+            <input
+              className="sr-only"
+              type="file"
+              multiple
+              accept=".txt,.md,.json,.csv,.html,.css,.js,.jsx,.ts,.tsx,.yaml,.yml,.xml"
+              onChange={(event) => void attachLocalFiles(event)}
+              disabled={isSending}
+            />
+          </label>
+          <button
+            className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"
+            type="button"
+            disabled={isLoadingGitHub || isSending}
+            onClick={() => void loadGitHubRepositories()}
+          >
+            <Github className="h-4 w-4" aria-hidden="true" />
+            {isLoadingGitHub ? 'Loading GitHub…' : 'Load GitHub repositories'}
+          </button>
+          {!githubRepositories.length ? (
+            <Link
+              className="text-sm font-medium text-primary hover:underline"
+              href={`/api/integrations/github/user-connect?returnUrl=${encodeURIComponent(`/app/${tenantSlug}/projects/${projectSlug}/ai/studio`)}`}
+            >
+              Connect GitHub
+            </Link>
+          ) : null}
+        </div>
+        {githubRepositories.length ? (
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid gap-1 text-xs text-muted-foreground">
+              Repository
+              <select
+                className="min-w-56 rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                value={selectedGitHubRepository}
+                onChange={(event) => setSelectedGitHubRepository(event.target.value)}
+                disabled={isSending || isLoadingGitHub}
+              >
+                {githubRepositories.map((repository) => (
+                  <option key={repository.fullName} value={repository.fullName}>
+                    {repository.fullName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-1 text-xs text-muted-foreground">
+              File path
+              <input
+                className="min-w-52 rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                value={githubPath}
+                onChange={(event) => setGitHubPath(event.target.value)}
+                placeholder="src/app.tsx"
+                maxLength={240}
+                disabled={isSending || isLoadingGitHub}
+              />
+            </label>
+            <button
+              className="rounded-md border px-3 py-2 text-sm"
+              type="button"
+              onClick={() => void attachGitHubFile()}
+              disabled={isSending || isLoadingGitHub || !selectedGitHubRepository || !githubPath.trim()}
+            >
+              Attach file
+            </button>
+          </div>
+        ) : null}
+        {sources.length ? (
+          <ul className="flex flex-wrap gap-2" aria-label="Attached source files">
+            {sources.map((source) => (
+              <li
+                key={source.name}
+                className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs"
+              >
+                {source.name}
+                <button
+                  type="button"
+                  aria-label={`Remove ${source.name}`}
+                  onClick={() => setSources((current) => current.filter((item) => item.name !== source.name))}
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <p className="text-xs text-muted-foreground">
+          Up to three text files (16 KB each) are sent with your next message only. GitHub access is read-only in AI
+          Studio.
+        </p>
+        {githubStatus ? (
+          <p className="text-xs text-muted-foreground" role="status">
+            {githubStatus}
+          </p>
+        ) : null}
+      </section>
 
       {error ? (
         <p role="alert" className="border-t bg-destructive/5 px-5 py-3 text-sm text-destructive md:px-6">

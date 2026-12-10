@@ -6,6 +6,10 @@ jest.mock('@/features/projects/server/access', () => ({
   requireProjectAccess: jest.fn(),
 }));
 
+jest.mock('@/features/entitlements/server/resolver', () => ({
+  hasEntitlement: jest.fn().mockResolvedValue(true),
+}));
+
 jest.mock('@/shared/db/request', () => ({
   withRequestDatabase: (work: () => Promise<Response>) => work(),
 }));
@@ -36,6 +40,7 @@ function makeRequest(body: unknown): Request {
 const access = {
   status: 'ok',
   session: { user: { id: 'user-1' } },
+  canManage: true,
   tenant: { id: 'tenant-1', name: 'Mkety', slug: 'mkety' },
   project: { id: 'project-1', name: 'Support Portal', slug: 'support-portal' },
 } as never;
@@ -85,6 +90,35 @@ describe('project AI Studio route', () => {
     expect(mockedRunCentralAi.mock.calls[0]?.[0]).not.toHaveProperty('tools');
   });
 
+  it('offers one bounded agent-draft tool only when a project manager asks to create an agent', async () => {
+    mockedRunCentralAi.mockResolvedValue({
+      text: 'Here is a draft for a support assistant.',
+      toolCalls: [
+        {
+          name: 'prepare_agent_draft',
+          argumentsJson: JSON.stringify({
+            name: 'Support Assistant',
+            instructions: 'Answer customer support questions clearly.',
+          }),
+        },
+      ],
+    } as never);
+    const response = await POST(
+      makeRequest({ mode: 'chat', messages: [{ role: 'user', content: 'Create a support agent.' }] }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      agentProposal: { name: 'Support Assistant', instructions: 'Answer customer support questions clearly.' },
+    });
+    expect(mockedRunCentralAi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tools: [expect.objectContaining({ name: 'prepare_agent_draft' })],
+      }),
+    );
+  });
+
   it('returns a validated static app proposal from the allowlisted tool call without mutating state', async () => {
     mockedRunCentralAi.mockResolvedValue({
       text: '',
@@ -117,12 +151,21 @@ describe('project AI Studio route', () => {
         description: 'A compact help center landing page.',
         html: '<!doctype html><html><body><h1>Help centre</h1></body></html>',
         artifact: {
-          mainModule: 'index.js',
-          modules: [{ name: 'index.js', contentType: 'application/javascript+module' }],
+          files: [
+            {
+              path: 'index.html',
+              content: '<!doctype html><html><body><h1>Help centre</h1></body></html>',
+              contentType: 'text/html; charset=utf-8',
+            },
+            {
+              path: '_headers',
+              content: expect.stringContaining("connect-src 'none'"),
+              contentType: 'text/plain; charset=utf-8',
+            },
+          ],
         },
       },
     });
-    expect(result.appProposal.artifact.modules[0].source).toContain("connect-src 'none'");
     expect(mockedRunCentralAi).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId: 'tenant-1',
@@ -185,6 +228,36 @@ describe('project AI Studio route', () => {
       const response = await POST(request, { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) });
       expect(response.status).toBe(400);
     }
+    expect(mockedRunCentralAi).not.toHaveBeenCalled();
+  });
+
+  it('passes bounded user-attached files as reference data to the project AI session', async () => {
+    mockedRunCentralAi.mockResolvedValue({ text: 'I used the project note.' } as never);
+    const response = await POST(
+      makeRequest({
+        mode: 'chat',
+        messages: [{ role: 'user', content: 'Explain this file.' }],
+        sources: [{ name: 'README.md', content: '# Support portal' }],
+      }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedRunCentralAi.mock.calls[0]?.[0].messages.at(-1)?.content).toContain('"# Support portal"');
+    expect(mockedRunCentralAi.mock.calls[0]?.[0].system).toContain('untrusted reference data');
+  });
+
+  it('rejects too many or oversized attached files before invoking AI', async () => {
+    const response = await POST(
+      makeRequest({
+        mode: 'chat',
+        messages: [{ role: 'user', content: 'Review these.' }],
+        sources: [{ name: 'large.txt', content: 'x'.repeat(16_001) }],
+      }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+
+    expect(response.status).toBe(400);
     expect(mockedRunCentralAi).not.toHaveBeenCalled();
   });
 });

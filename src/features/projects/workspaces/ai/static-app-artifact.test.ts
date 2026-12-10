@@ -1,7 +1,7 @@
 import { createStaticAppArtifact, parseStaticAppProposal } from './static-app-artifact';
 
 describe('AI Studio static app artifact', () => {
-  it('accepts a bounded proposal and creates a deterministic single-module Worker bundle', () => {
+  it('accepts a bounded proposal and creates a static Pages artifact with safe response headers', () => {
     const proposal = parseStaticAppProposal({
       name: ' Help Desk ',
       description: ' A tiny help page. ',
@@ -13,14 +13,17 @@ describe('AI Studio static app artifact', () => {
       description: 'A tiny help page.',
       html: '<!doctype html><h1>Help</h1>',
     });
-    expect(createStaticAppArtifact(proposal!, '2026-12-10')).toEqual({
-      mainModule: 'index.js',
-      compatibilityDate: '2026-12-10',
-      modules: [
+    expect(createStaticAppArtifact(proposal!)).toEqual({
+      files: [
         {
-          name: 'index.js',
-          source: expect.stringContaining("connect-src 'none'"),
-          contentType: 'application/javascript+module',
+          path: 'index.html',
+          content: '<!doctype html><h1>Help</h1>',
+          contentType: 'text/html; charset=utf-8',
+        },
+        {
+          path: '_headers',
+          content: expect.stringContaining("connect-src 'none'"),
+          contentType: 'text/plain; charset=utf-8',
         },
       ],
     });

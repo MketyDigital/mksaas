@@ -1,5 +1,9 @@
-jest.mock('@/features/deploy/actions', () => ({
-  createCustomerDeploymentRequest: jest.fn(),
+jest.mock('@/features/deploy/static-site-actions', () => ({
+  publishStaticSite: jest.fn(),
+}));
+
+jest.mock('./actions', () => ({
+  createAiStudioAgentDraft: jest.fn(),
 }));
 
 jest.mock('@/features/assistant/components/ChatMessageRenderer', () => ({
@@ -18,11 +22,16 @@ describe('AI Studio app builder', () => {
     jest.clearAllMocks();
   });
 
-  it('shows a sandboxed generated app and waits for an explicit preview request', async () => {
+  it('shows a sandboxed generated app and offers an explicit Deploy production publish', async () => {
     const artifact = {
-      mainModule: 'index.js',
-      compatibilityDate: '2026-12-10',
-      modules: [{ name: 'index.js', source: 'export default {}', contentType: 'application/javascript+module' }],
+      files: [
+        { path: 'index.html', content: '<h1>Help</h1>', contentType: 'text/html; charset=utf-8' },
+        {
+          path: '_headers',
+          content: '/*\\n Content-Security-Policy: default-src none',
+          contentType: 'text/plain; charset=utf-8',
+        },
+      ],
     };
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -34,10 +43,10 @@ describe('AI Studio app builder', () => {
 
     render(
       <AiStudioClient
-        canRequestPreview
+        canCreateAgents
+        canPublishStaticSite
         projectName="Support Portal"
         projectSlug="support-portal"
-        previewEnvironments={[{ id: 'env-preview', label: 'Support Portal · Preview' }]}
         tenantSlug="mkety"
       />,
     );
@@ -51,23 +60,91 @@ describe('AI Studio app builder', () => {
     const preview = screen.getByTitle('Support Portal sandboxed app preview');
     expect(preview).toHaveAttribute('sandbox', 'allow-scripts');
     expect(preview.getAttribute('srcdoc')).toContain("connect-src 'none'");
-    expect(screen.getByRole('button', { name: /Request preview approval/i })).toBeInTheDocument();
-    expect(screen.getByText(/Platform Control must approve/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Publish with Deploy/i })).toBeInTheDocument();
+    expect(screen.getByText(/no extra Platform Control approval/i)).toBeInTheDocument();
 
     await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
   });
 
-  it('does not show a deployment action for a project without a non-production environment', () => {
+  it('directs users without Deploy entitlement to the Deploy workspace', () => {
     render(
       <AiStudioClient
-        canRequestPreview
+        canCreateAgents
+        canPublishStaticSite={false}
         projectName="Support Portal"
         projectSlug="support-portal"
-        previewEnvironments={[]}
         tenantSlug="mkety"
       />,
     );
 
-    expect(screen.queryByRole('button', { name: /Request preview approval/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Publish with Deploy/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open Deploy workspace' })).toHaveAttribute(
+      'href',
+      '/app/mkety/projects/support-portal/deploy',
+    );
+  });
+
+  it('imports one GitHub file and includes it only with the next AI message', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ repositories: [{ fullName: 'MketyDigital/mksaas', defaultBranch: 'main' }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ source: { name: 'MketyDigital/mksaas/README.md', content: '# Project context' } }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ answer: 'I read the README.' }) }) as jest.Mock;
+
+    render(
+      <AiStudioClient
+        canCreateAgents
+        canPublishStaticSite={false}
+        projectName="Support Portal"
+        projectSlug="support-portal"
+        tenantSlug="mkety"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Load GitHub repositories/i }));
+    expect(await screen.findByRole('option', { name: 'MketyDigital/mksaas' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('File path'), { target: { value: 'README.md' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Attach file' }));
+    expect(await screen.findByText('MketyDigital/mksaas/README.md')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Message Mkety AI'), { target: { value: 'Summarize this project.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(3));
+    const aiRequest = (global.fetch as jest.Mock).mock.calls[2]?.[1];
+    expect(JSON.parse(aiRequest.body)).toMatchObject({
+      sources: [{ name: 'MketyDigital/mksaas/README.md', content: '# Project context' }],
+    });
+  });
+
+  it('requires the manager to confirm creating an agent draft', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        answer: 'Review this agent draft before creating it.',
+        agentProposal: { name: 'Support Assistant', instructions: 'Answer support questions with concise steps.' },
+      }),
+    }) as jest.Mock;
+
+    render(
+      <AiStudioClient
+        canCreateAgents
+        canPublishStaticSite={false}
+        projectName="Support Portal"
+        projectSlug="support-portal"
+        tenantSlug="mkety"
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Message Mkety AI'), { target: { value: 'Create a support agent.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Support Assistant')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create agent draft' })).toBeInTheDocument();
+    expect(screen.getByText(/Publishing remains a separate action/i)).toBeInTheDocument();
   });
 });

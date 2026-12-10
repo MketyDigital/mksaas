@@ -1,4 +1,4 @@
-import type { CustomerDeploymentArtifact } from '@/features/deploy/server/providers/customer-deployment-artifact';
+import type { StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
 
 export interface StaticAppProposal {
   name: string;
@@ -8,7 +8,7 @@ export interface StaticAppProposal {
 
 const MAX_APP_HTML_BYTES = 48_000;
 const APP_DOCUMENT_POLICY =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'";
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'";
 
 export function parseStaticAppProposal(value: unknown): StaticAppProposal | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -33,21 +33,18 @@ export function parseStaticAppProposal(value: unknown): StaticAppProposal | null
   };
 }
 
-export function createStaticAppArtifact(
-  proposal: StaticAppProposal,
-  compatibilityDate = new Date().toISOString().slice(0, 10),
-): CustomerDeploymentArtifact {
-  const document = JSON.stringify(proposal.html);
-  const source = `const documentHtml = ${document};\n\nexport default {\n  async fetch() {\n    return new Response(documentHtml, {\n      headers: {\n        'content-type': 'text/html; charset=utf-8',\n        'content-security-policy': ${JSON.stringify(APP_DOCUMENT_POLICY)},\n        'x-content-type-options': 'nosniff',\n        'referrer-policy': 'no-referrer'\n      }\n    });\n  }\n};\n`;
-
+export function createStaticAppArtifact(proposal: StaticAppProposal): StaticSiteArtifact {
   return {
-    mainModule: 'index.js',
-    compatibilityDate,
-    modules: [
+    files: [
       {
-        name: 'index.js',
-        source,
-        contentType: 'application/javascript+module',
+        path: 'index.html',
+        content: proposal.html,
+        contentType: 'text/html; charset=utf-8',
+      },
+      {
+        path: '_headers',
+        content: `/*\n  Content-Security-Policy: ${APP_DOCUMENT_POLICY}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n`,
+        contentType: 'text/plain; charset=utf-8',
       },
     ],
   };

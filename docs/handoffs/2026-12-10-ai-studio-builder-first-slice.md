@@ -1,63 +1,35 @@
-# AI Studio app-builder first-slice handoff — 2026-12-10
+# AI Workspace and static Deploy clarification — 2026-12-10
 
 ## Requested
 
-Extend project AI Studio beyond chat/prototype advice so the first slice includes bounded tool use, user-confirmed mutations, and preview deployment. Keep the implementation small and reuse existing Mkety runtime and Deploy approval boundaries.
+Continue the AI Workspace/app-builder work with tools, user-confirmed mutations, and deployment. Keep normal project AI as the general Mkety Platform orchestrator; keep Enterprise AI separate. Add GitHub/files as sources. Simple static sites should go through Cloudflare Pages or Azure Static Web Apps and may publish directly to production for an entitled workspace owner/manager. Special infrastructure remains a separate path. The user reports that `MKETY_DEPLOYMENT_LOOKUP_SECRET` is set and says its value has no special format.
 
-## Already present
+## Current repository findings
 
-- Project-scoped Agent Builder, knowledge, AI test playground, `agent_runs`, versioning/publishing, and managed central AI runtime.
-- Deploy app/environment metadata and customer-app preview requests, bounded manifest parsing, R2 artifact storage, server authorization/entitlement checks, Platform Control approval, and non-production-only execution.
-- The AI Studio draft was chat/prototype-only before this scope update.
+- `AGENTS.md` defines Mkety Platform AI, Workspaces, Deploy, integrations, apps, domains, and infrastructure as core platform capabilities. Enterprise AI has an independently gated customer runtime.
+- Existing AI Studio was a chat and static-app prototype, with one proposal tool and a sandboxed browser preview. It routed deployment through an isolated customer Worker and Platform Control approval.
+- Existing Deploy includes Workers for Platforms/Worker candidates and approved production alias promotion. This continuation adds a distinct Cloudflare Pages asset-upload transport and direct static production action; Azure Static Web Apps remains unimplemented.
+- Existing GitHub user OAuth is stored in the `accounts` table and the OAuth scopes include repository access. The new AI Studio source path uses that connected user token only to list repositories and read one selected file; it does not write to GitHub.
+- The existing hostname resolver required a 32-character minimum, despite the user's opaque-string secret contract. That validation is being changed to non-empty plus exact Bearer comparison.
 
-## Changed
+## Changes in progress
 
-- Added a bounded `prepare_static_app` function-call output for single-page HTML/CSS/JavaScript drafts.
-- Added size/type validation and deterministic wrapping as one Worker module with a restrictive response CSP.
-- Added an in-browser `sandbox="allow-scripts"` preview with a restrictive CSP and no same-origin/network permission.
-- Added an explicit preview-request action that submits a generated JSON manifest into the existing Deploy customer-app request flow; the Deploy action now accepts either its existing uploaded bundle or a bounded JSON form field.
-- Added an AI Studio page query for eligible non-production environments and the current `workspace.deploy` entitlement/manager permission.
-- Added a current AI Studio scope document and updated `CURRENT_WORKSTREAM_STATUS.md`.
+- Changed hostname lookup authentication to accept any non-empty header-safe string with an exact `Authorization: Bearer <secret>` comparison.
+- Added bounded local text-file context and a GitHub repository/file reader for AI Studio; source text is sent for one request only and treated as untrusted reference data.
+- Added a bounded agent-draft tool and a user-confirmed server action that checks project manager access and `workspace.ai`; publishing remains separate.
+- Updated the AI Studio spec to make Deploy the only provider boundary and to separate normal AI Workspace from Enterprise AI.
+- Modified the read-only mkety.app audit workflow to also emit its redacted result to the job log, because its previous output was only in an Actions summary and not retrievable through the available GitHub interface.
 
-## Files/modules affected
+## Still required before this slice is release-ready
 
-- AI Studio route and client under `src/app/api/tenants/[tenant]/projects/[project]/ai-studio/` and `src/features/projects/workspaces/ai/`.
-- `src/app/app/[tenant]/projects/[project]/ai/studio/page.tsx`.
-- Existing preview submission parser in `src/features/deploy/actions.ts`.
-- `docs/superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md`.
-- `docs/CURRENT_WORKSTREAM_STATUS.md`.
+- Keep the Worker-based customer candidate action isolated from AI Studio; AI prototypes now use the separate Pages static-file artifact and direct production action.
+- Implement Azure Static Web Apps connection/provider support. Cloudflare Pages transport follows Wrangler's documented upload-token, asset-check/upload, and multipart-manifest flow; do not call it production-ready until a candidate provider smoke passes.
+- Keep direct production publish limited to entitled owner/manager actions on supported static providers; retain special handling for complex infrastructure.
+- Read the fresh read-only Cloudflare audit output to verify the dispatch namespace and `MKETY_DEPLOYMENT_LOOKUP_SECRET` bindings. Do not change DNS or Mail routing as part of this step.
 
-## Database/environment changes
+## Verification and deployment
 
-- No schema migration or new environment variable.
-- Preview submission reuses existing R2 artifact storage and `deployment_requests` records.
-- No provider credentials, production AI inference flags, DNS, Mail, or Assist changes.
-
-## Tests/type-check/build
-
-- Added route coverage for access isolation, tool scope/output validation, unsupported tool routes, and fail-closed behavior.
-- Added static artifact validation and AI Studio sandbox/preview-action coverage.
-- Local dependencies are not installed in this workspace, so no local test, type-check, lint, or build result is claimed. Exact-head GitHub CI is the verification source after push.
-
-## Deployment/runtime verification
-
-- The app change remains in draft PR #551 and is not deployed to production.
-- The existing isolated public-candidate workflow deploys its separate validation Worker and runs public-route smokes; that does not certify real customer app previews.
-- Current status evidence says the production customer router is inactive due to Cloudflare dispatch namespace access (403) and missing `MKETY_DEPLOYMENT_LOOKUP_SECRET` binding. Preview request creation can be verified in code; live customer preview availability remains blocked until router access/binding and isolated-router smoke are completed.
-
-## Current status
-
-`IMPLEMENTED IN DRAFT PR #551`. Code commit `76718d4cb00f37a2156fe6667a66d8691f84dd39` passed exact-head CI tests, build, lint, type-check, Enterprise commercial PostgreSQL checks, AI Workspace Foundation Smoke, Platform Core Workspaces Smoke, Cloudflare vinext Smoke, and the isolated public candidate validation. The candidate verified a separate Worker and public routes; it does not certify the customer deployment router or deploy this feature to production. The PR remains draft.
-
-## Known blockers/risks
-
-- Tool calling only works on supported managed Workers AI routes; the central runtime rejects it for BYOK and external managed adapters. Chat remains available when app generation is unsupported.
-- The browser/worker static app policy blocks network access and external resources by design.
-- A live deployment cannot be claimed while the customer router is inactive.
-
-## Exact next steps
-
-1. Resolve the customer router's dispatch access and secret-binding prerequisites before claiming live preview deployment.
-2. After router setup, run the isolated router smoke and verify a non-production customer preview end to end.
-3. Keep the AI Studio PR draft and out of production until the user decides on the later production release.
-
+- Local `node_modules` is absent in this environment, so local Jest/typecheck/lint/build results are not available.
+- Exact-head GitHub CI must run after these code changes are pushed.
+- PR #551 remains a draft and no production deployment has been performed for this continuation.
+- No Mail or Assist application code, routing, or deployment was changed.
