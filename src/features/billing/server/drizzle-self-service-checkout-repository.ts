@@ -73,6 +73,9 @@ export const drizzleSelfServiceCheckoutRepository: SelfServiceCheckoutRepository
             return { ...pending, tenantId: input.tenantId, resumeUrl: pending.checkoutUrl };
           }
         }
+        if (conflictingSubscription.status === 'pending_payment') {
+          throw new Error('A previous checkout is still pending. Return to that checkout or contact Mkety support before starting a different payment.');
+        }
         throw new Error(
           requestedFamily === 'mail'
             ? 'This workspace already has a current Mkety Mail subscription.'

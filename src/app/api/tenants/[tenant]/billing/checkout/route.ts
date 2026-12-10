@@ -159,7 +159,7 @@ async function createCheckout(request: Request, context: RouteContext) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Checkout could not be created.';
-    const status = /already has a current Mkety .*subscription/i.test(message) ? 409 : 502;
+    const status = /already has a current Mkety .*subscription|previous checkout is still pending/i.test(message) ? 409 : 502;
     return json({ success: false, message }, status);
   }
 }
