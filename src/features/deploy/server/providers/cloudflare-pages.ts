@@ -5,6 +5,7 @@ import type { StaticSiteArtifact } from './static-site-artifact';
 interface CloudflareEnvelope<T> {
   success?: boolean;
   result?: T;
+  errors?: Array<{ code?: number }>;
 }
 
 export interface CloudflarePagesTransport {
@@ -54,9 +55,12 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
     const payload = (await response.json().catch(() => null)) as CloudflareEnvelope<T> | null;
     if (options.allowNotFound && response.status === 404) return null;
     if (!response.ok || payload?.success !== true || payload.result === undefined) {
-      throw new Error(
-        'Cloudflare Pages deployment failed. Check the Deploy provider connection and account permissions.',
-      );
+      const codes = payload?.errors
+        ?.map((error) => error.code)
+        .filter((code): code is number => Number.isInteger(code))
+        .slice(0, 3);
+      const providerCode = codes?.length ? `, Cloudflare code ${codes.join(',')}` : '';
+      throw new Error(`Cloudflare Pages deployment failed (HTTP ${response.status}${providerCode}).`);
     }
     return payload.result;
   }
@@ -89,7 +93,7 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
     if (!jwt) throw new Error('Cloudflare Pages did not issue an asset upload token.');
     const hashes = input.artifact.files.map((file) => digest(file.content));
     const missing = await this.request<string[]>(
-      '/pages/assets/check-missing',
+      this.path('/assets/check-missing'),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -114,7 +118,7 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
           });
       }
       await this.request<unknown>(
-        '/pages/assets/upload',
+        this.path('/assets/upload'),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

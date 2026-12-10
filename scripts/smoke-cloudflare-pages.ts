@@ -23,6 +23,7 @@ const artifact = parseStaticSiteArtifact({
 });
 
 let deploymentUrl = '';
+let deploymentFailed = false;
 try {
   const deployment = await transport.deploy({ projectName, artifact, releaseRef: marker });
   deploymentUrl = deployment.url;
@@ -32,7 +33,15 @@ try {
     throw new Error('Cloudflare Pages smoke could not verify the deployed test page.');
   }
   console.log(`Cloudflare Pages smoke passed: ${deployment.url}`);
+} catch (error) {
+  deploymentFailed = true;
+  throw error;
 } finally {
-  await transport.deleteProject(projectName);
-  console.log(`Removed temporary Pages project ${projectName}${deploymentUrl ? ` (${deploymentUrl})` : ''}.`);
+  try {
+    await transport.deleteProject(projectName);
+    console.log(`Removed temporary Pages project ${projectName}${deploymentUrl ? ` (${deploymentUrl})` : ''}.`);
+  } catch (error) {
+    if (!deploymentFailed) throw error;
+    console.warn(`Could not remove temporary Pages project ${projectName}; provider smoke already failed.`);
+  }
 }
