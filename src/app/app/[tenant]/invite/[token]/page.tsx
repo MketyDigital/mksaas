@@ -11,6 +11,7 @@ import { redirect } from 'next/navigation';
 
 import { acceptInvite, validateInviteToken } from '@/features/admin/services/invite-service';
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
+import { withRequestDatabase } from '@/shared/db/request';
 import { auth } from '@/shared/lib/auth';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
@@ -19,6 +20,10 @@ interface InvitePageProps {
 }
 
 export default async function InvitePage({ params }: InvitePageProps) {
+  return withRequestDatabase(() => renderInvitePage({ params }));
+}
+
+async function renderInvitePage({ params }: InvitePageProps) {
   const { tenant: tenantSlug, token } = await params;
 
   // Verify tenant exists

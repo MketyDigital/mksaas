@@ -6,7 +6,7 @@
  * Server actions for managing tenant invitations.
  */
 
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { randomBytes } from 'crypto';
 
@@ -551,6 +551,22 @@ export async function acceptInvite(tenantSlug: string, token: string, userId: st
     // Verify email matches
     if (user.email?.toLowerCase() !== invite.email.toLowerCase()) {
       return { success: false, error: 'This invitation was sent to a different email address' };
+    }
+
+    // Admin invitations can grant control of a workspace. Mkety's identity
+    // bridge stores external identity email only when the provider verified it.
+    // Older accounts may instead carry the legacy emailVerified timestamp.
+    if (invite.role === 'admin' && !user.emailVerified) {
+      const verifiedIdentity = await db.query.externalIdentities.findFirst({
+        where: and(
+          eq(schema.externalIdentities.userId, userId),
+          sql`lower(${schema.externalIdentities.email}) = ${invite.email.toLowerCase()}`,
+        ),
+        columns: { id: true },
+      });
+      if (!verifiedIdentity) {
+        return { success: false, error: 'Sign in with a verified email address to accept this administrator invitation.' };
+      }
     }
 
     // Check if already a member
