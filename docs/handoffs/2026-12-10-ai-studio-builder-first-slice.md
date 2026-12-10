@@ -29,7 +29,6 @@ Continue the AI Workspace/app-builder work with tools, user-confirmed mutations,
 
 ## Verification and deployment
 
-- Local `node_modules` is absent in this environment, so local Jest/typecheck/lint/build results are not available.
-- Exact-head GitHub CI must run after these code changes are pushed.
-- PR #551 remains a draft and no production deployment has been performed for this continuation.
+- Local `node_modules` is absent in this environment, so local Jest/typecheck/lint/build results are not available. Exact-head GitHub CI for head `589c4838df28b2532c9636257ec89c3507afc86c` passed tests, type-check, lint, build, CodeQL, the AI Workspace foundation smoke, workspace shell smoke, and vinext build.
+- The isolated public candidate workflow is still running; the Pages provider has not had a credentialed external smoke. PR #551 remains a draft and no production deployment has been performed for this continuation.
 - No Mail or Assist application code, routing, or deployment was changed.
