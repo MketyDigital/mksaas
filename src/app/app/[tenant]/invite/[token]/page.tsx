@@ -2,7 +2,7 @@
  * Invite Acceptance Page
  *
  * Validates an invite token and redirects to sign-in if needed,
- * or directly to onboarding if already authenticated.
+ * or to the workspace if already authenticated.
  */
 
 import { XCircle } from 'lucide-react';
@@ -56,8 +56,8 @@ async function renderInvitePage({ params }: InvitePageProps) {
 
   if (!session?.user?.id) {
     // Not authenticated - redirect to sign in with callback
-    const callbackUrl = encodeURIComponent(`/app/${tenantSlug}/invite/${token}`);
-    redirect(`/login?callbackUrl=${callbackUrl}&invite_email=${encodeURIComponent(inviteData.email)}`);
+    const returnTo = encodeURIComponent(`/app/${tenantSlug}/invite/${token}`);
+    redirect(`/login?returnTo=${returnTo}`);
   }
 
   // Verify email matches
@@ -83,8 +83,8 @@ async function renderInvitePage({ params }: InvitePageProps) {
     );
   }
 
-  // Success - redirect to onboarding
-  redirect(`/app/${tenantSlug}/onboarding/cv`);
+  // The workspace is available after membership is established.
+  redirect(`/app/${tenantSlug}`);
 }
 
 // Error component
