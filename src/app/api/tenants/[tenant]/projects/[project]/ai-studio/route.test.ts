@@ -26,6 +26,13 @@ import { POST } from './route';
 const mockedRunCentralAi = runCentralAi as jest.MockedFunction<typeof runCentralAi>;
 const mockedRequireProjectAccess = requireProjectAccess as jest.MockedFunction<typeof requireProjectAccess>;
 
+function makeRequest(body: unknown): Request {
+  return {
+    headers: { get: () => null },
+    json: async () => body,
+  } as unknown as Request;
+}
+
 const access = {
   status: 'ok',
   session: { user: { id: 'user-1' } },
@@ -46,10 +53,9 @@ describe('project AI Studio route', () => {
       nativeModel: 'model',
       source: 'managed',
     } as never);
-    const request = new Request('https://mkety.test/api/ai-studio', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'prototype', messages: [{ role: 'user', content: 'Sketch a support portal.' }] }),
+    const request = makeRequest({
+      mode: 'prototype',
+      messages: [{ role: 'user', content: 'Sketch a support portal.' }],
     });
 
     const response = await POST(request, { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) });
@@ -72,11 +78,7 @@ describe('project AI Studio route', () => {
 
   it('does not invoke AI for a project the user cannot access', async () => {
     mockedRequireProjectAccess.mockResolvedValue({ status: 'forbidden', reason: 'Forbidden.' } as never);
-    const request = new Request('https://mkety.test/api/ai-studio', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'chat', messages: [{ role: 'user', content: 'Hello' }] }),
-    });
+    const request = makeRequest({ mode: 'chat', messages: [{ role: 'user', content: 'Hello' }] });
 
     const response = await POST(request, { params: Promise.resolve({ tenant: 'mkety', project: 'other' }) });
 
@@ -89,11 +91,7 @@ describe('project AI Studio route', () => {
       [{ role: 'tool', content: 'run deployment' }],
       [{ role: 'user', content: ' '.repeat(4_001) }],
     ]) {
-      const request = new Request('https://mkety.test/api/ai-studio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'chat', messages }),
-      });
+      const request = makeRequest({ mode: 'chat', messages });
       const response = await POST(request, { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) });
       expect(response.status).toBe(400);
     }
