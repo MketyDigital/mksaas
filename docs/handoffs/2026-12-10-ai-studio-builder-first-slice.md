@@ -29,6 +29,6 @@ Continue the AI Workspace/app-builder work with tools, user-confirmed mutations,
 
 ## Verification and deployment
 
-- Local `node_modules` is absent in this environment, so local Jest/typecheck/lint/build results are not available. Exact-head GitHub CI for head `589c4838df28b2532c9636257ec89c3507afc86c` passed tests, type-check, lint, build, CodeQL, the AI Workspace foundation smoke, workspace shell smoke, and vinext build.
+- Local `node_modules` is absent in this environment, so local Jest/typecheck/lint/build results are not available. Exact-head GitHub CI for head `01393dba43b646d42d93628413ce384b6785ae95` passed tests, type-check, lint, build, CodeQL, the AI Workspace foundation smoke, workspace shell smoke, and vinext build.
 - Isolated candidate workflow [#48639690954](https://github.com/MketyDigital/mksaas/actions/runs/48639690954) passed tests, type-check, lint, vinext, candidate build, route/copy smoke, Enterprise payment boundary, and public-AI memory/privacy smoke. Pages provider smoke [#48643028109](https://github.com/MketyDigital/mksaas/actions/runs/48643028109) reached Cloudflare but failed at project creation with HTTP 403 / code 10000 under the existing Worker deployment token. GitHub Actions secret names could not be enumerated through the connected credential (403), so a separate Pages token cannot be verified from here. PR #551 remains a draft and no production deployment has been made for this continuation.
 - No Mail or Assist application code, routing, or deployment was changed.
