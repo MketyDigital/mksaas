@@ -22,7 +22,8 @@ function slugify(value: string, max = 30) {
 
 function getPagesProvider() {
   const accountId = process.env.MKETY_DEPLOY_CLOUDFLARE_ACCOUNT_ID ?? '';
-  const apiToken = process.env.MKETY_DEPLOY_CLOUDFLARE_API_TOKEN ?? '';
+  const apiToken =
+    process.env.MKETY_DEPLOY_CLOUDFLARE_PAGES_API_TOKEN ?? process.env.MKETY_DEPLOY_CLOUDFLARE_API_TOKEN ?? '';
   return new CloudflarePagesApiTransport({ accountId, apiToken });
 }
 

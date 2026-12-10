@@ -23,12 +23,12 @@ Continue the AI Workspace/app-builder work with tools, user-confirmed mutations,
 ## Still required before this slice is release-ready
 
 - Keep the Worker-based customer candidate action isolated from AI Studio; AI prototypes now use the separate Pages static-file artifact and direct production action.
-- Implement Azure Static Web Apps connection/provider support. Cloudflare Pages transport follows Wrangler's documented upload-token, asset-check/upload, and multipart-manifest flow; do not call it production-ready until a candidate provider smoke passes.
+- Implement Azure Static Web Apps connection/provider support. Cloudflare Pages transport follows Wrangler's documented upload-token, account-scoped asset-check/upload, and multipart-manifest flow. The first credentialed smoke exposed a missing account path in the asset endpoints; the adapter is corrected. The current repo `CLOUDFLARE_API_TOKEN` then received HTTP 403 / Cloudflare code 10000 when creating a Pages project, so it lacks Pages API authorization. Add `CLOUDFLARE_PAGES_API_TOKEN` with Pages project edit permission, then dispatch `mkety-public-candidate-deploy.yml` with `pages_smoke_only=true` before calling this production-ready.
 - Keep direct production publish limited to entitled owner/manager actions on supported static providers; retain special handling for complex infrastructure.
 - Read the fresh read-only Cloudflare audit output to verify the dispatch namespace and `MKETY_DEPLOYMENT_LOOKUP_SECRET` bindings. Do not change DNS or Mail routing as part of this step.
 
 ## Verification and deployment
 
 - Local `node_modules` is absent in this environment, so local Jest/typecheck/lint/build results are not available. Exact-head GitHub CI for head `589c4838df28b2532c9636257ec89c3507afc86c` passed tests, type-check, lint, build, CodeQL, the AI Workspace foundation smoke, workspace shell smoke, and vinext build.
-- The isolated public candidate workflow is still running; the Pages provider has not had a credentialed external smoke. PR #551 remains a draft and no production deployment has been performed for this continuation.
+- Isolated candidate workflow [#48639690954](https://github.com/MketyDigital/mksaas/actions/runs/48639690954) passed tests, type-check, lint, vinext, candidate build, route/copy smoke, Enterprise payment boundary, and public-AI memory/privacy smoke. Pages provider smoke [#48643028109](https://github.com/MketyDigital/mksaas/actions/runs/48643028109) reached Cloudflare but failed at project creation with HTTP 403 / code 10000 under the existing Worker deployment token. GitHub Actions secret names could not be enumerated through the connected credential (403), so a separate Pages token cannot be verified from here. PR #551 remains a draft and no production deployment has been made for this continuation.
 - No Mail or Assist application code, routing, or deployment was changed.
