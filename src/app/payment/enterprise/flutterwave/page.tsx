@@ -3,6 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import { enterpriseOrderRepository } from '@/features/enterprise-checkout/server/repository';
 import { FlutterwaveInlineLauncher } from '@/features/payments/components/FlutterwaveInlineLauncher';
 import { createCentralFlutterwaveCheckout } from '@/features/payments/central-flutterwave-broker';
+import { withRequestDatabase } from '@/shared/db/request';
 
 interface PageProps {
   searchParams: Promise<{ orderId?: string }>;
@@ -14,6 +15,10 @@ export const metadata = {
 };
 
 export default async function EnterpriseFlutterwavePage({ searchParams }: PageProps) {
+  return withRequestDatabase(() => renderEnterpriseFlutterwavePage({ searchParams }));
+}
+
+async function renderEnterpriseFlutterwavePage({ searchParams }: PageProps) {
   const query = await searchParams;
   const orderId = String(query.orderId ?? '');
   if (!orderId) notFound();

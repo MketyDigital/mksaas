@@ -5,6 +5,7 @@ import { FlutterwaveInlineLauncher } from '@/features/payments/components/Flutte
 import { createCentralFlutterwaveCheckout } from '@/features/payments/central-flutterwave-broker';
 import { normalizeTenantPaymentReturnPath } from '@/features/payments/return-path';
 import { db } from '@/shared/db';
+import { withRequestDatabase } from '@/shared/db/request';
 import { billingCheckouts, tenantMemberships, tenants } from '@/shared/db/schema';
 import { auth } from '@/shared/lib/auth';
 
@@ -18,6 +19,10 @@ export const metadata = {
 };
 
 export default async function FlutterwaveInlinePage({ searchParams }: PageProps) {
+  return withRequestDatabase(() => renderFlutterwaveInlinePage({ searchParams }));
+}
+
+async function renderFlutterwaveInlinePage({ searchParams }: PageProps) {
   const session = await auth();
   if (!session?.user?.id) redirect('/login');
 

@@ -1,6 +1,9 @@
 /** @jest-environment node */
 
 const mockPaymentSettings = jest.fn();
+const mockRequestDatabase = jest.fn();
+
+jest.mock('@/shared/db/request', () => ({ withRequestDatabase: mockRequestDatabase }));
 
 jest.mock('@/features/payments/settings', () => ({
   getMketyPaymentSettings: mockPaymentSettings,
@@ -17,6 +20,7 @@ describe('POST /api/payments/flutterwave/start', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    mockRequestDatabase.mockImplementation((work: () => Promise<unknown>) => work());
     process.env.FLUTTERWAVE_CHECKOUT_BROKER_SECRET = 'x'.repeat(40);
     process.env.FLUTTERWAVE_STANDARD_SECRET_KEY = 'FLWSECK_TEST-example';
     process.env.FLUTTERWAVE_STANDARD_WEBHOOK_HASH = 'standard-hash';
@@ -75,6 +79,7 @@ describe('POST /api/payments/flutterwave/start', () => {
   it('rejects callers without the internal broker secret', async () => {
     const response = await POST(request('wrong-secret'));
     expect(response.status).toBe(401);
+    expect(mockRequestDatabase).not.toHaveBeenCalled();
   });
 
   it('creates a hosted Flutterwave v3 checkout for the Media handoff', async () => {
@@ -82,6 +87,7 @@ describe('POST /api/payments/flutterwave/start', () => {
     const payload = await response.json();
 
     expect(response.status).toBe(200);
+    expect(mockRequestDatabase).toHaveBeenCalledTimes(1);
     expect(payload).toMatchObject({
       success: true,
       reference: 'MKM-A83K27',

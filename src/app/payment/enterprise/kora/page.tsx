@@ -2,6 +2,7 @@ import { notFound, redirect } from 'next/navigation';
 
 import { enterpriseOrderRepository } from '@/features/enterprise-checkout/server/repository';
 import { KoraEmbeddedLauncher } from '@/features/payments/components/KoraEmbeddedLauncher';
+import { withRequestDatabase } from '@/shared/db/request';
 
 interface PageProps {
   searchParams: Promise<{ orderId?: string }>;
@@ -13,6 +14,10 @@ export const metadata = {
 };
 
 export default async function EnterpriseKoraPage({ searchParams }: PageProps) {
+  return withRequestDatabase(() => renderEnterpriseKoraPage({ searchParams }));
+}
+
+async function renderEnterpriseKoraPage({ searchParams }: PageProps) {
   const query = await searchParams;
   const orderId = String(query.orderId ?? '');
   if (!orderId) notFound();
