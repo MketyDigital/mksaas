@@ -425,7 +425,7 @@ export interface MailEnterpriseOfferPaymentLink {
 }
 
 class MailOfferSetupError extends Error {
-  constructor(readonly workspaceSlug: string, readonly invitationUrl?: string) {
+  constructor(readonly workspaceId: string, readonly workspaceSlug: string, readonly invitationUrl?: string) {
     super('Mail offer setup requires operator review.');
   }
 }
@@ -641,7 +641,7 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
         isNull(mailEnterpriseOffers.orderId),
       ));
     revalidatePath(`/ops/${opsTenantSlug}/platform-control/mail-operations`);
-    if (newWorkspace) throw new MailOfferSetupError(targetTenant.slug, workspaceInvitation?.url);
+    if (newWorkspace) throw new MailOfferSetupError(targetTenant.id, targetTenant.slug, workspaceInvitation?.url);
     throw error;
   }
 }
@@ -649,13 +649,13 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
 export async function createMailEnterpriseOfferPaymentLink(
   opsTenantSlug: string,
   formData: FormData,
-): Promise<{ ok: true; checkout: MailEnterpriseOfferPaymentLink } | { ok: false; message: string; reference?: string; invitationUrl?: string }> {
+): Promise<{ ok: true; checkout: MailEnterpriseOfferPaymentLink } | { ok: false; message: string; reference?: string; invitationUrl?: string; workspaceId?: string }> {
   try {
     const checkout = await withServerActionDatabase(() => createMailEnterpriseOfferPaymentLinkImpl(opsTenantSlug, formData));
     return { ok: true, checkout };
   } catch (error) {
     if (error instanceof MailOfferSetupError) {
-      return { ok: false, message: `Workspace ${error.workspaceSlug} was created. Check recent offers before retrying, then select this workspace.`, invitationUrl: error.invitationUrl };
+      return { ok: false, message: `Workspace ${error.workspaceSlug} was created. Check recent offers before retrying with this workspace.`, invitationUrl: error.invitationUrl, workspaceId: error.workspaceId };
     }
     const message = error instanceof Error ? error.message : '';
     const safeMessages = [

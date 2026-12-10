@@ -55,6 +55,7 @@ export function MailEnterpriseOffersPanel({ tenantSlug, customers, offers }: Pro
         if (!created.ok) {
           setError(`${created.message}${created.reference ? ` Reference: ${created.reference}` : ''}`);
           setRecoveryInvitation(created.invitationUrl ?? null);
+          if (created.workspaceId) setWorkspaceChoice(created.workspaceId);
           return;
         }
         setResult({ url: created.checkout.redirectUrl, orderId: created.checkout.orderId, offerId: created.checkout.offerId, notificationQueued: created.checkout.notificationQueued, workspaceInvitation: created.checkout.workspaceInvitation });
@@ -109,8 +110,9 @@ export function MailEnterpriseOffersPanel({ tenantSlug, customers, offers }: Pro
           ))}
         </div>
         <p className="text-xs text-muted-foreground lg:col-span-3">Access and these limits activate only after verified full payment. USD and one-time payment are currently supported; do not issue the offer until customer terms and limits are agreed.</p>
-        <button className="w-fit rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-60 lg:col-span-3" disabled={pending} type="submit">{pending ? 'Creating checkout…' : 'Create Mail Enterprise payment link'}</button>
+        <button className="w-fit rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-60 lg:col-span-3" disabled={pending || Boolean(result)} type="submit">{pending ? 'Creating checkout…' : 'Create Mail Enterprise payment link'}</button>
       </form>
+      {result ? <button className="rounded-lg border px-3 py-2 text-sm font-semibold" onClick={() => setResult(null)} type="button">Create another offer</button> : null}
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Recent Mail Enterprise offers</h3>
