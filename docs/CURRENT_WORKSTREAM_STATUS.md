@@ -2,11 +2,12 @@
 
 ## AI Studio app-builder first slice — 2026-12-10
 
-- **Status: IN PROGRESS.** The user expanded the first AI Studio slice to include bounded tools, explicit mutations, and preview deployment. The approved scope is in [`superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md`](./superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md).
+- **Status: IMPLEMENTED IN DRAFT PR.** The user expanded the first AI Studio slice to include bounded tools, explicit mutations, and preview deployment. The approved scope is in [`superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md`](./superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md).
 - Existing project agents, knowledge, playground/run records, versioning/publishing, and Deploy approval workflow are reused. AI-generated app output is a proposed static bundle; it must not mutate state or deploy until a project manager explicitly requests a preview and Platform Control approves it.
 - The customer router is not active. The last recorded blocker is Cloudflare dispatch-namespace read returning 403 and missing `MKETY_DEPLOYMENT_LOOKUP_SECRET` binding. Live customer preview execution remains blocked until the access/binding issue is resolved and the isolated router is smoke-tested.
-- Current implementation branch: `codex/workspace-ai-builder-v1`, draft PR #551. It began as chat/prototype-only and is being expanded to this scope. Enterprise customer inference remains OFF; Assist and Mail routing are outside this workstream.
-- Exact implementation evidence and final next step will be added here before the PR is considered complete.
+- Current implementation branch: `codex/workspace-ai-builder-v1`, draft PR [#551](https://github.com/MketyDigital/mksaas/pull/551), code commit `76718d4cb00f37a2156fe6667a66d8691f84dd39`. Enterprise customer inference remains OFF; Assist and Mail routing are outside this workstream.
+- Exact-head verification on that code commit passed: CI tests/build/lint/type-check, Enterprise commercial PostgreSQL checks, AI Workspace Foundation Smoke, Platform Core Workspaces Smoke, Cloudflare vinext Smoke, and the isolated Mkety Public Candidate Deploy workflow. The candidate workflow only validated its isolated Worker and public routes; it does not validate the customer deployment router or deploy this PR to production.
+- The PR remains a draft and is not production-deployed. Customer preview execution remains blocked by the router prerequisites listed above. The next step is resolving those prerequisites and verifying the separate customer router before live previews can be claimed.
 
 ## Mail status clarification — 2026-12-10
 

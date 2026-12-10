@@ -47,7 +47,7 @@ Extend project AI Studio beyond chat/prototype advice so the first slice include
 
 ## Current status
 
-`IN PROGRESS` pending exact-head CI and candidate verification. PR #551 must remain draft until all checks pass and the handoff/status records are updated with evidence.
+`IMPLEMENTED IN DRAFT PR #551`. Code commit `76718d4cb00f37a2156fe6667a66d8691f84dd39` passed exact-head CI tests, build, lint, type-check, Enterprise commercial PostgreSQL checks, AI Workspace Foundation Smoke, Platform Core Workspaces Smoke, Cloudflare vinext Smoke, and the isolated public candidate validation. The candidate verified a separate Worker and public routes; it does not certify the customer deployment router or deploy this feature to production. The PR remains draft.
 
 ## Known blockers/risks
 
@@ -57,8 +57,7 @@ Extend project AI Studio beyond chat/prototype advice so the first slice include
 
 ## Exact next steps
 
-1. Push this scope to PR #551 and review exact-head CI.
-2. Fix any CI issues and rerun all checks on the final SHA.
-3. Resolve the customer router's dispatch access and secret-binding prerequisites before claiming live preview deployment.
-4. Keep the AI Studio PR draft and out of production until the user decides on the later production release.
+1. Resolve the customer router's dispatch access and secret-binding prerequisites before claiming live preview deployment.
+2. After router setup, run the isolated router smoke and verify a non-production customer preview end to end.
+3. Keep the AI Studio PR draft and out of production until the user decides on the later production release.
 
