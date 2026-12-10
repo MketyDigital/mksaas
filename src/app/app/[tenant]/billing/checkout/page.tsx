@@ -19,6 +19,7 @@ import {
 } from '@/features/payments/provider-availability';
 import { getMketyPaymentSettings } from '@/features/payments/settings';
 import { db } from '@/shared/db';
+import { withRequestDatabase } from '@/shared/db/request';
 import { tenantMemberships } from '@/shared/db/schema';
 import { auth } from '@/shared/lib/auth';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -39,6 +40,10 @@ function formatUsd(amountMinor: bigint) {
 }
 
 export default async function BillingCheckoutPage({ params, searchParams }: PageProps) {
+  return withRequestDatabase(() => renderBillingCheckoutPage({ params, searchParams }));
+}
+
+async function renderBillingCheckoutPage({ params, searchParams }: PageProps) {
   const session = await auth();
   if (!session?.user?.id) redirect('/login');
 
@@ -191,6 +196,11 @@ export default async function BillingCheckoutPage({ params, searchParams }: Page
 
           {!returned ? (
             <div className="mt-8 space-y-5">
+              {quote.plan.source === 'bootstrap' ? (
+                <p className="rounded-xl border border-destructive/40 p-4 text-sm" role="alert">
+                  This plan is temporarily unavailable for checkout. Please contact Mkety support.
+                </p>
+              ) : null}
               {flutterwaveBrokerReady ? (
                 <div className="rounded-2xl border bg-muted/30 p-4">
                   <p className="text-sm font-medium">Flutterwave payment currency</p>
@@ -252,7 +262,7 @@ export default async function BillingCheckoutPage({ params, searchParams }: Page
                 </div>
               ) : null}
 
-              {paymentProviders.length ? paymentProviders.map((provider, index) => (
+              {quote.plan.source === 'database' && paymentProviders.length ? paymentProviders.map((provider, index) => (
                 <form key={provider.provider} action={`/api/tenants/${tenantSlug}/billing/checkout`} method="post">
                   <input type="hidden" name="planKey" value={plan.key} />
                   <input type="hidden" name="termKey" value={termKey} />
@@ -274,11 +284,11 @@ export default async function BillingCheckoutPage({ params, searchParams }: Page
                   </button>
                   <p className="mt-1 text-center text-xs text-muted-foreground">{provider.detail}</p>
                 </form>
-              )) : (
+              )) : quote.plan.source === 'database' ? (
                 <p className="rounded-xl border bg-muted/40 p-4 text-center text-sm text-muted-foreground">
                   Secure payment methods are temporarily unavailable.
                 </p>
-              )}
+              ) : null}
             </div>
           ) : (
             <Link

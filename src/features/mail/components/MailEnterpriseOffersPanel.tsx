@@ -46,7 +46,11 @@ export function MailEnterpriseOffersPanel({ tenantSlug, customers, offers }: Pro
     startTransition(async () => {
       try {
         const created = await createMailEnterpriseOfferPaymentLink(tenantSlug, formData);
-        setResult({ url: created.redirectUrl, orderId: created.orderId, offerId: created.offerId, notificationQueued: created.notificationQueued });
+        if (!created.ok) {
+          setError(`${created.message}${created.reference ? ` Reference: ${created.reference}` : ''}`);
+          return;
+        }
+        setResult({ url: created.checkout.redirectUrl, orderId: created.checkout.orderId, offerId: created.checkout.offerId, notificationQueued: created.checkout.notificationQueued });
       } catch {
         setError('Offer checkout could not be created. Review the entered terms and payment provider readiness, then retry.');
       }
@@ -80,7 +84,7 @@ export function MailEnterpriseOffersPanel({ tenantSlug, customers, offers }: Pro
         <label className="text-sm font-medium">One-time price (USD)<input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" inputMode="decimal" name="amountUsd" pattern="\d{1,7}(?:\.\d{1,2})?" required /></label>
         <label className="text-sm font-medium">Access term<select className="mt-1 w-full rounded-lg border bg-background px-3 py-2" defaultValue="" name="termDays" required><option value="" disabled>Select agreed term</option><option value="365">365 days from payment</option><option value="180">180 days from payment</option><option value="90">90 days from payment</option><option value="unlimited">No expiry</option></select></label>
         <label className="text-sm font-medium">Billing contact name<input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" maxLength={120} name="customerName" required /></label>
-        <label className="text-sm font-medium">Billing contact email<input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" maxLength={254} name="customerEmail" type="email" required /></label>
+        <label className="text-sm font-medium">Billing contact email<input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" maxLength={254} name="customerEmail" type="email" required /><span className="mt-1 block text-xs font-normal text-muted-foreground">The billing contact does not need a Mkety account to receive the payment link.</span></label>
         <label className="text-sm font-medium">Company name<input className="mt-1 w-full rounded-lg border bg-background px-3 py-2" maxLength={160} name="companyName" /></label>
         <label className="text-sm font-medium">Payment provider<select className="mt-1 w-full rounded-lg border bg-background px-3 py-2" defaultValue="flutterwave" name="provider"><option value="flutterwave">Flutterwave</option><option value="kora">Kora</option></select></label>
         <label className="text-sm font-medium lg:col-span-2">Offer details<textarea className="mt-1 w-full rounded-lg border bg-background px-3 py-2" maxLength={2000} name="description" rows={2} /></label>

@@ -1,6 +1,6 @@
 'use server';
 
-import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lte, or } from 'drizzle-orm';
 
 import { revalidatePath } from 'next/cache';
 import { seedSelfServiceBillingCatalog } from '@/features/billing/server/catalog-seed';
@@ -24,9 +24,7 @@ import {
   mailMailboxes,
   mailWorkspaces,
   tenantEntitlementOverrides,
-  tenantMemberships,
   tenants,
-  users,
 } from '@/shared/db/schema';
 import { withServerActionDatabase } from '@/shared/db/server-action';
 import { requirePermission } from '@/shared/lib/permissions';
@@ -468,18 +466,8 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
   if (fullName.length < 2 || fullName.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Enter the customer billing contact name and a valid email address.');
   }
-  const [customerMember] = await db.select({ userId: users.id })
-    .from(tenantMemberships)
-    .innerJoin(users, eq(users.id, tenantMemberships.userId))
-    .where(and(
-      eq(tenantMemberships.tenantId, tenant.id),
-      sql`lower(${users.email}) = ${email}`,
-      isNotNull(users.emailVerified),
-    ))
-    .limit(1);
-  if (!customerMember) {
-    throw new Error('The billing contact must have a verified account in this workspace. Invite them first, then issue the payment link.');
-  }
+  // The payer can be a billing contact outside the workspace. The offer and
+  // the resulting entitlement remain bound to the selected customer tenant.
 
   const now = new Date();
   const offer = await db.transaction(async (tx) => {
@@ -617,8 +605,26 @@ async function createMailEnterpriseOfferPaymentLinkImpl(
 export async function createMailEnterpriseOfferPaymentLink(
   opsTenantSlug: string,
   formData: FormData,
-): Promise<MailEnterpriseOfferPaymentLink> {
-  return withServerActionDatabase(() => createMailEnterpriseOfferPaymentLinkImpl(opsTenantSlug, formData));
+): Promise<{ ok: true; checkout: MailEnterpriseOfferPaymentLink } | { ok: false; message: string; reference?: string }> {
+  try {
+    const checkout = await withServerActionDatabase(() => createMailEnterpriseOfferPaymentLinkImpl(opsTenantSlug, formData));
+    return { ok: true, checkout };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const safeMessages = [
+      'Select an eligible customer workspace for the Mail offer.',
+      'Enter the customer billing contact name and a valid email address.',
+      'This workspace already has an active Mail Enterprise offer or a payment awaiting settlement.',
+      'A suspended Mail workspace cannot receive a new offer.',
+      'Amount must be between $10.00 and $1,000,000.00.',
+      'Amount must be a USD decimal value with at most two decimal places.',
+    ];
+    if (safeMessages.includes(message)) return { ok: false, message };
+    const reference = crypto.randomUUID();
+    // Do not log customer input, provider responses, credentials, or SQL.
+    console.error(`[mail-enterprise-offer:${reference}]`, { errorName: error instanceof Error ? error.name : 'UnknownError' });
+    return { ok: false, message: 'The offer could not be created. Check existing offers before retrying, and contact support with this reference.', reference };
+  }
 }
 
 

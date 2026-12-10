@@ -9,11 +9,16 @@ import { getAvailableMketyPaymentProviders } from '@/features/payments/provider-
 import { buildTenantPaymentReturnPath } from '@/features/payments/return-path';
 import { getMketyPaymentSettings } from '@/features/payments/settings';
 import { db } from '@/shared/db';
+import { withRequestDatabase } from '@/shared/db/request';
 import { tenantMemberships } from '@/shared/db/schema';
 import { auth } from '@/shared/lib/auth';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
 export async function POST(request: Request, context: { params: Promise<{ tenant: string }> }) {
+  return withRequestDatabase(() => createCheckout(request, context));
+}
+
+async function createCheckout(request: Request, context: { params: Promise<{ tenant: string }> }) {
   const session = await auth(request);
   if (!session?.user?.id) return Response.json({ success: false, message: 'Unauthorized.' }, { status: 401 });
 

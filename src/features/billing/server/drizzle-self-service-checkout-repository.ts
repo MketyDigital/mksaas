@@ -8,6 +8,7 @@ import {
   billingPlans,
   billingPlanVersions,
   billingSubscriptions,
+  tenants,
 } from '@/shared/db/schema';
 
 import { calculateSelfServiceTermQuote } from './active-catalog';
@@ -17,10 +18,13 @@ import { getSelfServiceBillingPlanFamily, isSelfServiceBillingPlanKey } from '..
 export const drizzleSelfServiceCheckoutRepository: SelfServiceCheckoutRepository = {
   async prepareCheckout(input) {
     return db.transaction(async (tx) => {
+      // Serialize the decision to create a subscription for this workspace.
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, input.tenantId)).for('update');
       const currentSubscriptions = await tx
         .select({
           id: billingSubscriptions.id,
           planKey: billingPlans.key,
+          status: billingSubscriptions.status,
         })
         .from(billingSubscriptions)
         .innerJoin(billingPlanVersions, eq(billingPlanVersions.id, billingSubscriptions.planVersionId))
@@ -39,6 +43,36 @@ export const drizzleSelfServiceCheckoutRepository: SelfServiceCheckoutRepository
       });
 
       if (conflictingSubscription) {
+        if (conflictingSubscription.status === 'pending_payment' && conflictingSubscription.planKey === input.planKey) {
+          const [pending] = await tx.select({
+            checkoutId: billingCheckouts.id,
+            subscriptionId: billingSubscriptions.id,
+            billingPeriodId: billingPeriods.id,
+            amountExpectedMinor: billingCheckouts.amountExpectedMinor,
+            currency: billingCheckouts.currency,
+            checkoutUrl: billingCheckouts.checkoutUrl,
+            expiresAt: billingCheckouts.expiresAt,
+            providerCurrency: billingCheckouts.providerCurrency,
+            providerPayCurrency: billingCheckouts.providerPayCurrency,
+            periodStart: billingPeriods.periodStart,
+            periodEnd: billingPeriods.periodEnd,
+          }).from(billingCheckouts)
+            .innerJoin(billingSubscriptions, eq(billingSubscriptions.id, billingCheckouts.subscriptionId))
+            .innerJoin(billingPeriods, eq(billingPeriods.id, billingCheckouts.billingPeriodId))
+            .where(and(
+              eq(billingCheckouts.tenantId, input.tenantId),
+              eq(billingCheckouts.subscriptionId, conflictingSubscription.id),
+              eq(billingCheckouts.provider, input.provider),
+              eq(billingCheckouts.status, 'redirected'),
+            )).orderBy(desc(billingCheckouts.createdAt)).limit(1);
+          const months = calculateSelfServiceTermQuote(100n, input.termKey).term.months;
+          if (pending?.checkoutUrl && (!pending.expiresAt || pending.expiresAt > input.now)
+            && (input.provider !== 'flutterwave' || pending.providerCurrency === (input.collectionCurrency ?? 'USD'))
+            && (input.provider !== 'nowpayments' || (pending.providerPayCurrency ?? '') === (input.payCurrency ?? '').toUpperCase())
+            && addMonths(pending.periodStart, months).getTime() === pending.periodEnd.getTime()) {
+            return { ...pending, tenantId: input.tenantId, resumeUrl: pending.checkoutUrl };
+          }
+        }
         throw new Error(
           requestedFamily === 'mail'
             ? 'This workspace already has a current Mkety Mail subscription.'

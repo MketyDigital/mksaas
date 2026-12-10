@@ -154,7 +154,7 @@ export const enterpriseOrderRepository: EnterpriseOrderRepository = {
           text: [
             `Payment for ${offer.name} is confirmed.`,
             `Your Mkety Mail access is available at https://app.mkety.com/app/${tenant.slug}/mail.`,
-            'Sign in with the verified workspace account used for this offer.',
+            'Sign in with an account that has access to this workspace. Contact Mkety if you need an invitation.',
           ].join('\n\n'),
           idempotencyKey: `mail-enterprise-payment:${offer.id}:${updated.id}`,
         }).catch(() => undefined);
