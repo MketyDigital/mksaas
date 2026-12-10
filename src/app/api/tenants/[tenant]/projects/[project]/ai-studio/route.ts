@@ -6,7 +6,6 @@ import { logger } from '@/shared/lib/logger';
 
 export const maxDuration = 30;
 
-type StudioMode = 'chat' | 'prototype';
 type StudioMessage = { role: 'user' | 'assistant'; content: string };
 
 function json(data: unknown, status = 200) {
