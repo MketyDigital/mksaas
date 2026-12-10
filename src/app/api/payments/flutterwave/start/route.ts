@@ -132,7 +132,9 @@ export async function POST(request: Request) {
       return json({ success: false, message: 'Mkety payment reference does not match the requested source.' }, 400);
     }
 
-    const paymentSettings = await withRequestDatabase(() => getMketyPaymentSettings());
+    const paymentSettings = source === 'saas' || source === 'enterprise'
+      ? await withRequestDatabase(() => getMketyPaymentSettings())
+      : await getMketyPaymentSettings();
     const quote = await quoteFlutterwaveCollection({
       canonicalAmountMinor,
       canonicalCurrency: 'USD',

@@ -87,7 +87,7 @@ describe('POST /api/payments/flutterwave/start', () => {
     const payload = await response.json();
 
     expect(response.status).toBe(200);
-    expect(mockRequestDatabase).toHaveBeenCalledTimes(1);
+    expect(mockRequestDatabase).not.toHaveBeenCalled();
     expect(payload).toMatchObject({
       success: true,
       reference: 'MKM-A83K27',
@@ -128,11 +128,26 @@ describe('POST /api/payments/flutterwave/start', () => {
     const response = await POST(assistRequest);
     const payload = await response.json();
     expect(response.status).toBe(200);
+    expect(mockRequestDatabase).not.toHaveBeenCalled();
     expect(payload).toMatchObject({
       success: true,
       reference: 'ASSIST-MKA-A83K27',
       checkout_url: 'https://checkout.flutterwave.com/v3/hosted/pay/example',
     });
+  });
+
+  it('opens a request-scoped database for Platform checkout', async () => {
+    const platformRequest = new Request('https://mkety.com/api/payments/flutterwave/start', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${'x'.repeat(40)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        source: 'saas', reference: 'SAAS-MKS-A83K27', canonical_amount_usd: 5,
+        requested_payment_currency: 'USD', email: 'owner@example.com',
+        checkout_id: 'checkout-1', redirect_url: 'https://app.mkety.com/app/acme',
+      }),
+    });
+    expect((await POST(platformRequest)).status).toBe(200);
+    expect(mockRequestDatabase).toHaveBeenCalledTimes(1);
   });
 
   it('returns a signed Flutterwave Inline payload for Media without exposing the secret key', async () => {
