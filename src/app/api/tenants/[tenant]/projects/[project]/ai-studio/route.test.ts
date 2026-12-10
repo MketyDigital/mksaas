@@ -41,6 +41,15 @@ const access = {
 } as never;
 
 describe('project AI Studio route', () => {
+  beforeAll(() => {
+    Object.defineProperty(globalThis, 'Response', {
+      configurable: true,
+      value: {
+        json: (body: unknown, init?: { status?: number }) => ({ status: init?.status ?? 200, json: async () => body }),
+      },
+    });
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockedRequireProjectAccess.mockResolvedValue(access);
