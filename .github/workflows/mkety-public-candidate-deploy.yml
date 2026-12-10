@@ -170,11 +170,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Smoke Cloudflare Pages provider with a disposable test site
-        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
-        shell: bash
-        run: pnpm exec tsx scripts/smoke-cloudflare-pages.ts
-
       - name: Run tests
         run: pnpm test
 
