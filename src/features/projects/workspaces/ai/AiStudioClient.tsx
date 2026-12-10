@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Github, LoaderCircle, MessageCircle, Paperclip, RotateCcw, Send, Sparkles, X } from 'lucide-react';
-import { useState, type ChangeEvent } from 'react';
+import { type ChangeEvent, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 import { publishStaticSite } from '@/features/deploy/static-site-actions';

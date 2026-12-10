@@ -9,7 +9,7 @@ const ok = (result: unknown, status = 200) => new Response(JSON.stringify({ succ
 describe('Cloudflare Pages API transport', () => {
   it('creates a Pages project, uploads missing assets, and deploys the production manifest', async () => {
     const fetcher = jest
-      .fn<typeof fetch>()
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
       .mockResolvedValueOnce(new Response('{}', { status: 404 }))
       .mockResolvedValueOnce(ok({ name: 'mkety-acme-site', production_branch: 'main' }))
       .mockResolvedValueOnce(ok({ jwt: 'upload-jwt' }))
