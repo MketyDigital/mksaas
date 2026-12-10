@@ -6,6 +6,7 @@ const mockInvitationFindFirst = jest.fn();
 const mockUserFindFirst = jest.fn();
 const mockMembershipFindFirst = jest.fn();
 const mockRoleFindFirst = jest.fn();
+const mockIdentityFindFirst = jest.fn();
 const mockInsertReturning = jest.fn();
 const mockUpdateReturning = jest.fn();
 
@@ -17,6 +18,7 @@ jest.mock('@/shared/db', () => ({
       users: { findFirst: (...args: unknown[]) => mockUserFindFirst(...args) },
       tenantMemberships: { findFirst: (...args: unknown[]) => mockMembershipFindFirst(...args) },
       roles: { findFirst: (...args: unknown[]) => mockRoleFindFirst(...args) },
+      externalIdentities: { findFirst: (...args: unknown[]) => mockIdentityFindFirst(...args) },
     },
     insert: jest.fn(() => ({ values: jest.fn(() => ({ returning: (...args: unknown[]) => mockInsertReturning(...args) })) })),
     update: jest.fn(() => ({ set: jest.fn(() => ({ where: jest.fn(() => ({ returning: (...args: unknown[]) => mockUpdateReturning(...args) })) })) })),
@@ -28,7 +30,7 @@ jest.mock('@/shared/lib/rbac', () => ({ requireTenantAdmin: (...args: unknown[])
 jest.mock('next/cache', () => ({ revalidatePath: jest.fn() }));
 jest.mock('@/features/mail/server/platform-sender', () => ({ sendPlatformMail: (...args: unknown[]) => mockSendPlatformMail(...args) }));
 
-import { createInvite, resendInvite } from '../invite-service';
+import { acceptInvite, createInvite, resendInvite } from '../invite-service';
 
 const inviter = { id: 'ops-user', name: 'Ops', email: 'ops@mkety.com' };
 const tenant = { id: 'tenant-1', slug: 'acme', name: 'Acme' };
@@ -107,5 +109,29 @@ describe('invite-service Mail delivery', () => {
     expect(result.data?.emailDeliveryStatus).toBe('queued');
     expect(mockSendPlatformMail.mock.calls[0][0].text).toContain('/app/acme/invite/new-secret-token');
     expect(mockSendPlatformMail.mock.calls[0][0].idempotencyKey).not.toContain('secret-token');
+  });
+});
+
+describe('administrator invitation verification', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockTenantFindFirst.mockResolvedValue(tenant);
+    mockInvitationFindFirst.mockResolvedValue({ ...invite, role: 'admin', expiresAt: new Date(Date.now() + 60_000) });
+    mockUserFindFirst.mockResolvedValue({ id: 'customer-1', email: invite.email, emailVerified: null });
+    mockMembershipFindFirst.mockResolvedValue({ id: 'membership-1' });
+  });
+
+  it('rejects an administrator claim without verified email evidence', async () => {
+    mockIdentityFindFirst.mockResolvedValue(null);
+    const result = await acceptInvite('acme', invite.token, 'customer-1');
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/verified email/);
+    expect(mockMembershipFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('accepts an administrator claim backed by a verified provider identity', async () => {
+    mockIdentityFindFirst.mockResolvedValue({ id: 'identity-1' });
+    const result = await acceptInvite('acme', invite.token, 'customer-1');
+    expect(result.success).toBe(true);
   });
 });
