@@ -618,8 +618,15 @@ export async function createMailEnterpriseOfferPaymentLink(
       'A suspended Mail workspace cannot receive a new offer.',
       'Amount must be between $10.00 and $1,000,000.00.',
       'Amount must be a USD decimal value with at most two decimal places.',
+      'Select a valid customer workspace.',
+      'Offer name must be between 2 and 180 characters.',
+      'Offer description is too long.',
+      'Offer amount must be between USD 10.00 and USD 1,000,000.00.',
+      'Offer term must be between 1 and 3650 days, or unlimited.',
     ];
-    if (safeMessages.includes(message)) return { ok: false, message };
+    if (safeMessages.includes(message) || /^Offer limit (domains|mailboxes|teamSeats|sharedInboxes|storageGb|outboundMessagesPerMonth|customerUpdateDeliveriesPerMonth|maxRecipientsPerCustomerUpdate) is invalid\.$/.test(message)) {
+      return { ok: false, message };
+    }
     const reference = crypto.randomUUID();
     // Do not log customer input, provider responses, credentials, or SQL.
     console.error(`[mail-enterprise-offer:${reference}]`, { errorName: error instanceof Error ? error.name : 'UnknownError' });
