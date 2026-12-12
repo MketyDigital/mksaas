@@ -93,7 +93,7 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
     if (!jwt) throw new Error('Cloudflare Pages did not issue an asset upload token.');
     const hashes = input.artifact.files.map((file) => digest(file.content));
     const missing = await this.request<string[]>(
-      this.path('/assets/check-missing'),
+      '/pages/assets/check-missing',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -118,7 +118,7 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
           });
       }
       await this.request<unknown>(
-        this.path('/assets/upload'),
+        '/pages/assets/upload',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

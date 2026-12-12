@@ -33,8 +33,8 @@ describe('Cloudflare Pages API transport', () => {
       `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/mkety-acme-site`,
       `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects`,
       `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/mkety-acme-site/upload-token`,
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/assets/check-missing`,
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/assets/upload`,
+      'https://api.cloudflare.com/client/v4/pages/assets/check-missing',
+      'https://api.cloudflare.com/client/v4/pages/assets/upload',
       `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/mkety-acme-site/deployments`,
       `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/mkety-acme-site/deployments/deploy-1`,
     ]);
