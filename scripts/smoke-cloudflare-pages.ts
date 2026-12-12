@@ -27,10 +27,26 @@ let deploymentFailed = false;
 try {
   const deployment = await transport.deploy({ projectName, artifact, releaseRef: marker });
   deploymentUrl = deployment.url;
-  const response = await fetch(deployment.url, { redirect: 'error' });
-  const html = await response.text();
-  if (!response.ok || !html.includes(marker)) {
-    throw new Error('Cloudflare Pages smoke could not verify the deployed test page.');
+  let verified = false;
+  let lastObservation = 'no response';
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      const response = await fetch(deployment.url, { redirect: 'error' });
+      const html = await response.text();
+      if (response.ok && html.includes(marker)) {
+        verified = true;
+        break;
+      }
+      lastObservation = `HTTP ${response.status}`;
+    } catch {
+      lastObservation = 'TLS/network not ready';
+    }
+    if (attempt < 11) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(2_000 * (attempt + 1), 10_000)));
+    }
+  }
+  if (!verified) {
+    throw new Error(`Cloudflare Pages smoke could not verify the deployed test page (${lastObservation}).`);
   }
   console.log(`Cloudflare Pages smoke passed: ${deployment.url}`);
 } catch (error) {
