@@ -69,6 +69,20 @@ function readDeploymentRefs(formData: FormData) {
 }
 
 async function readCustomerArtifact(formData: FormData) {
+  const artifactJson = formData.get('artifactJson');
+  if (typeof artifactJson === 'string' && artifactJson.trim()) {
+    if (new TextEncoder().encode(artifactJson).byteLength > MAX_ARTIFACT_JSON_BYTES) {
+      throw new Error('Customer application bundle must be no larger than 1.1 MiB.');
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(artifactJson);
+    } catch {
+      throw new Error('Customer application bundle must be a valid JSON module manifest.');
+    }
+    return parseCustomerDeploymentArtifact(raw);
+  }
+
   const file = formData.get('artifactBundle');
   if (!file || typeof file !== 'object' || !('size' in file) || !('text' in file)) {
     throw new Error('Upload a customer application bundle before requesting deployment.');
