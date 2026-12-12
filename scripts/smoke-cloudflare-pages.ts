@@ -29,21 +29,29 @@ try {
   deploymentUrl = deployment.url;
   let verified = false;
   let lastObservation = 'no response';
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    try {
-      const response = await fetch(deployment.url, { redirect: 'error' });
-      const html = await response.text();
-      if (response.ok && html.includes(marker)) {
-        verified = true;
-        break;
+  const urls = [deployment.url, `https://${projectName}.pages.dev/`];
+  for (const url of urls) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+        const html = await response.text();
+        if (response.ok && html.includes(marker)) {
+          verified = true;
+          deploymentUrl = url;
+          break;
+        }
+        lastObservation = `${new URL(url).hostname} HTTP ${response.status}`;
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'cause' in error && error.cause && typeof error.cause === 'object' &&
+          'code' in error.cause && typeof error.cause.code === 'string' && /^[A-Z0-9_]+$/.test(error.cause.code)
+            ? error.cause.code
+            : '';
+        lastObservation = `${new URL(url).hostname} TLS/network${code ? ` (${code})` : ''}`;
       }
-      lastObservation = `HTTP ${response.status}`;
-    } catch {
-      lastObservation = 'TLS/network not ready';
+      if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 2_000 * (attempt + 1)));
     }
-    if (attempt < 11) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(2_000 * (attempt + 1), 10_000)));
-    }
+    if (verified) break;
   }
   if (!verified) {
     throw new Error(`Cloudflare Pages smoke could not verify the deployed test page (${lastObservation}).`);
