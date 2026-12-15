@@ -1,0 +1,70 @@
+name: Mkety AI SDK migration probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mkety-ai-sdk-migration-probe.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-provider-migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SKIP_ENV_VALIDATION: 'true'
+      HUSKY: '0'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Confirm baseline lockfile
+        run: pnpm install --frozen-lockfile
+      - name: Resolve current stable SDK family in disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure)
+          specs=()
+          for package in "${packages[@]}"; do
+            version="$(npm view "$package@latest" version)"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            specs+=("$package@$version")
+            npm view "$package@$version" peerDependencies engines --json
+          done
+          printf '%s\n' "${specs[@]}" | tee /tmp/mkety-sdk-versions.txt
+          pnpm add --save-exact "${specs[@]}"
+          pnpm install --frozen-lockfile
+          pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
+      - name: Preserve generated candidate manifests for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-sdk-migration-candidate
+          path: |
+            package.json
+            pnpm-lock.yaml
+            /tmp/mkety-sdk-versions.txt
+          retention-days: 7
+      - name: Typecheck
+        run: pnpm type-check
+      - name: Regression tests
+        run: pnpm test
+      - name: Lint
+        run: pnpm lint
+      - name: Vinext compatibility
+        run: pnpm exec vinext check
+      - name: Worker build
+        run: pnpm build
+      - name: Node build
+        run: pnpm build:next
