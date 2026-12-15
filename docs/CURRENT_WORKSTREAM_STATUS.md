@@ -1,5 +1,9 @@
 # Current Repository Workstream Status
 
+## 2026-12-15 — shared AI Workspace / Studio / Factsport TV workstream (current direction)
+
+The owner-approved scope now follows the [ordered implementation runbook](./superpowers/specs/2026-12-15-shared-systems-implementation-runbook.md) and [customer contract specification](./superpowers/specs/2026-12-15-shared-systems-customer-contracts.md). These supersede conflicting December 10 first-slice launch scope below; historical production status retained. P0.01 architecture and P0.02 read-only inventory DONE; P0.03 reproducible build/latest SDK migration active, remaining gates pending. Agent Builder belongs to Enterprise, Studio contract-based standalone, Factsport TV three early formats use shared Studio Blob; main Factsport R2 unchanged. One A100/one optional T4 aggregate maximum, CPU-first. No Factsport repo writes, production promotion, DNS, Assist/Mail/Public AI changes or Enterprise inference activation authorized. Detailed customer pricing/legal terms remain subject to acceptance.
+
 ## AI Workspace and static Deploy clarification — 2026-12-10
 
 - **Status: IN PROGRESS.** The owner clarified that normal AI Workspace is the general project-scoped Mkety Platform orchestrator and must remain distinct from Enterprise AI. The corrected scope is in [`superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md`](./superpowers/specs/2026-12-10-mkety-ai-studio-builder-first-slice.md).
