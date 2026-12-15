@@ -5,7 +5,7 @@ Status: owner-approved design direction; implementation and provider acceptance 
 ## Product boundaries
 AI Workspace is a simple self-service server-side conversational assistant and application builder: chat about anything, research, upload/analyze files, build websites/apps/games, import/audit/debug/rebuild repositories, edit, test, preview, download, and synchronize GitHub. One conversational interface with automatically selected tools, persistent chats and projects, code/preview/diff/log views. Not another heavyweight ChatGPT/Codex clone. Enterprise AI owns Agent Builder, customer agents, knowledge and managed enterprise workflows; preserve existing agent data and access. Deploy owns hosting, domains, releases and rollback; entitled owner/manager explicitly publishes supported static builds without extra operator approval. Complex infrastructure remains separate. Public AI and Assist are live; leave them and Mail untouched. Enterprise inference remains OFF pending separate acceptance.
 
-## Final stack — owner amendments included
+## Final stack — owner amendments included (updated 2026-12-15)
 | Component | Day one | Standby / alternative |
 |---|---|---|
 | Application | Existing MKSaaS, Azure App Service preferred | Cloudflare Workers/Vinext, Container Apps, VM/VPS, other OCI hosts |
@@ -19,9 +19,9 @@ AI Workspace is a simple self-service server-side conversational assistant and a
 | Web research | Supported native Foundry tools / Azure Web IQ | Cloudflare Web Search Ceramic, subject to quality/access |
 | Direct retrieval | HTTP, GitHub, npm, PyPI, known official docs | Same |
 | Editor / GitHub | Existing Monaco / Octokit, scoped GitHub App | Same |
-| Static publishing | Existing Cloudflare Pages; add Azure Static Web Apps | Deploy provider abstraction |
+| Static publishing | Existing Cloudflare Pages; add Azure Static Web Apps | Identical shared Deploy provider implementation and supported static-hosting choices for AI Workspace and Studio |
 | Identity / commercial | Existing ZITADEL, billing, credits and entitlements | Same |
-| Background jobs | Durable PostgreSQL job state and runtime-specific dispatch | Provider adapters |
+| Background jobs | Durable PostgreSQL job state + Azure Storage Queue dispatch where needed | Portable queue/provider adapters; PostgreSQL remains authoritative |
 | Browser / document tools | Playwright in isolated execution when needed; existing PDF/CSV libraries; add Word/spreadsheet/ZIP libraries as necessary | Managed services only when justified |
 
 Blob and R2 share an object-storage contract (put/get/delete/list, signed upload/download, metadata, checksums). No mandatory duplication; standby is not automatic failover without replication/backups and a tested restore procedure. Prefer Azure credits, but validate covered meters. Preserve separate runtime entrypoints, no mandatory Cloudflare bindings in core logic; direct PostgreSQL for Node, existing Hyperdrive adapter for Workers. No mandatory Vercel hosting/Gateway/Sandbox, DeerFlow, OpenHands, Foundry Agent Service, WebContainers, Kubernetes, separate vector DB or always-on per-user VM.
@@ -64,3 +64,14 @@ Suggested configurable defaults: 8 interactive steps, 20 extended steps subject 
 - https://github.com/MketyDigital/mksaas/pull/551
 
 All provider availability, prices, credit eligibility and compatibility are to be verified during Phase 0; documentation is a design decision, not evidence of production readiness.
+
+## 2026-12-15 — approved sister-product and shared resource decisions
+
+Read together with [Mkety Studio AI Video Architecture](2026-12-15-mkety-studio-ai-video-architecture.md) and [Factsport TV / Studio Integration](2026-12-15-factsport-tv-studio-integration.md). These three specifications constitute the approved direction for the new workstream; implementation and live acceptance remain pending.
+
+- Mkety Studio at studio.mkety.com is a separate contract-based AI creation product, independently buildable/deployable. The shared foundation is implemented once: AI SDK, central AI/model adapters, Azure Blob/R2 adapter, identity, commercial admission, jobs, artifact APIs, logging and portable runtime. Separate application clients, authorization, data scopes, budgets, ledgers and operational controls. No open signup for Studio.
+- Both AI Workspace and Studio use exactly the same static deployment provider implementation: Cloudflare Pages and Azure Static Web Apps (SWA support still outstanding), subject to the appropriate entitlement and publishing authorization. Do not create a second static deployment engine.
+- Shared media services include LTX-2.5, Azure Video Indexer (on demand), Azure Speech, FFmpeg/FFprobe, deterministic SVG/Three.js and Blender. AI Workspace can call approved Studio tools through an authorized API; no automatic video cost charged to ordinary AI allowance, no unapproved cross-product access. Shared text/image generation supports Studio creative prompts and reference assets.
+- Owner-reported Azure Container Apps GPU quota: two A100 and two T4 instances, with 200 vCPU available in each reported allocation. **Only ONE A100 and ONE T4 maximum may be used by the entire AI Workspace + Studio + Factsport TV shared system.** Remaining one A100 and one T4 are reserved for unrelated managed enterprise infrastructure/customer products; no automatic spillover, extra replicas or quota consumption. GPU min replicas zero, max one per profile across these workloads (enforce aggregate cap across apps/jobs/revisions and avoid overlapping rollout). A100 for LTX; T4 only when measured Blender/vision acceleration is needed. Ordinary AI chat, code execution, graphics, FFmpeg and other suitable jobs use CPU containers or normal VM/VPS; no GPU reservation for these. Queue when busy, not scale past cap.
+- Factsport TV remains a separate Factsport-owned subsystem. Reuse Studio production APIs; retain its sports data, editorial review, publishing and active R2. Do not modify the Factsport repository during this documentation task. Integration implementation is a later authorized workstream, with rights/quality/production gates.
+- Implement shared foundation first and parallel product tracks thereafter. Phase 0 also includes LTX four-mode/license/cold-start/cost acceptance, Video Indexer and Speech billing/quality smokes, CPU vs T4 rendering benchmark, and a Factsport synthetic four-minute golden episode via shared production contracts. No claim of completed integration or production capacity. Keep live Assist/Public AI/Mail and Enterprise inference gates unchanged.
