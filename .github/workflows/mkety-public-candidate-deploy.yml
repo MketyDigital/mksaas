@@ -186,7 +186,7 @@ jobs:
         run: pnpm lint
 
       - name: Check vinext compatibility
-        run: pnpx vinext check
+        run: pnpm exec vinext check
 
       - name: Apply and verify connected Mkety content database
         env:
