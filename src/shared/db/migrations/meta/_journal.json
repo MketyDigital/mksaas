@@ -351,6 +351,13 @@
       "when": 1792795000000,
       "tag": "0049_deployment_production_alias_promotion",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797414242833,
+      "tag": "0050_shared_product_authority",
+      "breakpoints": true
     }
   ]
 }
