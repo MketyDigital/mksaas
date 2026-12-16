@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import type { StaticHostingTransport } from './hosting-contracts';
 import type { StaticSiteArtifact } from './static-site-artifact';
 
 interface CloudflareEnvelope<T> {
@@ -8,13 +9,7 @@ interface CloudflareEnvelope<T> {
   errors?: Array<{ code?: number }>;
 }
 
-export interface CloudflarePagesTransport {
-  deploy(input: {
-    projectName: string;
-    artifact: StaticSiteArtifact;
-    releaseRef: string;
-  }): Promise<{ id: string; url: string }>;
-}
+export type CloudflarePagesTransport = StaticHostingTransport;
 
 function digest(value: string) {
   // Pages' asset API uses the MD5 content hash, matching Wrangler's upload manifest.
