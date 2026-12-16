@@ -11,7 +11,7 @@ type BillingMode = 'sponsored' | 'managed' | 'byok';
 
 interface CapabilityAdmission {
   complete(result: SharedCapabilityResult): Promise<void>;
-  reconcile(): Promise<void>;
+  reconcile(details: { dispatched: boolean; receipt?: SharedCapabilityResult['receipt'] }): Promise<void>;
 }
 
 /** Resolve and claim through server-owned dependencies. Never retry an ambiguous dispatch. */
@@ -45,9 +45,13 @@ export async function executeScopedCapability(input: {
   input.signal.throwIfAborted();
   const admission = await input.admit(request, adapter);
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(60_000)]);
+  let dispatched = false;
+  let verifiedReceipt: SharedCapabilityResult['receipt'] | undefined;
+  let result: SharedCapabilityResult;
   try {
     signal.throwIfAborted();
-    const result = await adapter.execute(request, signal);
+    dispatched = true;
+    result = await adapter.execute(request, signal);
     const { receipt, output } = result;
     const route = adapter.route;
     if (
@@ -60,10 +64,13 @@ export async function executeScopedCapability(input: {
       throw new Error('Capability receipt does not match the admitted route.');
     }
     // The admission service persists unknown usage for reconciliation rather than charging zero.
+    verifiedReceipt = receipt;
     await admission.complete(result);
-    return result;
   } catch (error) {
-    await admission.reconcile();
+    await admission.reconcile({ dispatched, receipt: verifiedReceipt });
     throw error;
   }
+  // A disconnected caller must not see a result, but known usage still settles.
+  signal.throwIfAborted();
+  return result;
 }

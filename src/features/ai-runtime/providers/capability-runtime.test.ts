@@ -221,3 +221,57 @@ describe('Azure Speech transcription', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+it('reconciles cancellation before dispatch without calling the provider', async () => {
+  const stop = new AbortController();
+  const execute = jest.fn();
+  const reconcile = jest.fn().mockResolvedValue(undefined);
+  await expect(
+    executeScopedCapability({
+      request,
+      scope,
+      routeId: route.id,
+      billingMode: 'sponsored',
+      signal: stop.signal,
+      resolve: async () => ({ route, execute }),
+      admit: async () => {
+        stop.abort();
+        return { complete: jest.fn(), reconcile };
+      },
+    }),
+  ).rejects.toThrow();
+  expect(execute).not.toHaveBeenCalled();
+  expect(reconcile).toHaveBeenCalledWith({ dispatched: false, receipt: undefined });
+});
+
+it('settles a verified provider result even after caller cancellation', async () => {
+  const stop = new AbortController();
+  const complete = jest.fn().mockResolvedValue(undefined);
+  const reconcile = jest.fn();
+  const receipt = {
+    routeId: route.id,
+    provider: route.provider,
+    deployment: route.deployment,
+    version: route.version,
+    usage: { status: 'unknown' as const },
+  };
+  await expect(
+    executeScopedCapability({
+      request,
+      scope,
+      routeId: route.id,
+      billingMode: 'sponsored',
+      signal: stop.signal,
+      resolve: async () => ({
+        route,
+        async execute() {
+          stop.abort();
+          return { output: { capability: 'web-search', results: [] }, receipt };
+        },
+      }),
+      admit: async () => ({ complete, reconcile }),
+    }),
+  ).rejects.toThrow();
+  expect(complete).toHaveBeenCalledWith(expect.objectContaining({ receipt }));
+  expect(reconcile).not.toHaveBeenCalled();
+});

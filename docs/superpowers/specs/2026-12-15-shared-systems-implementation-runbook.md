@@ -171,3 +171,9 @@ Added server-side transport factories for Microsoft Web IQ and Cloudflare Cerami
 ### P1.02 private audio transcription transport
 
 Added Azure Speech fast transcription using the documented multipart API version 2025-10-15. The server must resolve an authorized ready artifact revision and read its bytes from the selected private store. The transport checks the product, tenant, project, artifact ID, size, supported audio type and SHA-256 before dispatch. It returns normalized timestamped phrases, with provider usage marked unknown until an approved meter is integrated. Fixtures run locally with no provider calls. The capability transport baseline passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49805209131). P1.02 stays active for durable capability admission and storage wiring, metered managed search, and accepted end-to-end flows. Live provider receipts remain at P6.00.
+
+### P1.02 private media storage and cancellation wiring
+
+The shared private content service supplies the existing media output storage callback and transcription resolve/read interface. It uses the existing product/tenant/project/revision key, requires an atomic index reservation per output request, verifies stored bytes before marking ready, and keeps existing revisions on their pinned provider. Added Azure Blob server-identity and R2 S3 transports with conditional create and bounded reads. The durable index implementation and client-facing signed grants are still P1.03 work. Provider requests remain covered by offline fixtures only.
+
+Capability reconciliation now signals whether dispatch may have happened and preserves a verified receipt if settlement fails. A known result is recorded even when the caller disconnects, and the cancelled caller receives no result. This does not activate a customer route or a provider. The preceding transcription commit passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49806171436).

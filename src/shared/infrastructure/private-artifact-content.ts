@@ -1,0 +1,121 @@
+import {
+  type ArtifactScope,
+  assertArtifactGrant,
+  type PrivateArtifact,
+  privateArtifactKey,
+  verifyArtifactBytes,
+} from './private-artifacts';
+
+export const MAX_PRIVATE_MEDIA_BYTES = 24_000_000;
+
+export interface PrivateObjectContent {
+  readonly provider: PrivateArtifact['storage'];
+  read(key: string, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer>;
+  /** Atomically create the object or report that the key already exists. */
+  putIfAbsent(
+    key: string,
+    bytes: Uint8Array<ArrayBuffer>,
+    contentType: string,
+    signal: AbortSignal,
+  ): Promise<'created' | 'exists'>;
+}
+
+type WriteScope = ArtifactScope & { idempotencyKey: string };
+
+export interface PrivateArtifactIndex {
+  findReady(scope: ArtifactScope, artifactId: string, signal: AbortSignal): Promise<PrivateArtifact | null>;
+  /** Atomically reserve/reuse an output revision for the scoped idempotency key. */
+  reserveOutput(
+    scope: WriteScope,
+    metadata: Omit<PrivateArtifact, 'revision'>,
+    signal: AbortSignal,
+  ): Promise<PrivateArtifact>;
+  markReady(artifact: PrivateArtifact, signal: AbortSignal): Promise<void>;
+}
+
+const mediaTypes = new Set(['image/png', 'audio/wav', 'audio/mpeg']);
+
+export function createPrivateArtifactContent(input: {
+  index: PrivateArtifactIndex;
+  stores: ReadonlyMap<PrivateArtifact['storage'], PrivateObjectContent>;
+  active: PrivateArtifact['storage'];
+}) {
+  function storeFor(artifact: PrivateArtifact) {
+    const store = input.stores.get(artifact.storage);
+    if (!store || store.provider !== artifact.storage) throw new Error('Private artifact storage is unavailable.');
+    return store;
+  }
+
+  async function read(artifact: PrivateArtifact, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer> {
+    signal.throwIfAborted();
+    if (
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 1 ||
+      maxBytes > MAX_PRIVATE_MEDIA_BYTES ||
+      !Number.isSafeInteger(artifact.byteLength) ||
+      artifact.byteLength < 1 ||
+      artifact.byteLength > maxBytes
+    ) {
+      throw new Error('Private artifact exceeds the read limit.');
+    }
+    const bytes = await storeFor(artifact).read(privateArtifactKey(artifact.revision), artifact.byteLength, signal);
+    await verifyArtifactBytes(artifact, bytes);
+    signal.throwIfAborted();
+    return bytes;
+  }
+
+  return {
+    async resolve(scope: ArtifactScope, artifactId: string, signal: AbortSignal): Promise<PrivateArtifact> {
+      signal.throwIfAborted();
+      const artifact = await input.index.findReady(scope, artifactId, signal);
+      if (!artifact || artifact.revision.artifactId !== artifactId) throw new Error('Private artifact is unavailable.');
+      assertArtifactGrant(scope, artifact.storage, { artifact, expiresInSeconds: 60 });
+      return artifact;
+    },
+
+    read,
+
+    async store(
+      scope: WriteScope,
+      output: { bytes: Uint8Array; mimeType: string },
+      signal: AbortSignal,
+    ): Promise<string> {
+      signal.throwIfAborted();
+      if (
+        !mediaTypes.has(output.mimeType) ||
+        output.bytes.byteLength < 1 ||
+        output.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES
+      ) {
+        throw new Error('Private media output is invalid.');
+      }
+      const bytes = new Uint8Array(output.bytes);
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const sha256 = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const artifact = await input.index.reserveOutput(
+        scope,
+        {
+          storage: input.active,
+          sha256,
+          byteLength: bytes.byteLength,
+          contentType: output.mimeType,
+        },
+        signal,
+      );
+      // An existing revision remains bound to its original store after a switch.
+      assertArtifactGrant(scope, artifact.storage, { artifact, expiresInSeconds: 60 });
+      if (
+        artifact.sha256 !== sha256 ||
+        artifact.byteLength !== bytes.byteLength ||
+        artifact.contentType !== output.mimeType
+      ) {
+        throw new Error('Private media output conflicts with its reserved revision.');
+      }
+      const key = privateArtifactKey(artifact.revision);
+      signal.throwIfAborted();
+      await storeFor(artifact).putIfAbsent(key, bytes, artifact.contentType, signal);
+      await read(artifact, bytes.byteLength, signal);
+      await input.index.markReady(artifact, signal);
+      return artifact.revision.artifactId;
+    },
+  };
+}
