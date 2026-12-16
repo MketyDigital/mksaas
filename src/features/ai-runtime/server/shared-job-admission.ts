@@ -1,9 +1,10 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { aiRequests, sharedJobs } from '@/shared/db/schema';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
+import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
 import {
   admitAiCommercialRequest,
@@ -12,6 +13,48 @@ import {
 } from './commercial-admission';
 
 import { assertEnterpriseAiManagedCostEnvelope } from './enterprise-cost-envelope';
+
+const pendingAdmissionStatuses = ['admitting', 'authorized'];
+
+/** Runs from trusted maintenance code. Unknown outcomes retain all reservations. */
+export function recoverSharedJobAccounting(
+  policy: Parameters<typeof createPostgresJobDelivery>[1],
+  batchSize = 20,
+) {
+  return withRequestDatabase(async () => {
+    const expiredJobs = await createPostgresJobDelivery(db, policy).reconcileExpired(batchSize);
+    const accountingRequests = await db.transaction(async (tx) => {
+      const matchingJob = tx
+        .select({ id: sharedJobs.id })
+        .from(sharedJobs)
+        .where(
+          and(
+            eq(sharedJobs.tenantId, aiRequests.tenantId),
+            eq(sharedJobs.projectId, aiRequests.projectId),
+            sql`${sharedJobs.state}->>'status' = 'reconcile'`,
+            sql`${aiRequests.providerCostMetadata}->>'jobId' = ${sharedJobs.id}::text`,
+            sql`${aiRequests.idempotencyKey} = 'shared-job:' || ${sharedJobs.id}::text || ':' || (${sharedJobs.state}->>'attempts')`,
+          ),
+        );
+      const candidates = await tx
+        .select({ id: aiRequests.id })
+        .from(aiRequests)
+        .where(and(inArray(aiRequests.status, pendingAdmissionStatuses), exists(matchingJob)))
+        .orderBy(aiRequests.startedAt, aiRequests.id)
+        .limit(batchSize)
+        .for('update', { skipLocked: true });
+
+      if (!candidates.length) return 0;
+      const marked = await tx
+        .update(aiRequests)
+        .set({ status: 'reconciliation_required', errorCode: 'shared_job_outcome_unknown' })
+        .where(inArray(aiRequests.id, candidates.map(({ id }) => id)))
+        .returning({ id: aiRequests.id });
+      return marked.length;
+    });
+    return { expiredJobs, accountingRequests };
+  });
+}
 
 type Reserve = Extract<JobHandlerRegistration, { reserve: unknown }>['reserve'];
 
@@ -107,9 +150,14 @@ export function createSharedJobCreditReservation(
       const [updated] = await db
         .update(aiRequests)
         .set({
-          status,
+          // Maintenance can mark the request while admission is still writing
+          // reservation IDs. Keep the recovery state and merge the new metadata.
+          status: pendingAdmissionStatuses.includes(status)
+            ? sql`case when ${aiRequests.status} = 'reconciliation_required' then ${aiRequests.status} else ${status} end`
+            : status,
           settledCredits: actualCredits,
           completedAt: status === 'completed' || status === 'released' ? new Date() : undefined,
+          errorCode: status === 'completed' || status === 'released' ? null : undefined,
           providerCostMetadata: sql`${aiRequests.providerCostMetadata} || ${JSON.stringify(metadata)}::jsonb`,
         })
         .where(where)

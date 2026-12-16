@@ -11,7 +11,7 @@ import {
   settleAiCommercialRequest,
 } from './commercial-admission';
 import { assertEnterpriseAiManagedCostEnvelope } from './enterprise-cost-envelope';
-import { createSharedJobCreditReservation } from './shared-job-admission';
+import { createSharedJobCreditReservation, recoverSharedJobAccounting } from './shared-job-admission';
 
 let mockDb: Database;
 jest.mock('@/shared/db/cloudflare', () => ({
@@ -115,6 +115,44 @@ it('permits one commercial claim and records usage before attempting settlement'
     expect(releaseAiCommercialRequest).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'shared_job_provider_cost_denied' }),
     );
+
+    const lostAttempt = { ...job, state: { ...job.state, attempts: 3, token: crypto.randomUUID() } };
+    await pg.query('UPDATE saas_template.shared_jobs SET state = $1 WHERE id = $2', [
+      JSON.stringify(lostAttempt.state),
+      job.id,
+    ]);
+    const lostHold = await reserve(lostAttempt as (typeof args)[0], args[1], args[2]);
+    expect(lostHold).toBeTruthy();
+    const policy = { maxAttempts: 5, leaseMs: 60_000, retryDelayMs: 1_000 };
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0 });
+    await pg.query('UPDATE saas_template.shared_jobs SET state = $1, lease_until = $2 WHERE id = $3', [
+      JSON.stringify({ ...lostAttempt.state, expiresAt: Date.now() - 1_000 }),
+      new Date(Date.now() - 1_000),
+      job.id,
+    ]);
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 1, accountingRequests: 1 });
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0 });
+    const recovered = await pg.query(
+      'SELECT status, error_code, provider_cost_metadata FROM saas_template.ai_requests WHERE idempotency_key = $1',
+      [`shared-job:${job.id}:3`],
+    );
+    expect(recovered.rows).toEqual([
+      {
+        status: 'reconciliation_required',
+        error_code: 'shared_job_outcome_unknown',
+        provider_cost_metadata: expect.objectContaining({ jobId: job.id, creditReservationId: 'fixture-credit' }),
+      },
+    ]);
+    expect(releaseAiCommercialRequest).toHaveBeenCalledTimes(1);
+    jest.mocked(settleAiCommercialRequest).mockResolvedValueOnce(undefined as never);
+    await lostHold!.settle(3n, 100n);
+    expect((await pg.query(
+      'SELECT status, error_code FROM saas_template.ai_requests ORDER BY idempotency_key',
+    )).rows).toEqual([
+      { status: 'reconciliation_required', error_code: null },
+      { status: 'released', error_code: null },
+      { status: 'completed', error_code: null },
+    ]);
   } finally {
     await pg.close();
   }
