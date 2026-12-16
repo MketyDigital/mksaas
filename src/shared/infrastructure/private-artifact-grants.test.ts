@@ -4,7 +4,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { createAzureBlobReadSigner } from './azure-blob-artifact-grants';
 import { grantPrivateArtifactRead } from './private-artifact-grants';
 import type { PrivateArtifact } from './private-artifacts';
-import { createR2ArtifactReadSigner } from './r2-artifact-grants';
+import { createR2ArtifactReadSigner, createR2ArtifactUploadSigner } from './r2-artifact-grants';
 
 const scope = { product: 'studio' as const, tenantId: 'tenant-a', projectId: 'project-a' };
 const artifactId = '00000000-0000-4000-8000-000000000001';
@@ -101,4 +101,32 @@ it('signs Azure read-only SAS parameters and rejects an expired delegation windo
   expect(url.searchParams.has('value')).toBe(false);
   getDelegationKey.mockResolvedValueOnce({ ...key, expiresAt: new Date(now + 10_000).toISOString() });
   await expect(grantPrivateArtifactRead(input)).rejects.toThrow('lifetime');
+});
+
+it('binds the R2 upload signature to an exact size, media type and create-only condition', async () => {
+  const client = new S3Client({
+    region: 'auto',
+    endpoint: 'https://fixture.r2.cloudflarestorage.com',
+    forcePathStyle: true,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    credentials: { accessKeyId: 'fixture-key', secretAccessKey: 'fixture-secret' },
+  });
+  try {
+    const signer = createR2ArtifactUploadSigner(client, 'private-media');
+    const result = await signer.signUpload(
+      'private/v1/studio/tenant-a/project-a/audio-a/revision-a',
+      {
+        byteLength: 5,
+        contentType: 'audio/wav',
+        expiresInSeconds: 60,
+      },
+      signal,
+    );
+    const url = new URL(result.url);
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;content-type;host;if-none-match');
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('60');
+    expect(result.requiredHeaders).toEqual({ 'Content-Type': 'audio/wav', 'If-None-Match': '*' });
+  } finally {
+    client.destroy();
+  }
 });

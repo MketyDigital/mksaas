@@ -185,3 +185,7 @@ Migration 0051 adds a private artifact index with a project/tenant foreign key a
 ### P1.03 private media read grants
 
 The server media factory can issue a short-lived, read-only attachment link for the exact ready revision in the authorized product and project. It uses the recorded storage provider with no fallback. The R2 signer uses the existing AWS presigner and the Azure signer uses a user delegation key supplied by server identity integration. Fixtures verify query parameters, scope, readiness, and expiry without cloud calls. Live key acquisition/configuration and provider acceptance remain P6.00. Signed uploads, durable jobs and a customer-facing download caller remain open. The preceding artifact index commit passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49810811381).
+
+### P1.03 signed private upload foundation
+
+The server media factory can reserve and finalize client uploads using the PostgreSQL index. Client reservation keys are separate from generated output keys. The R2 presigner binds the exact length, content type, and create-only condition to a short-lived PUT. Finalization reads the pinned object and verifies its size and SHA-256 before making it readable. Azure direct client uploads remain gated because create-only SAS does not enforce the reserved byte count. The R2 path still needs a product caller, verified bucket CORS and live acceptance at P6.00. The preceding read-grant commit passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49815848831).

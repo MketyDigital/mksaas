@@ -6,6 +6,8 @@ import {
   verifyArtifactBytes,
 } from './private-artifacts';
 
+export const CLIENT_UPLOAD_KEY_PREFIX = 'client-upload:';
+
 export const MAX_PRIVATE_MEDIA_BYTES = 24_000_000;
 
 export interface PrivateObjectContent {
@@ -82,6 +84,7 @@ export function createPrivateArtifactContent(input: {
     ): Promise<string> {
       signal.throwIfAborted();
       if (
+        scope.idempotencyKey.startsWith(CLIENT_UPLOAD_KEY_PREFIX) ||
         !mediaTypes.has(output.mimeType) ||
         output.bytes.byteLength < 1 ||
         output.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES

@@ -1,9 +1,9 @@
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, like, sql } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
 import { privateArtifactRevisions as revisions } from '@/shared/db/schema/private-artifact-revisions';
 
-import type { PrivateArtifactIndex } from './private-artifact-content';
+import { CLIENT_UPLOAD_KEY_PREFIX, type PrivateArtifactIndex } from './private-artifact-content';
 import type { ArtifactScope, PrivateArtifact } from './private-artifacts';
 
 type IndexDatabase = Pick<Database, 'insert' | 'select' | 'update'>;
@@ -33,8 +33,26 @@ function descriptor(row: typeof revisions.$inferSelect): PrivateArtifact {
 }
 
 /** Requires caller-authorized project scope and an existing request database context. */
-export function createPostgresArtifactIndex(db: IndexDatabase): PrivateArtifactIndex {
+export function createPostgresArtifactIndex(
+  db: IndexDatabase,
+): PrivateArtifactIndex & Pick<import('./private-artifact-uploads').PrivateArtifactUploadIndex, 'findUpload'> {
   return {
+    async findUpload(scope, artifactId, signal) {
+      signal.throwIfAborted();
+      const [row] = await db
+        .select()
+        .from(revisions)
+        .where(
+          and(
+            scopeFilter(scope),
+            eq(revisions.artifactId, artifactId),
+            like(revisions.idempotencyKey, CLIENT_UPLOAD_KEY_PREFIX + '%'),
+          ),
+        )
+        .limit(1);
+      signal.throwIfAborted();
+      return row ? descriptor(row) : null;
+    },
     async findReady(scope, artifactId, signal) {
       signal.throwIfAborted();
       const [row] = await db
