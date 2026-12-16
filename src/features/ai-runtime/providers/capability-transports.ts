@@ -1,0 +1,213 @@
+import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
+import type { CapabilityRoute, SharedCapabilityAdapter } from './capability-contracts';
+import {
+  mapCeramicRequest,
+  mapCeramicResponse,
+  mapFoundryImageRequest,
+  mapFoundryImageResponse,
+  mapSpeechSynthesisRequest,
+  mapWebIqRequest,
+  mapWebIqResponse,
+} from './capability-mappings';
+
+type SearchCredentials =
+  | { provider: 'web-iq'; apiKey: string }
+  | { provider: 'ceramic'; accountId: string; apiToken: string; gatewayId: string };
+
+async function post(url: string, headers: HeadersInit, body: string, signal: AbortSignal, fetcher: typeof fetch) {
+  signal.throwIfAborted();
+  const response = await fetcher(url, { method: 'POST', headers, body, signal, redirect: 'error' });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Capability provider request failed.');
+  }
+  return response;
+}
+
+async function readBounded(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (!response.body) throw new Error('Provider response is empty.');
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) throw new Error('Provider response exceeds the limit.');
+      chunks.push(part.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+export function createSearchCapability(
+  route: CapabilityRoute,
+  credentials: SearchCredentials,
+  fetcher: typeof fetch = fetch,
+): SharedCapabilityAdapter {
+  if (route.capability !== 'web-search' || route.provider !== credentials.provider) {
+    throw new Error('Search route does not match the connection.');
+  }
+  if (
+    credentials.provider === 'ceramic' &&
+    (!/^[a-f0-9]{32}$/i.test(credentials.accountId) || !/^[a-z0-9_-]{1,64}$/i.test(credentials.gatewayId))
+  ) {
+    throw new Error('Invalid search account.');
+  }
+  return {
+    route,
+    async execute(request, signal) {
+      if (request.capability !== 'web-search') throw new Error('Expected a search request.');
+      const webIq = credentials.provider === 'web-iq';
+      const url = webIq
+        ? 'https://api.microsoft.ai/v3/search/web'
+        : `https://api.cloudflare.com/client/v4/accounts/${credentials.accountId}/ai/websearch/`;
+      const response = await post(
+        url,
+        {
+          'Content-Type': 'application/json',
+          ...(webIq ? { 'x-apikey': credentials.apiKey } : { Authorization: `Bearer ${credentials.apiToken}` }),
+        },
+        JSON.stringify(
+          webIq
+            ? mapWebIqRequest(request)
+            : { ...mapCeramicRequest(request), options: { gateway: { id: credentials.gatewayId } } },
+        ),
+        signal,
+        fetcher,
+      );
+      const payload = JSON.parse(new TextDecoder().decode(await readBounded(response, 512_000)));
+      if (!webIq && payload?.success === false) throw new Error('Search provider rejected the request.');
+      const mapped = webIq ? mapWebIqResponse(payload) : mapCeramicResponse(payload?.result ?? payload);
+      return {
+        output: { capability: 'web-search', results: mapped.results.slice(0, request.limit) },
+        receipt: {
+          routeId: route.id,
+          provider: route.provider,
+          deployment: route.deployment,
+          version: route.version,
+          providerRequestId: mapped.providerRequestId,
+          usage: mapped.usage,
+        },
+      };
+    },
+  };
+}
+
+type MediaConfig =
+  | {
+      kind: 'image';
+      endpoint: string;
+      apiKey: string;
+      sizes: Partial<Record<'1:1' | '3:2' | '2:3' | '16:9' | '9:16', string>>;
+    }
+  | { kind: 'speech-synthesis'; region: string; apiKey: string; voices: readonly string[] };
+
+type MediaRequest = Parameters<SharedCapabilityAdapter['execute']>[0];
+
+export function createMediaCapability(
+  route: CapabilityRoute,
+  config: MediaConfig,
+  store: (
+    scope: MediaRequest['scope'],
+    artifact: { bytes: Uint8Array; mimeType: string },
+    signal: AbortSignal,
+  ) => Promise<string>,
+  fetcher: typeof fetch = fetch,
+): SharedCapabilityAdapter {
+  if (
+    route.capability !== config.kind ||
+    route.provider !== (config.kind === 'image' ? 'azure-openai' : 'azure-speech')
+  ) {
+    throw new Error('Media route does not match the connection.');
+  }
+  const imageUrl =
+    config.kind === 'image'
+      ? assertPublicHttpsUrl(config.endpoint, { label: 'Azure image endpoint', allowedSuffixes: ['.openai.azure.com'] })
+      : null;
+  if (imageUrl && (imageUrl.pathname !== '/' || imageUrl.search || imageUrl.hash || imageUrl.port)) {
+    throw new Error('Expected an Azure image resource origin.');
+  }
+  if (config.kind === 'speech-synthesis' && !/^[a-z][a-z0-9]{1,40}$/.test(config.region)) {
+    throw new Error('Invalid Speech region.');
+  }
+  return {
+    route,
+    async execute(request, signal) {
+      let artifact: { bytes: Uint8Array; mimeType: string };
+      let response: Response;
+      if (config.kind === 'image' && request.capability === 'image' && imageUrl) {
+        response = await post(
+          `${imageUrl.origin}/openai/v1/images/generations`,
+          {
+            'api-key': config.apiKey,
+            'Content-Type': 'application/json',
+          },
+          JSON.stringify(mapFoundryImageRequest(request, route.deployment, config.sizes)),
+          signal,
+          fetcher,
+        );
+        const mapped = mapFoundryImageResponse(
+          JSON.parse(new TextDecoder().decode(await readBounded(response, 24_000_000))),
+        );
+        const bytes = Uint8Array.from(atob(mapped.base64), (char) => char.charCodeAt(0));
+        if (![137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) {
+          throw new Error('Image provider did not return a PNG.');
+        }
+        artifact = { bytes, mimeType: mapped.mimeType };
+      } else if (config.kind === 'speech-synthesis' && request.capability === 'speech-synthesis') {
+        const mapped = mapSpeechSynthesisRequest(request, config.voices);
+        response = await post(
+          `https://${config.region}.tts.speech.microsoft.com/cognitiveservices/v1`,
+          {
+            'Ocp-Apim-Subscription-Key': config.apiKey,
+            'Content-Type': mapped.contentType,
+            'X-Microsoft-OutputFormat': mapped.outputFormat,
+          },
+          mapped.body,
+          signal,
+          fetcher,
+        );
+        const bytes = await readBounded(response, 16_000_000);
+        const mimeType = request.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
+        const receivedType = response.headers.get('content-type')?.split(';')[0];
+        const wave =
+          request.format === 'wav' &&
+          ['audio/wav', 'audio/x-wav'].includes(receivedType ?? '') &&
+          String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' &&
+          String.fromCharCode(...bytes.subarray(8, 12)) === 'WAVE';
+        if (!bytes.length || (!wave && !(request.format === 'mp3' && receivedType === mimeType))) {
+          throw new Error('Speech provider returned an invalid audio format.');
+        }
+        artifact = { bytes, mimeType };
+      } else {
+        throw new Error('Expected the configured media capability.');
+      }
+      signal.throwIfAborted();
+      const artifactId = await store(request.scope, artifact, signal);
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(artifactId)) throw new Error('Invalid stored artifact reference.');
+      return {
+        output: { capability: request.capability, artifactIds: [artifactId] },
+        receipt: {
+          routeId: route.id,
+          provider: route.provider,
+          deployment: route.deployment,
+          version: route.version,
+          providerRequestId:
+            response.headers.get('x-request-id') ?? response.headers.get('x-ms-request-id') ?? undefined,
+          usage: { status: 'unknown' },
+        },
+      };
+    },
+  };
+}
