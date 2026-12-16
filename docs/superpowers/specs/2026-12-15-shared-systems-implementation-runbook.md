@@ -23,7 +23,7 @@ Roboflow Sports MIT, Supervision MIT; RF-DETR standard Nano–Large Apache-2.0 c
 | P0.03 | DONE        | Exact-head reproducible build and latest SDK migration spike       | Fix pnpx vinext check to locked pnpm exec where appropriate; verify latest stable package compatibility, migration in isolated branch/candidate, frozen install, Node/Worker tests, regression and security audit; no live product changes           |
 | P0.04 | DONE        | Foundry/search/image/audio/analysis offline contracts              | Reviewed documented API contracts, normalized requests/responses/usage, fixture validation, exact-head tests/lint/build; actual deployments, metering and service receipts in P6.00; production transports P1.02/P4.02                               |
 | P0.05 | DONE        | Blob/R2/queue and hosting offline contracts                        | Scoped private artifact keys, checksums and upload/access contracts; queue lease/retry/idempotency fixtures, existing Pages/SWA provider inventory and Node OCI/Worker hosting contract; no new resources; real storage/queue/hosting tests in P6.00 |
-| P0.06 | IN_PROGRESS | CPU sandbox and virtual tool offline contracts                     | Reviewed APIs and license, isolated execution lifecycle and limits, mock create/run/build/preview/destroy, just-bash safe subset or fallback; actual isolation/cleanup receipt P6.00                                                                 |
+| P0.06 | DONE        | CPU sandbox and virtual tool offline contracts                     | Reviewed APIs and license, isolated execution lifecycle and limits, mock create/run/build/preview/destroy, just-bash safe subset or fallback; actual isolation/cleanup receipt P6.00                                                                 |
 | P0.07 | NOT_STARTED | LTX + sports/renderer offline feasibility                          | Pinned-license decisions, replaceable video/tracking/rendering contracts, four-mode fixtures, source fidelity/QC and one-A100/one-T4 resource policy; no gated weights or GPU provisioning; real benchmarks and licensing clearance P6.00            |
 | P0.08 | NOT_STARTED | Phase 0 build-readiness close                                      | All offline gates and remaining live acceptance obligations recorded; no production readiness claim, actual resource costs/receipts in P6.00/P7                                                                                                      |
 | P1.01 | NOT_STARTED | Authority and additive data design                                 | AGENTS/current status updated; Enterprise Agent Builder ownership with data preservation; stable product identities and migrations, rollback test; no live changes                                                                                   |
@@ -50,7 +50,7 @@ Parallel product tracks are represented as consecutive gated steps, not separate
 
 ## Next step
 
-P0.06: verify the CPU sandbox lifecycle contracts and structured virtual file fixtures in CI. Live isolation and cleanup acceptance remains at P6.00.
+P0.07: validate the offline video generation, tracking and CPU rendering contracts, including four input modes, source fidelity and shared GPU limits.
 
 ## Handoff 2026-12-15
 
@@ -119,3 +119,7 @@ P0.06 IN_PROGRESS. `src/shared/sandbox/contracts.ts` defines scoped create, run/
 `src/shared/sandbox/virtual-files.ts` provides deterministic list/read/literal search and atomic text edit batches for one in-memory project revision. It rejects traversal, ambiguous paths, and stale edits, and limits the number and UTF-8 size of files. This is the selected Phase 0 fallback. The published `just-bash@3.6.4` tarball includes an Apache-2.0 license; compatibility and runtime limits remain unverified. No shell dependency was added. A future shell needs its own adoption and isolation review.
 
 Local focused Jest: 14 tests passed across sandbox and infrastructure. The fake adapters exercise create/run/build/test/preview/destroy, cancellation, session and preview limits, and provider and scope mismatches. These tests do not execute code, verify vendor isolation, or incur provider cost. The P0.05 portability probe and isolated candidate have since completed successfully. P0.06 remains active pending GitHub CI. Next after P0.06: offline P0.07 media and rendering feasibility.
+
+## P0.06 completion — 2026-12-16
+
+P0.06 DONE for offline build readiness. Commit `4539bff5ebe973c9002d1e6d3fe2bfe2167495e6` passed [GitHub CI](https://github.com/MketyDigital/mksaas/actions/runs/49750483615), including 1,632 regression tests passed and one skipped, lint, TypeScript, builds, dependency audit, and commercial PostgreSQL. The [portability probe](https://github.com/MketyDigital/mksaas/actions/runs/49750483420) and [candidate run](https://github.com/MketyDigital/mksaas/actions/runs/49750483654) were in progress at this update. Tracker: 6 of 27 complete. Live sandbox isolation and cleanup remain P6.00. Next: P0.07 offline LTX, Roboflow and rendering contracts.
