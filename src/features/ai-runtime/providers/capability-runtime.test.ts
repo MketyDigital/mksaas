@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import type { CapabilityRoute } from './capability-contracts';
 import { executeScopedCapability } from './capability-runtime';
-import { createMediaCapability, createSearchCapability } from './capability-transports';
+import { createMediaCapability, createSearchCapability, createTranscriptionCapability } from './capability-transports';
 
 const scope = { product: 'ai-workspace' as const, tenantId: 'tenant-a', projectId: 'project-a' };
 const request = { capability: 'web-search', scope: { ...scope, idempotencyKey: 'step-1' }, query: 'Mkety', limit: 1 };
@@ -142,4 +142,82 @@ it('rejects invalid image bytes before writing a private artifact', async () => 
     'https://test-resource.openai.azure.com/openai/v1/images/generations',
     expect.objectContaining({ redirect: 'error' }),
   );
+});
+
+describe('Azure Speech transcription', () => {
+  const bytes = new TextEncoder().encode('RIFF0000WAVEfixture');
+  const spec = {
+    capability: 'transcription' as const,
+    scope: request.scope,
+    artifactId: 'recording-a',
+    locale: 'en-US',
+  };
+  const audioRoute = { ...route, capability: 'transcription' as const, provider: 'azure-speech' };
+  const config = { endpoint: 'https://speech-example.cognitiveservices.azure.com', apiKey: 'fixture' };
+
+  async function revision() {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return {
+      revision: { ...scope, artifactId: spec.artifactId, revisionId: 'rev-a' },
+      storage: 'azure-blob' as const,
+      contentType: 'audio/wav',
+      byteLength: bytes.byteLength,
+      sha256: Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join(''),
+    };
+  }
+
+  it('verifies the private revision before multipart upload and returns normalized timestamps', async () => {
+    const artifact = await revision();
+    const source = { resolve: jest.fn().mockResolvedValue(artifact), read: jest.fn().mockResolvedValue(bytes.buffer) };
+    const fetcher = jest.fn<Promise<Response>, Parameters<typeof fetch>>(async () =>
+      Response.json(
+        {
+          durationMilliseconds: 1200,
+          combinedPhrases: [{ text: 'Hello' }],
+          phrases: [{ text: 'Hello', offsetMilliseconds: 100, durationMilliseconds: 300 }],
+        },
+        { headers: { 'x-ms-request-id': 'fixture-request' } },
+      ),
+    );
+    const result = await createTranscriptionCapability(audioRoute, config, source, fetcher).execute(spec, signal);
+    expect(source.resolve).toHaveBeenCalledWith(spec.scope, spec.artifactId, signal);
+    expect(source.read).toHaveBeenCalledWith(artifact, bytes.byteLength, signal);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe(config.endpoint + '/speechtotext/transcriptions:transcribe?api-version=2025-10-15');
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error', signal });
+    expect(new Headers(init?.headers).has('content-type')).toBe(false);
+    const form = init?.body as FormData;
+    expect(form.get('definition')).toBe('{"locales":["en-US"]}');
+    const audio = form.get('audio') as File;
+    expect(audio.name).toBe('audio.wav');
+    expect(audio.type).toBe('audio/wav');
+    expect(new Uint8Array(await audio.arrayBuffer())).toEqual(bytes);
+    expect(result.output).toEqual({
+      capability: 'transcription',
+      text: 'Hello',
+      segments: [{ text: 'Hello', startMs: 100, endMs: 400 }],
+    });
+    expect(result.receipt).toMatchObject({ providerRequestId: 'fixture-request', usage: { status: 'unknown' } });
+  });
+
+  it('blocks wrong scope, wrong artifact, oversized content and tampered bytes before dispatch', async () => {
+    const artifact = await revision();
+    const source = { resolve: jest.fn(), read: jest.fn().mockResolvedValue(new Uint8Array(bytes.byteLength).buffer) };
+    const fetcher = jest.fn();
+    const adapter = createTranscriptionCapability(audioRoute, config, source, fetcher);
+    for (const invalid of [
+      { ...artifact, revision: { ...artifact.revision, tenantId: 'tenant-b' } },
+      { ...artifact, revision: { ...artifact.revision, artifactId: 'recording-b' } },
+      { ...artifact, byteLength: 20_000_001 },
+      { ...artifact, contentType: 'text/html' },
+    ]) {
+      source.resolve.mockResolvedValueOnce(invalid);
+      await expect(adapter.execute(spec, signal)).rejects.toThrow();
+    }
+    expect(source.read).not.toHaveBeenCalled();
+    source.resolve.mockResolvedValueOnce(artifact);
+    await expect(adapter.execute(spec, signal)).rejects.toThrow('checksum');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 });

@@ -1,3 +1,8 @@
+import {
+  assertArtifactGrant,
+  type PrivateArtifact,
+  verifyArtifactBytes,
+} from '@/shared/infrastructure/private-artifacts';
 import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
 import type { CapabilityRoute, SharedCapabilityAdapter } from './capability-contracts';
 import {
@@ -6,6 +11,8 @@ import {
   mapFoundryImageRequest,
   mapFoundryImageResponse,
   mapSpeechSynthesisRequest,
+  mapSpeechTranscriptionDefinition,
+  mapSpeechTranscriptionResponse,
   mapWebIqRequest,
   mapWebIqResponse,
 } from './capability-mappings';
@@ -14,7 +21,7 @@ type SearchCredentials =
   | { provider: 'web-iq'; apiKey: string }
   | { provider: 'ceramic'; accountId: string; apiToken: string; gatewayId: string };
 
-async function post(url: string, headers: HeadersInit, body: string, signal: AbortSignal, fetcher: typeof fetch) {
+async function post(url: string, headers: HeadersInit, body: BodyInit, signal: AbortSignal, fetcher: typeof fetch) {
   signal.throwIfAborted();
   const response = await fetcher(url, { method: 'POST', headers, body, signal, redirect: 'error' });
   if (!response.ok) {
@@ -138,9 +145,7 @@ export function createMediaCapability(
   if (imageUrl && (imageUrl.pathname !== '/' || imageUrl.search || imageUrl.hash || imageUrl.port)) {
     throw new Error('Expected an Azure image resource origin.');
   }
-  if (config.kind === 'speech-synthesis' && !/^[a-z][a-z0-9]{1,40}$/.test(config.region)) {
-    throw new Error('Invalid Speech region.');
-  }
+  if (config.kind === 'speech-synthesis') assertSpeechRegion(config.region);
   return {
     route,
     async execute(request, signal) {
@@ -206,6 +211,90 @@ export function createMediaCapability(
           providerRequestId:
             response.headers.get('x-request-id') ?? response.headers.get('x-ms-request-id') ?? undefined,
           usage: { status: 'unknown' },
+        },
+      };
+    },
+  };
+}
+
+function assertSpeechRegion(region: string): void {
+  if (!/^[a-z][a-z0-9]{1,40}$/.test(region)) throw new Error('Invalid Speech region.');
+}
+
+const MAX_TRANSCRIPTION_BYTES = 20_000_000;
+const TRANSCRIPTION_EXTENSIONS = new Map([
+  ['audio/wav', 'wav'],
+  ['audio/mpeg', 'mp3'],
+  ['audio/flac', 'flac'],
+]);
+
+type TranscriptionRequest = Extract<MediaRequest, { capability: 'transcription' }>;
+type TranscriptionSource = {
+  /** Resolve an authorized, ready revision for the provided project and artifact ID. */
+  resolve(scope: TranscriptionRequest['scope'], artifactId: string, signal: AbortSignal): Promise<PrivateArtifact>;
+  /** Read from the revision's configured private store, enforcing the byte limit during retrieval. */
+  read(artifact: PrivateArtifact, byteLimit: number, signal: AbortSignal): Promise<ArrayBuffer>;
+};
+
+export function createTranscriptionCapability(
+  route: CapabilityRoute,
+  config: { endpoint: string; apiKey: string },
+  source: TranscriptionSource,
+  fetcher: typeof fetch = fetch,
+): SharedCapabilityAdapter {
+  if (route.capability !== 'transcription' || route.provider !== 'azure-speech') {
+    throw new Error('Transcription route does not match the connection.');
+  }
+  const endpoint = assertPublicHttpsUrl(config.endpoint, {
+    label: 'Azure Speech endpoint',
+    allowedSuffixes: ['.cognitiveservices.azure.com'],
+  });
+  if (endpoint.pathname !== '/' || endpoint.search || endpoint.hash || endpoint.port) {
+    throw new Error('Expected an Azure Speech resource origin.');
+  }
+  return {
+    route,
+    async execute(request, signal) {
+      if (request.capability !== 'transcription') throw new Error('Expected a transcription request.');
+      if (request.locale && !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(request.locale)) {
+        throw new Error('Invalid transcription locale.');
+      }
+      signal.throwIfAborted();
+      const artifact = await source.resolve(request.scope, request.artifactId, signal);
+      assertArtifactGrant(request.scope, artifact.storage, { artifact, expiresInSeconds: 60 });
+      const extension = TRANSCRIPTION_EXTENSIONS.get(artifact.contentType);
+      if (
+        artifact.revision.artifactId !== request.artifactId ||
+        artifact.byteLength > MAX_TRANSCRIPTION_BYTES ||
+        !extension
+      ) {
+        throw new Error('Transcription source is unavailable or unsupported.');
+      }
+      signal.throwIfAborted();
+      const bytes = await source.read(artifact, artifact.byteLength, signal);
+      await verifyArtifactBytes(artifact, bytes);
+      const form = new FormData();
+      form.set('audio', new Blob([bytes], { type: artifact.contentType }), `audio.${extension}`);
+      form.set('definition', JSON.stringify(mapSpeechTranscriptionDefinition(request)));
+      const response = await post(
+        `${endpoint.origin}/speechtotext/transcriptions:transcribe?api-version=2025-10-15`,
+        { 'Ocp-Apim-Subscription-Key': config.apiKey },
+        form,
+        signal,
+        fetcher,
+      );
+      const mapped = mapSpeechTranscriptionResponse(
+        JSON.parse(new TextDecoder().decode(await readBounded(response, 4_000_000))),
+      );
+      return {
+        output: { capability: 'transcription', text: mapped.text, segments: mapped.segments },
+        receipt: {
+          routeId: route.id,
+          provider: route.provider,
+          deployment: route.deployment,
+          version: route.version,
+          providerRequestId: response.headers.get('x-ms-request-id') ?? undefined,
+          usage: mapped.usage,
         },
       };
     },
