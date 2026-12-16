@@ -1,3 +1,6 @@
+/** @jest-environment node */
+jest.mock('@/features/ai-runtime/providers/central-stream', () => ({ openCentralByokStep: jest.fn() }));
+
 jest.mock('@/features/ai-runtime/providers/central-runtime', () => ({
   runCentralAi: jest.fn(),
 }));
@@ -23,6 +26,7 @@ jest.mock('@/shared/lib/logger', () => ({
 }));
 
 import { runCentralAi } from '@/features/ai-runtime/providers/central-runtime';
+import { openCentralByokStep } from '@/features/ai-runtime/providers/central-stream';
 import { requireProjectAccess } from '@/features/projects/server/access';
 
 import { POST } from './route';
@@ -33,6 +37,7 @@ const mockedRequireProjectAccess = requireProjectAccess as jest.MockedFunction<t
 function makeRequest(body: unknown): Request {
   return {
     headers: { get: () => null },
+    signal: new AbortController().signal,
     json: async () => body,
   } as unknown as Request;
 }
@@ -46,18 +51,58 @@ const access = {
 } as never;
 
 describe('project AI Studio route', () => {
-  beforeAll(() => {
-    Object.defineProperty(globalThis, 'Response', {
-      configurable: true,
-      value: {
-        json: (body: unknown, init?: { status?: number }) => ({ status: init?.status ?? 200, json: async () => body }),
-      },
-    });
-  });
-
   beforeEach(() => {
     jest.clearAllMocks();
     mockedRequireProjectAccess.mockResolvedValue(access);
+  });
+
+  it('fails closed if an explicit BYOK stream cannot be opened', async () => {
+    jest.mocked(openCentralByokStep).mockRejectedValueOnce(new Error('Unavailable'));
+    const response = await POST(
+      makeRequest({
+        mode: 'chat',
+        messages: [{ role: 'user', content: 'Say hello.' }],
+        byokStream: { connectionId: '00000000-0000-4000-8000-000000000001', model: 'test-model' },
+      }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+    expect(response.status).toBe(422);
+    expect(openCentralByokStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        projectId: 'project-1',
+        model: 'test-model',
+      }),
+    );
+    expect(mockedRunCentralAi).not.toHaveBeenCalled();
+  });
+
+  it('returns a private NDJSON stream for an authorized BYOK chat', async () => {
+    async function* events() {
+      yield { type: 'text', text: 'Ready' } as const;
+      yield { type: 'finished', reason: 'stop' } as const;
+    }
+    jest.mocked(openCentralByokStep).mockResolvedValueOnce(events());
+    const response = await POST(
+      makeRequest({
+        mode: 'chat',
+        messages: [{ role: 'user', content: 'Say hello.' }],
+        byokStream: { connectionId: '00000000-0000-4000-8000-000000000001', model: 'test-model' },
+      }),
+      { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) },
+    );
+    expect(response.headers.get('Content-Type')).toContain('application/x-ndjson');
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(
+      (await response.text())
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      { type: 'text', text: 'Ready' },
+      { type: 'finished', reason: 'stop' },
+    ]);
+    expect(mockedRunCentralAi).not.toHaveBeenCalled();
   });
 
   it('sends a project-scoped helper request through managed AI without tools', async () => {

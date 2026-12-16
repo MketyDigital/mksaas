@@ -27,7 +27,7 @@ Roboflow Sports MIT, Supervision MIT; RF-DETR standard Nano–Large Apache-2.0 c
 | P0.07 | DONE        | LTX + sports/renderer offline feasibility                          | Pinned-license decisions, replaceable video/tracking/rendering contracts, four-mode fixtures, source fidelity/QC and one-A100/one-T4 resource policy; no gated weights or GPU provisioning; real benchmarks and licensing clearance P6.00            |
 | P0.08 | DONE        | Phase 0 build-readiness close                                      | All offline gates and remaining live acceptance obligations recorded; no production readiness claim, actual resource costs/receipts in P6.00/P7                                                                                                      |
 | P1.01 | DONE        | Authority and additive data design                                 | AGENTS/current status updated; Enterprise Agent Builder ownership with data preservation; stable product identities and migrations, rollback test; no live changes                                                                                   |
-| P1.02 | NOT_STARTED | Central AI SDK runtime                                             | Streaming, typed tool call/results, native/universal search, image/audio capability registry, cancellation, per-step commercial admission/BYOK fail closed, deterministic tests and actual authorized smoke                                          |
+| P1.02 | IN_PROGRESS | Central AI SDK runtime                                             | Streaming, typed tool call/results, native/universal search, image/audio capability registry, cancellation, per-step commercial admission/BYOK fail closed, deterministic tests and actual authorized smoke                                          |
 | P1.03 | NOT_STARTED | Shared storage and durable jobs                                    | Blob/R2 adapters, product scoped objects/refs, signed uploads, immutable revisions, queue/outbox/idempotency/leases/recovery, cost reservation, GPU caps                                                                                             |
 | P1.04 | NOT_STARTED | Shared commercial and identity                                     | Implement contract spec product/engagement keys, legal acceptance version, product entitlement, funded checkout/ledger, separate scopes, actual concurrency/settlement tests; standalone Studio client; no live sales                                |
 | P1.05 | NOT_STARTED | Portable application/worker foundations                            | Node OCI/App Service and Worker builds, independent product flags, scoped automation, observability, rate limits, security, CI/rollback                                                                                                              |
@@ -50,7 +50,7 @@ Parallel product tracks are represented as consecutive gated steps, not separate
 
 ## Next step
 
-P1.02: extend the central AI SDK runtime with streaming, typed tools and cancellation, and preserve scoped commercial admission and BYOK behavior.
+P1.02: wire durable managed step admission and usage settlement, add capability routing for search and media, and verify the streaming and authorized tool-result paths.
 
 ## Handoff 2026-12-15
 
@@ -149,3 +149,9 @@ The migration snapshot deliberately carries forward prior metadata except for th
 ## P1.01 completion — 2026-12-16
 
 P1.01 DONE for additive schema and authority. Commit d9a4d590 passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49767548849) with 1,639 regression tests passed and one skipped, including the forward and rollback test, plus the [migration baseline](https://github.com/MketyDigital/mksaas/actions/runs/49767548885). The [isolated candidate](https://github.com/MketyDigital/mksaas/actions/runs/49767548948) was still running at closeout. Agent route transition and new commercial writes remain follow-on implementation. Tracker: 9 of 27 complete. Next: P1.02 central AI SDK runtime.
+
+## P1.02 first streaming runtime slice — 2026-12-16
+
+OpenAI and Azure OpenAI use the pinned AI SDK for an optional single-step stream, with zero SDK retries, cancellation and a timeout. The adapter emits text, source citations, typed tool proposals and completion usage. Callers can pass SDK-shaped tool result messages to the server interface. The stream never executes application tools. Native search requires explicit opt-in on the selected connection; no provider fallback is inferred. AI Workspace accepts an optional `byokStream` selection for chat and returns private NDJSON. Connection resolution uses existing tenant/project scope and BYOK entitlement. The current UI and default JSON path continue to use the existing completion contract; the streaming UI is scheduled for P2.01.
+
+A managed stream wrapper requires server-provided admission before dispatch, validates measured usage before settlement and withholds tool proposals until settlement. Interrupted streams, missing usage and settlement failures are sent for reconciliation. Durable request claiming, pinned rate-card and provider-cost settlement, universal search routing and image/audio runtime integration are still outstanding; the managed wrapper is not enabled on a product route. Live provider receipts remain at the authorized integration gate. No provider calls were made by the fixtures.
