@@ -1,0 +1,104 @@
+/** @jest-environment node */
+import { S3Client } from '@aws-sdk/client-s3';
+
+import { createAzureBlobReadSigner } from './azure-blob-artifact-grants';
+import { grantPrivateArtifactRead } from './private-artifact-grants';
+import type { PrivateArtifact } from './private-artifacts';
+import { createR2ArtifactReadSigner } from './r2-artifact-grants';
+
+const scope = { product: 'studio' as const, tenantId: 'tenant-a', projectId: 'project-a' };
+const artifactId = '00000000-0000-4000-8000-000000000001';
+const artifact: PrivateArtifact = {
+  revision: { ...scope, artifactId, revisionId: 'revision-a' },
+  storage: 'cloudflare-r2',
+  byteLength: 5,
+  sha256: 'a'.repeat(64),
+  contentType: 'audio/wav',
+};
+const signal = new AbortController().signal;
+
+it('signs a verified R2 revision as a short-lived attachment using the real presigner', async () => {
+  const client = new S3Client({
+    region: 'auto',
+    endpoint: 'https://fixture.r2.cloudflarestorage.com',
+    forcePathStyle: true,
+    credentials: { accessKeyId: 'fixture-key', secretAccessKey: 'fixture-secret' },
+  });
+  try {
+    const signer = createR2ArtifactReadSigner(client, 'private-media');
+    const findReady = jest.fn().mockResolvedValue(artifact);
+    const grant = await grantPrivateArtifactRead({
+      scope,
+      artifactId,
+      expiresInSeconds: 60,
+      signal,
+      index: { findReady },
+      signers: new Map([[signer.provider, signer]]),
+    });
+    expect(findReady).toHaveBeenCalledWith(scope, artifactId, signal);
+    const url = new URL(grant.url);
+    expect(url.hostname).toBe('fixture.r2.cloudflarestorage.com');
+    expect(url.pathname).toBe('/private-media/private/v1/studio/tenant-a/project-a/' + artifactId + '/revision-a');
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('60');
+    expect(url.searchParams.get('response-content-disposition')).toBe('attachment');
+    expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[a-f0-9]{64}$/);
+  } finally {
+    client.destroy();
+  }
+});
+
+it('refuses unready and cross-project records and does not fall back across stores', async () => {
+  const signRead = jest.fn();
+  const findReady = jest
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ ...artifact, revision: { ...artifact.revision, projectId: 'project-b' } })
+    .mockResolvedValueOnce({ ...artifact, storage: 'azure-blob' });
+  const input = {
+    scope,
+    artifactId,
+    expiresInSeconds: 60,
+    signal,
+    index: { findReady },
+    signers: new Map([['cloudflare-r2' as const, { provider: 'cloudflare-r2' as const, signRead }]]),
+  };
+  await expect(grantPrivateArtifactRead({ ...input, expiresInSeconds: 901 })).rejects.toThrow('Invalid');
+  expect(findReady).not.toHaveBeenCalled();
+  await expect(grantPrivateArtifactRead(input)).rejects.toThrow('unavailable');
+  await expect(grantPrivateArtifactRead(input)).rejects.toThrow('scope');
+  await expect(grantPrivateArtifactRead(input)).rejects.toThrow('signing');
+  expect(signRead).not.toHaveBeenCalled();
+});
+
+it('signs Azure read-only SAS parameters and rejects an expired delegation window', async () => {
+  const now = Date.now();
+  const key = {
+    objectId: artifactId,
+    tenantId: '00000000-0000-4000-8000-000000000002',
+    startsAt: new Date(now - 60_000).toISOString(),
+    expiresAt: new Date(now + 180_000).toISOString(),
+    service: 'b' as const,
+    version: '2023-11-03',
+    value: btoa('a'.repeat(32)),
+  };
+  const getDelegationKey = jest.fn().mockResolvedValue(key);
+  const signer = createAzureBlobReadSigner({ account: 'mketyfixture', container: 'private-media', getDelegationKey });
+  const input = {
+    scope,
+    artifactId,
+    expiresInSeconds: 60,
+    signal,
+    index: { findReady: jest.fn().mockResolvedValue({ ...artifact, storage: 'azure-blob' }) },
+    signers: new Map([[signer.provider, signer]]),
+  };
+  const url = new URL((await grantPrivateArtifactRead(input)).url);
+  expect(url.hostname).toBe('mketyfixture.blob.core.windows.net');
+  expect(url.searchParams.get('sp')).toBe('r');
+  expect(url.searchParams.get('sr')).toBe('b');
+  expect(url.searchParams.get('spr')).toBe('https');
+  expect(url.searchParams.get('rscd')).toBe('attachment');
+  expect(url.searchParams.get('sig')).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  expect(url.searchParams.has('value')).toBe(false);
+  getDelegationKey.mockResolvedValueOnce({ ...key, expiresAt: new Date(now + 10_000).toISOString() });
+  await expect(grantPrivateArtifactRead(input)).rejects.toThrow('lifetime');
+});

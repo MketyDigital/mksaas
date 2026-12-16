@@ -4,6 +4,10 @@ import {
   createPrivateArtifactContent,
   type PrivateObjectContent,
 } from '@/shared/infrastructure/private-artifact-content';
+import {
+  grantPrivateArtifactRead,
+  type PrivateArtifactReadSigner,
+} from '@/shared/infrastructure/private-artifact-grants';
 
 import { createMediaCapability, createTranscriptionCapability } from '../providers/capability-transports';
 
@@ -15,13 +19,24 @@ export function createPrivateMediaCapabilities(input: {
   stores: ReadonlyMap<Storage, PrivateObjectContent>;
   active: Storage;
   fetcher?: typeof fetch;
+  readSigners?: ReadonlyMap<Storage, PrivateArtifactReadSigner>;
 }) {
+  const index = createPostgresArtifactIndex(input.db);
   const content = createPrivateArtifactContent({
-    index: createPostgresArtifactIndex(input.db),
+    index,
     stores: input.stores,
     active: input.active,
   });
   return {
+    download(
+      request: Pick<
+        Parameters<typeof grantPrivateArtifactRead>[0],
+        'scope' | 'artifactId' | 'expiresInSeconds' | 'signal'
+      >,
+    ) {
+      if (!input.readSigners) throw new Error('Private media downloads are unavailable.');
+      return grantPrivateArtifactRead({ ...request, index, signers: input.readSigners });
+    },
     media(route: Parameters<typeof createMediaCapability>[0], config: Parameters<typeof createMediaCapability>[1]) {
       return createMediaCapability(route, config, content.store, input.fetcher);
     },
