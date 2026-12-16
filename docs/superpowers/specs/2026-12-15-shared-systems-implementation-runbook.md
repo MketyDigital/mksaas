@@ -217,3 +217,7 @@ Workers can register an accelerator alongside a product operation. The consumer 
 ### P1.03 paid job admission in the queue consumer
 
 Paid handler registrations now require a server-owned reservation before dispatch. Confirmed non-dispatch releases the hold, and known outcomes settle measured credits before the job is marked terminal. Unknown outcomes or accounting failures enter reconciliation, including any measured usage available in the latter case. The registration contract still needs concrete product and billing adapters. Local worker and PostgreSQL fixtures passed. The preceding CI's blocking Vite advisory was addressed by raising the direct dependency floor to 8.2.5 and locking the available patched 8.4.4 release. Frozen install and dependency audit passed locally.
+
+### P1.03 durable paid job credit adapter
+
+The server credit adapter for paid job handlers uses the existing AI request, credit and budget ledgers. It validates the live job lease, claims one accounting request per attempt, and checks the lease again after admission. Known non-dispatch releases the holds. Measured usage is persisted before settlement so failures can be reconciled. The embedded PostgreSQL fixture verifies the claim and receipt path with fixture billing responses. A concrete product must still supply an authorized pricing policy, provider-cost controls and a handler. No paid handler or live trigger was activated. The preceding paid consumer and Vite update passed [CI](https://github.com/MketyDigital/mksaas/actions/runs/49890538069).

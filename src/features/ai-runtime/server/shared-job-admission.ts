@@ -1,0 +1,176 @@
+import { and, eq, gt, sql } from 'drizzle-orm';
+
+import { db } from '@/shared/db/cloudflare';
+import { withRequestDatabase } from '@/shared/db/request';
+import { aiRequests, sharedJobs } from '@/shared/db/schema';
+import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
+
+import {
+  admitAiCommercialRequest,
+  releaseAiCommercialRequest,
+  settleAiCommercialRequest,
+} from './commercial-admission';
+
+type Reserve = Extract<JobHandlerRegistration, { reserve: unknown }>['reserve'];
+
+type JobPrice = {
+  reservedCredits: bigint;
+  providerKey: string;
+  nativeModel: string;
+  pricingVersion: string;
+};
+
+/** The policy callback must authorize the product operation and price its verified inputs. */
+export function createSharedJobCreditReservation(
+  authorizeAndPrice: (...args: Parameters<Reserve>) => Promise<JobPrice | null>,
+): Reserve {
+  return async (job, inputs, signal) => {
+    signal.throwIfAborted();
+    const price = await authorizeAndPrice(job, inputs, signal);
+    if (!price) return null;
+    if (price.reservedCredits <= 0n || !price.providerKey || !price.nativeModel || !price.pricingVersion) {
+      throw new Error('Shared job is missing approved pricing.');
+    }
+
+    const requestId = crypto.randomUUID();
+    const idempotencyKey = `shared-job:${job.id}:${job.state.attempts}`;
+    const where = and(eq(aiRequests.id, requestId), eq(aiRequests.tenantId, job.tenantId));
+
+    const expiresAt = await withRequestDatabase(() =>
+      db.transaction(async (tx) => {
+        const [current] = await tx
+          .select()
+          .from(sharedJobs)
+          .where(
+            and(
+              eq(sharedJobs.id, job.id),
+              eq(sharedJobs.tenantId, job.tenantId),
+              eq(sharedJobs.projectId, job.projectId),
+              eq(sharedJobs.product, job.product),
+            ),
+          )
+          .for('update');
+        if (
+          !current ||
+          current.state.status !== 'leased' ||
+          current.state.token !== job.state.token ||
+          current.state.attempts !== job.state.attempts ||
+          current.operation !== job.operation
+        ) {
+          throw new Error('Shared job lease is no longer current.');
+        }
+        const [clock] = await tx
+          .select({ now: sql<Date>`clock_timestamp()`.mapWith((value) => new Date(value)) })
+          .from(sharedJobs)
+          .where(eq(sharedJobs.id, job.id));
+        const leaseEnd = current.state.expiresAt;
+        if (leaseEnd <= clock.now.getTime() || leaseEnd - clock.now.getTime() > 600_000) {
+          throw new Error('Shared job lease is outside the commercial reservation window.');
+        }
+        signal.throwIfAborted();
+        const [created] = await tx
+          .insert(aiRequests)
+          .values({
+            id: requestId,
+            tenantId: job.tenantId,
+            projectId: job.projectId,
+            idempotencyKey,
+            modelAlias: `shared-job:${job.operation}`,
+            providerKey: price.providerKey,
+            nativeModel: price.nativeModel,
+            reservedCredits: price.reservedCredits,
+            status: 'admitting',
+            startedAt: clock.now,
+            providerCostMetadata: { jobId: job.id, leaseToken: job.state.token, pricingVersion: price.pricingVersion },
+          })
+          .onConflictDoNothing({ target: [aiRequests.tenantId, aiRequests.idempotencyKey] })
+          .returning({ id: aiRequests.id });
+        if (!created) throw new Error('Shared job attempt already has a commercial claim.');
+        return new Date(leaseEnd);
+      }),
+    );
+
+    const record = async (status: string, metadata: Record<string, unknown> = {}, actualCredits?: bigint) => {
+      const [updated] = await db
+        .update(aiRequests)
+        .set({
+          status,
+          settledCredits: actualCredits,
+          completedAt: status === 'completed' || status === 'released' ? new Date() : undefined,
+          providerCostMetadata: sql`${aiRequests.providerCostMetadata} || ${JSON.stringify(metadata)}::jsonb`,
+        })
+        .where(where)
+        .returning({ id: aiRequests.id });
+      if (!updated) throw new Error('Shared job accounting record is unavailable.');
+    };
+    const admission = await withRequestDatabase(async () => {
+      try {
+        const hold = await admitAiCommercialRequest({
+          tenantId: job.tenantId,
+          projectId: job.projectId,
+          requestId,
+          idempotencyKey,
+          reservedCredits: price.reservedCredits,
+          expiresAt,
+        });
+        await record('authorized', {
+          creditReservationId: hold.creditReservation.id,
+          budgetReservationIds: hold.budgetReservations.map(({ id }) => id),
+        });
+        return hold;
+      } catch (error) {
+        await record('reconciliation_required');
+        throw error;
+      }
+    });
+
+    const hold = {
+      settle: (actualCredits: bigint) =>
+        withRequestDatabase(async () => {
+          await record('reconciliation_required', { measuredCredits: actualCredits.toString() });
+          await settleAiCommercialRequest({ admission, actualCredits });
+          await record('completed', {}, actualCredits);
+        }),
+      release: () =>
+        withRequestDatabase(async () => {
+          await record('reconciliation_required', { confirmedNonDispatch: true });
+          await releaseAiCommercialRequest({ admission, reason: 'shared_job_not_dispatched' });
+          await record('released');
+        }),
+      reconcile: (outcome?: { status: 'completed' | 'failed'; actualCredits: bigint }) =>
+        withRequestDatabase(async () => {
+          await record(
+            'reconciliation_required',
+            outcome ? { measuredCredits: outcome.actualCredits.toString(), providerOutcome: outcome.status } : {},
+          );
+        }),
+    };
+
+    // Billing can outlast the worker lease. Only a still-current lease can
+    // proceed, and a failed lease lookup leaves an auditable hold to reconcile.
+    try {
+      const current = await withRequestDatabase(async () => {
+        const [row] = await db
+          .select({ id: sharedJobs.id })
+          .from(sharedJobs)
+          .where(
+            and(
+              eq(sharedJobs.id, job.id),
+              sql`${sharedJobs.state}->>'status' = 'leased'`,
+              sql`${sharedJobs.state}->>'token' = ${job.state.token}`,
+              gt(sharedJobs.leaseUntil, sql`clock_timestamp()`),
+            ),
+          );
+        return Boolean(row);
+      });
+      if (!current || signal.aborted) {
+        await hold.release();
+        return null;
+      }
+      return hold;
+    } catch (error) {
+      await hold.reconcile();
+      throw error;
+    }
+  };
+}
