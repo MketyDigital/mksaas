@@ -1,6 +1,3 @@
-import { createAzure } from '@ai-sdk/azure';
-import { createOpenAI } from '@ai-sdk/openai';
-
 import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
 import {
   extractGeminiText,
@@ -9,7 +6,6 @@ import {
   readCentralProviderJson,
 } from './external-http';
 import type { CentralAiProviderAdapter, CentralAiProviderId } from './external-types';
-import { streamCentralSdkStep } from './sdk-stream';
 
 export type CentralAiProviderCredentials =
   | { provider: 'openai'; apiKey: string }
@@ -102,10 +98,16 @@ function extractBedrockText(payload: Record<string, unknown>) {
 export function createCentralExternalProvider(credentials: CentralAiProviderCredentials): CentralAiProviderAdapter {
   switch (credentials.provider) {
     case 'openai': {
-      const sdk = createOpenAI({ apiKey: credentials.apiKey });
       return {
         id: 'openai',
-        streamStep: (request) => streamCentralSdkStep(sdk.responses(request.model), request, sdk.tools.webSearch()),
+        async *streamStep(request) {
+          const [{ createOpenAI }, { streamCentralSdkStep }] = await Promise.all([
+            import('@ai-sdk/openai'),
+            import('./sdk-stream'),
+          ]);
+          const sdk = createOpenAI({ apiKey: credentials.apiKey });
+          yield* streamCentralSdkStep(sdk.responses(request.model), request, sdk.tools.webSearch());
+        },
         async generate(request) {
           const response = await fetch('https://api.openai.com/v1/responses', {
             method: 'POST',
@@ -142,11 +144,16 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
       })
         .toString()
         .replace(/\/+$/, '');
-      const sdk = createAzure({ apiKey: credentials.apiKey, baseURL: `${base}/openai/v1` });
       return {
         id: 'azure-openai',
-        streamStep: (request) =>
-          streamCentralSdkStep(sdk.responses(credentials.deployment), request, sdk.tools.webSearch()),
+        async *streamStep(request) {
+          const [{ createAzure }, { streamCentralSdkStep }] = await Promise.all([
+            import('@ai-sdk/azure'),
+            import('./sdk-stream'),
+          ]);
+          const sdk = createAzure({ apiKey: credentials.apiKey, baseURL: `${base}/openai/v1` });
+          yield* streamCentralSdkStep(sdk.responses(credentials.deployment), request, sdk.tools.webSearch());
+        },
         async generate(request) {
           const response = await fetch(`${base}/openai/v1/responses`, {
             method: 'POST',
