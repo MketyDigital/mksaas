@@ -22,7 +22,7 @@ Roboflow Sports MIT, Supervision MIT; RF-DETR standard Nano–Large Apache-2.0 c
 | P0.02 | DONE        | Read-only Azure inventory, model catalog and quota                 | Owner screenshots Dec 15: Luna existing, Sol/Astra and Image 2.6 available, private ZRS Blob, West US 3 GPU 0/2 each; no live inference claim                                                                                                        |
 | P0.03 | DONE        | Exact-head reproducible build and latest SDK migration spike       | Fix pnpx vinext check to locked pnpm exec where appropriate; verify latest stable package compatibility, migration in isolated branch/candidate, frozen install, Node/Worker tests, regression and security audit; no live product changes           |
 | P0.04 | DONE        | Foundry/search/image/audio/analysis offline contracts              | Reviewed documented API contracts, normalized requests/responses/usage, fixture validation, exact-head tests/lint/build; actual deployments, metering and service receipts in P6.00; production transports P1.02/P4.02                               |
-| P0.05 | IN_PROGRESS | Blob/R2/queue and hosting offline contracts                        | Scoped private artifact keys, checksums and upload/access contracts; queue lease/retry/idempotency fixtures, existing Pages/SWA provider inventory and Node OCI/Worker hosting contract; no new resources; real storage/queue/hosting tests in P6.00 |
+| P0.05 | DONE        | Blob/R2/queue and hosting offline contracts                        | Scoped private artifact keys, checksums and upload/access contracts; queue lease/retry/idempotency fixtures, existing Pages/SWA provider inventory and Node OCI/Worker hosting contract; no new resources; real storage/queue/hosting tests in P6.00 |
 | P0.06 | NOT_STARTED | CPU sandbox and virtual tool offline contracts                     | Reviewed APIs and license, isolated execution lifecycle and limits, mock create/run/build/preview/destroy, just-bash safe subset or fallback; actual isolation/cleanup receipt P6.00                                                                 |
 | P0.07 | NOT_STARTED | LTX + sports/renderer offline feasibility                          | Pinned-license decisions, replaceable video/tracking/rendering contracts, four-mode fixtures, source fidelity/QC and one-A100/one-T4 resource policy; no gated weights or GPU provisioning; real benchmarks and licensing clearance P6.00            |
 | P0.08 | NOT_STARTED | Phase 0 build-readiness close                                      | All offline gates and remaining live acceptance obligations recorded; no production readiness claim, actual resource costs/receipts in P6.00/P7                                                                                                      |
@@ -50,7 +50,7 @@ Parallel product tracks are represented as consecutive gated steps, not separate
 
 ## Next step
 
-P0.05: verify private artifact, durable job delivery and portable hosting contracts in CI. Close this step with evidence before P0.06. Live provider integration remains at P6.00.
+P0.06: review CPU sandbox APIs and licensing, then implement offline lifecycle fixtures and structured virtual file tools. Live isolation and cleanup acceptance remains at P6.00.
 
 ## Handoff 2026-12-15
 
@@ -105,3 +105,7 @@ P0.05 IN_PROGRESS. `src/shared/infrastructure/private-artifacts.ts` defines priv
 `src/features/deploy/server/providers/hosting-contracts.ts` provides one static transport shape and reuses the existing Pages transport and static-site validator. Azure Static Web Apps needs a separate implementation of that interface and authorized target selection. The static contract currently inherits the existing 40-file and 1,000,000-byte limit and HTML/plain-text media types. Node OCI inputs pin an image digest and port, and Worker inputs pin a bundle digest and compatibility date. Runtime packaging and operational checks belong to P1.05. Publishing entitlement, immutable releases, and rollback remain in P6.01.
 
 Offline verification covers product and tenant isolation, artifact tampering, duplicate delivery, stale leases, bounded retries, and hosting inputs. No additional provider calls, resources, or costs were incurred by these fixtures. P0.05 stays active pending CI verification before P0.06.
+
+## P0.05 completion — 2026-12-16
+
+P0.05 DONE for offline build readiness. Commit `b68299468c5435f0cbd2406e809ba2f45a62c147` passed [CI](https://github.com/MketyDigital/mksaas/actions/runs/49747206550) with 1,625 regression tests passed and one skipped, plus lint, TypeScript, build, dependency audit and commercial PostgreSQL. Five focused suites passed locally (19 tests). The separate [portability probe](https://github.com/MketyDigital/mksaas/actions/runs/49747206510) and [candidate run](https://github.com/MketyDigital/mksaas/actions/runs/49747206662) were still running at this update. Tracker: 5 of 27 complete. Live storage, queue and hosting receipts remain P6.00. Next: P0.06 CPU sandbox and virtual tools offline contracts.
