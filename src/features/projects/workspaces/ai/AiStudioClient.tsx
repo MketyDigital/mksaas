@@ -1,12 +1,12 @@
 'use client';
 
-import Link from 'next/link';
 import { Github, LoaderCircle, MessageCircle, Paperclip, RotateCcw, Send, Sparkles, X } from 'lucide-react';
+import Link from 'next/link';
 import { type ChangeEvent, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
-import { publishStaticSite } from '@/features/deploy/static-site-actions';
 import type { StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
+import { publishStaticSite } from '@/features/deploy/static-site-actions';
 import { createAiStudioAgentDraft } from './actions';
 import type { StaticAppProposal } from './static-app-artifact';
 
@@ -194,18 +194,17 @@ export function AiStudioClient({
   }
 
   return (
-    <section className="flex min-h-[70vh] flex-col overflow-hidden rounded-2xl border bg-card shadow-sm">
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b p-5 md:p-6">
+    <section className="flex min-h-[70vh] flex-col overflow-hidden rounded-3xl border border-primary/15 bg-card shadow-sm">
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b bg-primary/5 p-5 sm:p-8">
         <div className="flex gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
             <Sparkles className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <p className="text-sm font-medium text-muted-foreground">AI Studio · {projectName}</p>
-            <h1 className="mt-1 text-xl font-semibold">Think it through, then build a preview</h1>
+            <p className="text-sm font-medium text-muted-foreground">AI Workspace · {projectName}</p>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Chat and build</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              Ask for help, or generate a small static app prototype. Review the draft, then publish through Deploy to
-              Cloudflare Pages when this workspace has access.
+              Ask a question, work with project files, or build a static app and review it before publishing.
             </p>
           </div>
         </div>
@@ -219,7 +218,7 @@ export function AiStudioClient({
         </button>
       </header>
 
-      <div className="flex flex-wrap gap-2 border-b px-5 py-3 md:px-6" role="tablist" aria-label="AI Studio mode">
+      <div className="flex flex-wrap gap-2 border-b px-5 py-3 md:px-6" role="tablist" aria-label="AI Workspace mode">
         <button
           type="button"
           role="tab"
@@ -287,10 +286,10 @@ export function AiStudioClient({
       ) : null}
 
       <div
-        className="flex-1 space-y-4 overflow-y-auto bg-muted/20 p-4 md:p-6"
+        className="flex-1 space-y-4 overflow-y-auto bg-background p-4 md:p-6"
         role="log"
         aria-live="polite"
-        aria-label="AI Studio conversation"
+        aria-label="AI Workspace conversation"
       >
         {messages.length === 0 ? (
           <div className="mx-auto flex min-h-64 max-w-3xl flex-col justify-center">
@@ -299,12 +298,8 @@ export function AiStudioClient({
             </p>
             <p className="mt-1 text-sm text-muted-foreground">
               {mode === 'prototype'
-                ? 'Describe a small single-page app. Review its sandboxed preview, then request an approved preview deployment when a non-production environment is ready.'
+                ? 'Describe a small single-page app. Review its preview, then publish through Deploy if your project has access.'
                 : 'Ask naturally about Mkety AI, your project, or an idea you are working through.'}
-            </p>
-            <p className="mt-2 text-xs text-muted-foreground">
-              The general AI Workspace is separate from Enterprise AI. Connect project files when you want the helper to
-              use them as context.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               {suggestions[mode].map((suggestion) => (
@@ -423,7 +418,7 @@ export function AiStudioClient({
         </aside>
       ) : null}
 
-      <section className="space-y-3 border-t bg-card px-4 py-3 md:px-5" aria-label="AI Studio sources">
+      <section className="space-y-3 border-t bg-card px-4 py-3 md:px-5" aria-label="AI Workspace sources">
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-muted">
             <Paperclip className="h-4 w-4" aria-hidden="true" />

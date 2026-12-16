@@ -46,7 +46,7 @@ export default async function AiWorkspacePage({ params }: { params: Promise<{ te
           className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
           href={`/app/${access.tenant.slug}/projects/${access.project.slug}/ai/studio`}
         >
-          Open AI Studio
+          Chat and build
         </Link>
         <Link
           className="rounded-lg border px-4 py-2 text-sm font-semibold"

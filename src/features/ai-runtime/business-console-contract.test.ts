@@ -23,9 +23,9 @@ describe('Enterprise AI business console contract', () => {
       'utf8',
     );
 
-    expect(page).toContain('What do you want AI to help your business do?');
+    expect(page).toContain('Set up solutions, connect customer channels, and review usage for your business.');
     expect(page).toContain('Advanced / Developer');
-    expect(page.indexOf('What do you want AI to help your business do?'))
+    expect(page.indexOf('Set up solutions, connect customer channels, and review usage for your business.'))
       .toBeLessThan(page.indexOf('Advanced / Developer'));
   });
 
