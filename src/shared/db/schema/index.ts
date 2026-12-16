@@ -46,6 +46,7 @@ export * from './projects';
 export * from './public-assistant-memory';
 export * from './roles';
 export * from './schema';
+export * from './shared-jobs';
 export * from './tenant-credit-accounts';
 export * from './tenant-entitlement-overrides';
 export * from './tenants';
