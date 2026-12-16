@@ -379,6 +379,13 @@
       "when": 1797438313866,
       "tag": "0053_shared_job_inputs",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797438473645,
+      "tag": "0054_shared_gpu_slots",
+      "breakpoints": true
     }
   ]
 }

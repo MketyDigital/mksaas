@@ -1,6 +1,7 @@
 import { and, eq, lte, sql } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
+import { sharedGpuSlots as slots } from '@/shared/db/schema/shared-gpu-slots';
 import { sharedJobs as jobs } from '@/shared/db/schema/shared-jobs';
 
 import {
@@ -29,6 +30,7 @@ function columns(state: JobState) {
 export function createPostgresJobDelivery(
   db: Pick<Database, 'transaction' | 'insert' | 'select' | 'update'>,
   policy: LeasePolicy,
+  gpuPolicy: { allowT4: boolean } = { allowT4: false },
 ) {
   if (
     !Number.isInteger(policy.maxAttempts) ||
@@ -39,7 +41,11 @@ export function createPostgresJobDelivery(
     throw new Error('Invalid job lease policy.');
   }
 
-  async function transition(id: string, next: (state: JobState, now: number) => JobState | null) {
+  async function transition(
+    id: string,
+    next: (state: JobState, now: number) => JobState | null,
+    releaseToken?: string,
+  ) {
     if (!uuid.test(id)) throw new Error('Invalid shared job ID.');
     return db.transaction(async (tx) => {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, id)).for('update');
@@ -51,6 +57,9 @@ export function createPostgresJobDelivery(
       const state = next(job.state, Number(now));
       if (!state) return null;
       await tx.update(jobs).set(columns(state)).where(eq(jobs.id, id));
+      if (releaseToken && state.status !== 'reconcile') {
+        await tx.delete(slots).where(and(eq(slots.jobId, id), eq(slots.leaseToken, releaseToken)));
+      }
       return { ...job, ...columns(state), transitionTimeMs: Number(now) };
     });
   }
@@ -133,8 +142,51 @@ export function createPostgresJobDelivery(
       return job?.state.status === 'leased' ? { ...job, state: job.state } : null;
     },
 
+    async reserveGpu(jobId: string, token: string, accelerator: 'a100' | 't4') {
+      if (
+        !uuid.test(jobId) ||
+        !uuid.test(token) ||
+        (accelerator !== 'a100' && (accelerator !== 't4' || !gpuPolicy.allowT4))
+      ) {
+        throw new Error('Invalid or disabled GPU reservation.');
+      }
+      return db.transaction(async (tx) => {
+        const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for('update');
+        if (!job || job.state.status !== 'leased' || job.state.token !== token) return 'stale' as const;
+        const [{ now }] = await tx
+          .select({ now: sql<string>`floor(extract(epoch from clock_timestamp()) * 1000)::text` })
+          .from(jobs)
+          .where(eq(jobs.id, jobId));
+        if (Number(now) >= job.state.expiresAt) return 'stale' as const;
+
+        // Omit a conflict target so both global capacity and per-job ownership apply.
+        const [created] = await tx
+          .insert(slots)
+          .values({ accelerator, jobId, leaseToken: token })
+          .onConflictDoNothing()
+          .returning({ accelerator: slots.accelerator });
+        // A repeat must not grant a second permission to dispatch.
+        return created ? ('reserved' as const) : ('unavailable' as const);
+      });
+    },
+
+    /** Only a trusted reconciliation worker may call this after confirming the provider stopped. */
+    async releaseReconciledGpu(jobId: string, token: string) {
+      if (!uuid.test(jobId) || !uuid.test(token)) throw new Error('Invalid GPU reconciliation identity.');
+      return db.transaction(async (tx) => {
+        const [job] = await tx.select({ state: jobs.state }).from(jobs).where(eq(jobs.id, jobId)).for('update');
+        if (job?.state.status !== 'reconcile') return false;
+        const [released] = await tx
+          .delete(slots)
+          .where(and(eq(slots.jobId, jobId), eq(slots.leaseToken, token)))
+          .returning({ accelerator: slots.accelerator });
+        return Boolean(released);
+      });
+    },
+
     settle(jobId: string, token: string, result: Parameters<typeof settleJob>[4]) {
-      return transition(jobId, (state, now) => settleJob(state, policy, now, token, result));
+      // For GPU handlers, terminal outcomes require confirmation that provider work has stopped.
+      return transition(jobId, (state, now) => settleJob(state, policy, now, token, result), token);
     },
 
     async reconcileExpired(batchSize = 20) {

@@ -21,6 +21,7 @@ it('durably relays lookup keys, rejects duplicate claims and recovers expired le
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');`);
     await pg.exec(readFileSync('src/shared/db/migrations/0052_shared_job_delivery.sql', 'utf8'));
     await pg.exec(readFileSync('src/shared/db/migrations/0053_shared_job_inputs.sql', 'utf8'));
+    await pg.exec(readFileSync('src/shared/db/migrations/0054_shared_gpu_slots.sql', 'utf8'));
     const repository = createPostgresJobDelivery(drizzle(pg) as unknown as Database, {
       maxAttempts: 2,
       leaseMs: 60_000,
@@ -114,6 +115,62 @@ it('durably relays lookup keys, rejects duplicate claims and recovers expired le
     });
     await expect(consume({ version: 1, jobId: mismatched.id }, signal)).resolves.toBe('reconcile');
     expect(execute).toHaveBeenCalledTimes(1);
+  } finally {
+    await pg.close();
+  }
+});
+
+it('keeps global GPU reservations through expiry and requires the holder token to release them', async () => {
+  const pg = new PGlite();
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const projectId = '00000000-0000-4000-8000-000000000002';
+  try {
+    await pg.exec(`CREATE SCHEMA saas_template;
+      CREATE TABLE saas_template.projects (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, UNIQUE (tenant_id, id));
+      INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');`);
+    for (const migration of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots']) {
+      await pg.exec(readFileSync(`src/shared/db/migrations/${migration}.sql`, 'utf8'));
+    }
+    const db = drizzle(pg) as unknown as Database;
+    const policy = { maxAttempts: 2, leaseMs: 60_000, retryDelayMs: 1000 };
+    const repository = createPostgresJobDelivery(db, policy);
+    const optionalT4 = createPostgresJobDelivery(db, policy, { allowT4: true });
+    async function claim(product: 'studio' | 'factsport-tv', idempotencyKey: string) {
+      const job = await repository.submit({
+        scope: { tenantId, projectId, product },
+        idempotencyKey,
+        operation: 'render',
+        requestSha256: 'a'.repeat(64),
+      });
+      const leased = await repository.claim({ version: 1, jobId: job.id });
+      if (!leased) throw new Error('Missing fixture lease.');
+      return leased;
+    }
+    const first = await claim('studio', 'first');
+    const second = await claim('factsport-tv', 'second');
+    await expect(repository.reserveGpu(first.id, first.state.token, 't4')).rejects.toThrow('disabled');
+    expect(
+      await Promise.all([
+        repository.reserveGpu(first.id, first.state.token, 'a100'),
+        repository.reserveGpu(second.id, second.state.token, 'a100'),
+      ]),
+    ).toEqual(['reserved', 'unavailable']);
+    expect(await repository.reserveGpu(first.id, first.state.token, 'a100')).toBe('unavailable');
+    expect(await optionalT4.reserveGpu(first.id, first.state.token, 't4')).toBe('unavailable');
+    expect(await repository.releaseReconciledGpu(first.id, first.state.token)).toBe(false);
+    await pg.query(
+      `UPDATE saas_template.shared_jobs SET lease_until = now() - interval '1 minute',
+      state = jsonb_set(state, '{expiresAt}', '0') WHERE id = $1`,
+      [first.id],
+    );
+    expect(await repository.reconcileExpired()).toBe(1);
+    expect(await repository.reserveGpu(second.id, second.state.token, 'a100')).toBe('unavailable');
+    expect(await repository.releaseReconciledGpu(first.id, second.state.token)).toBe(false);
+    expect(await repository.releaseReconciledGpu(first.id, first.state.token)).toBe(true);
+    expect(await repository.reserveGpu(second.id, second.state.token, 'a100')).toBe('reserved');
+    await repository.settle(second.id, second.state.token, 'completed');
+    const third = await claim('studio', 'third');
+    expect(await repository.reserveGpu(third.id, third.state.token, 'a100')).toBe('reserved');
   } finally {
     await pg.close();
   }
