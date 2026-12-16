@@ -49,7 +49,7 @@ export function createPostgresJobDelivery(
       const state = next(job.state, Number(now));
       if (!state) return null;
       await tx.update(jobs).set(columns(state)).where(eq(jobs.id, id));
-      return { ...job, ...columns(state) };
+      return { ...job, ...columns(state), transitionTimeMs: Number(now) };
     });
   }
 
