@@ -1,8 +1,16 @@
 import {
-  mapFoundryLanguageRequest, mapFoundryLanguageResponse, mapWebIqRequest, mapWebIqResponse,
-  mapCeramicRequest, mapCeramicResponse, mapFoundryImageRequest, mapFoundryImageResponse,
-  mapSpeechSynthesisRequest, mapSpeechTranscriptionDefinition, mapSpeechTranscriptionResponse,
+  mapCeramicRequest,
+  mapCeramicResponse,
+  mapFoundryImageRequest,
+  mapFoundryImageResponse,
+  mapFoundryLanguageRequest,
+  mapFoundryLanguageResponse,
+  mapSpeechSynthesisRequest,
+  mapSpeechTranscriptionDefinition,
+  mapSpeechTranscriptionResponse,
   mapVideoIndexResponse,
+  mapWebIqRequest,
+  mapWebIqResponse,
 } from './capability-mappings';
 
 const scope = { product: 'ai-workspace' as const, tenantId: 'tenant-a', projectId: 'project-a', idempotencyKey: 'job-a' };
