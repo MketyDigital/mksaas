@@ -155,8 +155,8 @@ it('keeps global GPU reservations through expiry and requires the holder token t
         repository.reserveGpu(second.id, second.state.token, 'a100'),
       ]),
     ).toEqual(['reserved', 'unavailable']);
-    expect(await repository.reserveGpu(first.id, first.state.token, 'a100')).toBe('unavailable');
-    expect(await optionalT4.reserveGpu(first.id, first.state.token, 't4')).toBe('unavailable');
+    expect(await repository.reserveGpu(first.id, first.state.token, 'a100')).toBe('already-held');
+    expect(await optionalT4.reserveGpu(first.id, first.state.token, 't4')).toBe('already-held');
     expect(await repository.releaseReconciledGpu(first.id, first.state.token)).toBe(false);
     await pg.query(
       `UPDATE saas_template.shared_jobs SET lease_until = now() - interval '1 minute',
@@ -171,6 +171,29 @@ it('keeps global GPU reservations through expiry and requires the holder token t
     await repository.settle(second.id, second.state.token, 'completed');
     const third = await claim('studio', 'third');
     expect(await repository.reserveGpu(third.id, third.state.token, 'a100')).toBe('reserved');
+
+    const waiting = await repository.submit({
+      scope: { tenantId, projectId, product: 'studio' },
+      idempotencyKey: 'consumer-gpu',
+      operation: 'render',
+      requestSha256: 'a'.repeat(64),
+    });
+    const execute = jest.fn().mockRejectedValue(new Error('Provider outcome unknown'));
+    const consume = createJobConsumer(repository, new Map([['studio:render', { accelerator: 'a100', execute }]]));
+    const signal = new AbortController().signal;
+    const delivery = { version: 1, jobId: waiting.id };
+    expect(await consume(delivery, signal)).toBe('queued');
+    expect(execute).not.toHaveBeenCalled();
+
+    await repository.settle(third.id, third.state.token, 'completed');
+    await pg.query(
+      `UPDATE saas_template.shared_jobs SET delivery_at = now(), state = jsonb_set(state, '{availableAt}', '0') WHERE id = $1`,
+      [waiting.id],
+    );
+    expect(await consume(delivery, signal)).toBe('reconcile');
+    expect(execute).toHaveBeenCalledTimes(1);
+    const contender = await claim('factsport-tv', 'contender');
+    expect(await repository.reserveGpu(contender.id, contender.state.token, 'a100')).toBe('unavailable');
   } finally {
     await pg.close();
   }

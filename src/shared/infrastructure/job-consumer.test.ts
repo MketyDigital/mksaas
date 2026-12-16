@@ -51,3 +51,18 @@ it('rejects failed settlement so the trigger can redeliver', async () => {
   settle.mockRejectedValueOnce(new Error('Database unavailable'));
   await expect(consume(message, new AbortController().signal)).rejects.toThrow('Database unavailable');
 });
+
+it('does not dispatch or release a previously held GPU reservation', async () => {
+  const execute = jest.fn().mockResolvedValue('completed');
+  const { job, message, claim, settle } = fixture(execute);
+  const reserveGpu = jest.fn().mockResolvedValue('already-held');
+  settle.mockResolvedValueOnce({ state: { status: 'reconcile' } });
+  const consume = createJobConsumer(
+    { claim, settle, reserveGpu },
+    new Map([['studio:render-v1', { accelerator: 'a100', execute }]]),
+  );
+  await expect(consume(message, new AbortController().signal)).resolves.toBe('reconcile');
+  expect(reserveGpu).toHaveBeenCalledWith(job.id, job.state.token, 'a100');
+  expect(execute).not.toHaveBeenCalled();
+  expect(settle).toHaveBeenCalledWith(job.id, 'lease-a', 'unknown');
+});

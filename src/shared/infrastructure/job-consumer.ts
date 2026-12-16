@@ -4,7 +4,8 @@ import type { createPostgresJobDelivery } from './postgres-job-delivery';
 import type { PrivateArtifactIndex } from './private-artifact-content';
 import type { PrivateArtifact } from './private-artifacts';
 
-type Repository = Pick<ReturnType<typeof createPostgresJobDelivery>, 'claim' | 'settle'>;
+type Ledger = ReturnType<typeof createPostgresJobDelivery>;
+type Repository = Pick<Ledger, 'claim' | 'settle'> & Partial<Pick<Ledger, 'reserveGpu'>>;
 type ClaimedJob = NonNullable<Awaited<ReturnType<Repository['claim']>>>;
 type Outcome = Parameters<typeof settleJob>[4];
 
@@ -13,6 +14,13 @@ export type JobHandler = (
   signal: AbortSignal,
   inputs: ReadonlyMap<string, PrivateArtifact>,
 ) => Promise<Outcome>;
+
+export type JobHandlerRegistration =
+  | JobHandler
+  | {
+      accelerator: 'a100' | 't4';
+      execute: JobHandler;
+    };
 
 function decodeDelivery(message: unknown) {
   const value =
@@ -31,7 +39,7 @@ function decodeDelivery(message: unknown) {
  */
 export function createJobConsumer(
   repository: Repository,
-  handlers: ReadonlyMap<string, JobHandler>,
+  handlers: ReadonlyMap<string, JobHandlerRegistration>,
   index?: Pick<PrivateArtifactIndex, 'findReady'>,
 ) {
   return async function consume(message: unknown, signal: AbortSignal) {
@@ -48,14 +56,14 @@ export function createJobConsumer(
     const job = await repository.claim(delivery);
     if (!job) return 'already-handled' as const;
 
-    const handler = handlers.get(`${job.product}:${job.operation}`);
+    const registration = handlers.get(`${job.product}:${job.operation}`);
     let outcome: Outcome = 'unknown';
     const {
       id,
       state: { token, expiresAt },
     } = job;
     const remaining = expiresAt - job.transitionTimeMs - Math.ceil(performance.now() - claimStarted);
-    if (handler && remaining > 0) {
+    if (registration && remaining > 0) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
       if (deadline.aborted) {
         outcome = 'not-dispatched';
@@ -71,8 +79,20 @@ export function createJobConsumer(
             resolved = await resolveJobInputs(index, job, manifest, deadline);
           }
           deadline.throwIfAborted();
-          const result = await handler(job, deadline, resolved);
-          if (['completed', 'failed', 'not-dispatched', 'unknown'].includes(result)) outcome = result;
+          let ready = true;
+          const handler = typeof registration === 'function' ? registration : registration.execute;
+          if (typeof registration !== 'function') {
+            const reservation = await repository.reserveGpu?.(id, token, registration.accelerator);
+            ready = reservation === 'reserved';
+            if (reservation === 'unavailable' || (ready && deadline.aborted)) {
+              outcome = 'not-dispatched';
+              ready = false;
+            }
+          }
+          if (ready) {
+            const result = await handler(job, deadline, resolved);
+            if (['completed', 'failed', 'not-dispatched', 'unknown'].includes(result)) outcome = result;
+          }
         } catch {
           // An exception cannot prove that the provider did not receive the work.
         }

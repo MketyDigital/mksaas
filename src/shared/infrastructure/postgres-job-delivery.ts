@@ -165,8 +165,11 @@ export function createPostgresJobDelivery(
           .values({ accelerator, jobId, leaseToken: token })
           .onConflictDoNothing()
           .returning({ accelerator: slots.accelerator });
-        // A repeat must not grant a second permission to dispatch.
-        return created ? ('reserved' as const) : ('unavailable' as const);
+        if (created) return 'reserved' as const;
+        // A hold for this job could already have authorized provider work.
+        // Distinguish it from contention, which is safe to retry.
+        const [held] = await tx.select({ jobId: slots.jobId }).from(slots).where(eq(slots.jobId, jobId));
+        return held ? ('already-held' as const) : ('unavailable' as const);
       });
     },
 
