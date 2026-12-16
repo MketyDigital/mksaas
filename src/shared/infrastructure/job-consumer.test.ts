@@ -29,7 +29,7 @@ it('processes a lookup message once and settles using the current lease token', 
   await expect(consume(btoa(JSON.stringify(message)), signal)).resolves.toBe('completed');
   await expect(consume(message, signal)).resolves.toBe('already-handled');
   expect(handler).toHaveBeenCalledTimes(1);
-  expect(handler).toHaveBeenCalledWith(job, expect.any(AbortSignal));
+  expect(handler).toHaveBeenCalledWith(job, expect.any(AbortSignal), new Map());
   expect(settle).toHaveBeenCalledWith(job.id, 'lease-a', 'completed');
 });
 

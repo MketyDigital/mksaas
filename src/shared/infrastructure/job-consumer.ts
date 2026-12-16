@@ -1,11 +1,18 @@
 import { parseJobMessage, type settleJob } from './job-delivery';
+import { jobInputsDigest, jobInputsSchema, resolveJobInputs } from './job-inputs';
 import type { createPostgresJobDelivery } from './postgres-job-delivery';
+import type { PrivateArtifactIndex } from './private-artifact-content';
+import type { PrivateArtifact } from './private-artifacts';
 
 type Repository = Pick<ReturnType<typeof createPostgresJobDelivery>, 'claim' | 'settle'>;
 type ClaimedJob = NonNullable<Awaited<ReturnType<Repository['claim']>>>;
 type Outcome = Parameters<typeof settleJob>[4];
 
-export type JobHandler = (job: Readonly<ClaimedJob>, signal: AbortSignal) => Promise<Outcome>;
+export type JobHandler = (
+  job: Readonly<ClaimedJob>,
+  signal: AbortSignal,
+  inputs: ReadonlyMap<string, PrivateArtifact>,
+) => Promise<Outcome>;
 
 function decodeDelivery(message: unknown) {
   const value =
@@ -22,7 +29,11 @@ function decodeDelivery(message: unknown) {
  * A database failure rejects the invocation so the transport can redeliver it.
  * Handlers must honor cancellation and authorize/reserve external work before dispatch.
  */
-export function createJobConsumer(repository: Repository, handlers: ReadonlyMap<string, JobHandler>) {
+export function createJobConsumer(
+  repository: Repository,
+  handlers: ReadonlyMap<string, JobHandler>,
+  index?: Pick<PrivateArtifactIndex, 'findReady'>,
+) {
   return async function consume(message: unknown, signal: AbortSignal) {
     let delivery;
     try {
@@ -50,7 +61,17 @@ export function createJobConsumer(repository: Repository, handlers: ReadonlyMap<
         outcome = 'not-dispatched';
       } else {
         try {
-          const result = await handler(job, deadline);
+          const inputs = new Map<string, PrivateArtifact>();
+          let resolved: ReadonlyMap<string, PrivateArtifact> = inputs;
+          if (job.inputs) {
+            const manifest = jobInputsSchema.parse(job.inputs);
+            if (!index || (await jobInputsDigest(manifest)) !== job.requestSha256) {
+              throw new Error('Job input manifest cannot be verified.');
+            }
+            resolved = await resolveJobInputs(index, job, manifest, deadline);
+          }
+          deadline.throwIfAborted();
+          const result = await handler(job, deadline, resolved);
           if (['completed', 'failed', 'not-dispatched', 'unknown'].includes(result)) outcome = result;
         } catch {
           // An exception cannot prove that the provider did not receive the work.

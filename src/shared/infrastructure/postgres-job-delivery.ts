@@ -13,6 +13,8 @@ import {
   settleJob,
 } from './job-delivery';
 
+import { jobInputsDigest, jobInputsSchema } from './job-inputs';
+
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const deliveryRetryMs = 60_000;
 
@@ -54,7 +56,7 @@ export function createPostgresJobDelivery(
   }
 
   return {
-    async submit(input: JobAdmission) {
+    async submit(input: JobAdmission & { inputs?: unknown }) {
       const { scope, operation, idempotencyKey, requestSha256 } = input;
       if (
         !/^[a-z][a-z0-9-]{0,63}$/.test(operation) ||
@@ -62,6 +64,10 @@ export function createPostgresJobDelivery(
         !/^[a-f0-9]{64}$/.test(requestSha256)
       ) {
         throw new Error('Invalid shared job request.');
+      }
+      const inputs = input.inputs === undefined ? null : jobInputsSchema.parse(input.inputs);
+      if (inputs && (await jobInputsDigest(inputs)) !== requestSha256) {
+        throw new Error('Shared job input digest does not match.');
       }
       const state = { status: 'queued', attempts: 0, availableAt: 0 } as const;
       const [created] = await db
@@ -71,6 +77,7 @@ export function createPostgresJobDelivery(
           operation,
           idempotencyKey,
           requestSha256,
+          inputs,
           ...columns(state),
         })
         .onConflictDoNothing({
@@ -90,7 +97,7 @@ export function createPostgresJobDelivery(
             eq(jobs.idempotencyKey, idempotencyKey),
           ),
         );
-      if (!existing || existing.requestSha256 !== requestSha256)
+      if (!existing || existing.requestSha256 !== requestSha256 || Boolean(existing.inputs) !== Boolean(inputs))
         throw new Error('Shared job request conflicts with its prior submission.');
       return existing;
     },

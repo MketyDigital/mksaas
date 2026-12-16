@@ -201,3 +201,7 @@ Migration 0052 adds a scoped PostgreSQL job ledger. Submission and its delivery 
 ### P1.03 queue consumer contract
 
 Added a worker consumer for lookup-only Azure trigger messages (decoded object, JSON, or base64 JSON). It claims in PostgreSQL before invoking the exact product/operation handler, derives its cancellation deadline conservatively from the database lease, and commits using the current lease token. Uncertain handler failures and missing handlers enter reconciliation. Invalid messages are acknowledged without dispatch, and database failures propagate to the trigger. The consumer is a reusable server function. Trigger deployment, concrete handlers, immutable input resolution, and commercial/GPU admission remain open. The preceding job delivery commit passed [CI](https://github.com/MketyDigital/mksaas/actions/runs/49843223264).
+
+### P1.03 immutable job input manifests
+
+Migration 0053 adds an optional versioned manifest to the shared job row. New manifest submissions bind input roles and private artifact IDs, revisions and digests to a canonical request SHA-256. Lookup-only deliveries are unchanged. Before invoking a handler, the worker verifies the manifest digest and resolves only ready artifacts from the original product, tenant and project. Mismatches stop dispatch and enter reconciliation. Existing rows without manifests remain compatible. This slice covers artifact inputs; concrete product handlers, their operation-specific parameters and commercial/GPU admission remain open.

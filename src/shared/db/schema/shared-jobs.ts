@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { check, foreignKey, index, jsonb, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import type { JobState } from '@/shared/infrastructure/job-delivery';
+import type { JobInputs } from '@/shared/infrastructure/job-inputs';
 import type { ArtifactProduct } from '@/shared/infrastructure/private-artifacts';
 
 import { projects } from './projects';
@@ -17,6 +18,7 @@ export const sharedJobs = appSchema.table(
     operation: varchar('operation', { length: 64 }).notNull(),
     idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
     requestSha256: varchar('request_sha256', { length: 64 }).notNull(),
+    inputs: jsonb('inputs').$type<JobInputs>(),
     state: jsonb('state').$type<JobState>().notNull(),
     // A queued job retains its delivery marker until claimed. Losing a queue
     // message or crashing after sending one therefore only causes redispatch.

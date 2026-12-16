@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 import type { Database } from '@/shared/db';
 
 import { createAzureJobDelivery } from './azure-job-delivery';
+import { createJobConsumer } from './job-consumer';
+import { type JobInputs, jobInputsDigest } from './job-inputs';
 import { createPostgresJobDelivery } from './postgres-job-delivery';
 
 it('durably relays lookup keys, rejects duplicate claims and recovers expired leases without dispatch', async () => {
@@ -18,6 +20,7 @@ it('durably relays lookup keys, rejects duplicate claims and recovers expired le
       CREATE TABLE saas_template.projects (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, UNIQUE (tenant_id, id));
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');`);
     await pg.exec(readFileSync('src/shared/db/migrations/0052_shared_job_delivery.sql', 'utf8'));
+    await pg.exec(readFileSync('src/shared/db/migrations/0053_shared_job_inputs.sql', 'utf8'));
     const repository = createPostgresJobDelivery(drizzle(pg) as unknown as Database, {
       maxAttempts: 2,
       leaseMs: 60_000,
@@ -69,6 +72,48 @@ it('durably relays lookup keys, rejects duplicate claims and recovers expired le
     expect(await repository.reconcileExpired()).toBe(1);
     expect(await repository.claim(message)).toBeNull();
     expect((await repository.submit(request)).state.status).toBe('reconcile');
+
+    const manifest: JobInputs = {
+      version: 1,
+      artifacts: [
+        {
+          role: 'source',
+          artifactId: tenantId,
+          revisionId: projectId,
+          sha256: 'c'.repeat(64),
+        },
+      ],
+    };
+    const withInputs = {
+      ...request,
+      idempotencyKey: 'pinned',
+      inputs: manifest,
+      requestSha256: await jobInputsDigest(manifest),
+    };
+    await expect(repository.submit({ ...withInputs, requestSha256: request.requestSha256 })).rejects.toThrow('digest');
+    const pinned = await repository.submit(withInputs);
+    expect(pinned.inputs).toEqual(manifest);
+    const execute = jest.fn().mockResolvedValue('completed');
+    const handlers = new Map([['studio:render', execute]]);
+    const findReady = jest.fn().mockResolvedValue({
+      revision: { ...request.scope, artifactId: tenantId, revisionId: projectId },
+      sha256: manifest.artifacts[0].sha256,
+      storage: 'azure-blob',
+      contentType: 'audio/wav',
+      byteLength: 5,
+    });
+    const consume = createJobConsumer(repository, handlers, { findReady });
+    const signal = new AbortController().signal;
+    await expect(consume({ version: 1, jobId: pinned.id }, signal)).resolves.toBe('completed');
+    expect(execute.mock.calls[0][2].get('source')).toMatchObject({ sha256: manifest.artifacts[0].sha256 });
+
+    const mismatched = await repository.submit({ ...withInputs, idempotencyKey: 'mismatch' });
+    findReady.mockResolvedValueOnce({
+      revision: { ...request.scope, artifactId: tenantId, revisionId: tenantId },
+      sha256: manifest.artifacts[0].sha256,
+    });
+    await expect(consume({ version: 1, jobId: mismatched.id }, signal)).resolves.toBe('reconcile');
+    expect(execute).toHaveBeenCalledTimes(1);
   } finally {
     await pg.close();
   }
