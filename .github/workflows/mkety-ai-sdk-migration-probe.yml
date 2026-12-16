@@ -9,6 +9,7 @@ on:
       - 'pnpm-lock.yaml'
       - 'next.config.mjs'
       - 'vite.config.ts'
+      - 'jest.config.cjs'
       - 'src/shared/runtime/**'
       - 'src/shared/db/**'
   workflow_dispatch:
@@ -35,6 +36,20 @@ jobs:
           cache: pnpm
       - name: Confirm baseline lockfile
         run: pnpm install --frozen-lockfile
+      - name: Validate Jest configuration
+        run: node --check jest.config.cjs
+      - name: Apply scoped semver security overrides in disposable checkout
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'package.json';
+          const pkg = JSON.parse(readFileSync(path, 'utf8'));
+          pkg.pnpm ??= {};
+          pkg.pnpm.overrides ??= {};
+          pkg.pnpm.overrides['semver@>=6.0.0 <6.3.2'] = '^6.3.2';
+          pkg.pnpm.overrides['semver@>=7.0.0 <7.8.6'] = '^7.8.6';
+          writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n');
+          JS
       - name: Resolve current stable SDK family in disposable checkout
         shell: bash
         run: |
@@ -49,6 +64,18 @@ jobs:
           done
           printf '%s\n' "${specs[@]}" | tee /tmp/mkety-sdk-versions.txt
           pnpm add --save-exact "${specs[@]}"
+          # Enforce exact manifest versions even where package-manager configuration
+          # preserves a previous range. Resolve the lockfile using pnpm itself.
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          for (const spec of readFileSync('/tmp/mkety-sdk-versions.txt', 'utf8').trim().split('\n')) {
+            const at = spec.lastIndexOf('@');
+            pkg.dependencies[spec.slice(0, at)] = spec.slice(at + 1);
+          }
+          writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          JS
+          pnpm install --lockfile-only
           pnpm install --frozen-lockfile
           pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
       - name: Record reviewed manifest patch
@@ -66,6 +93,8 @@ jobs:
             pnpm-lock.yaml
             /tmp/mkety-sdk-versions.txt
           retention-days: 7
+      - name: Security audit
+        run: pnpm audit --audit-level low
       - name: Typecheck
         run: pnpm type-check
       - name: Regression tests
