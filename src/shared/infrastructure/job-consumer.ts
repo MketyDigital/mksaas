@@ -15,12 +15,13 @@ export type JobHandler = (
   inputs: ReadonlyMap<string, PrivateArtifact>,
 ) => Promise<Outcome>;
 
-type PaidOutcome = { status: 'completed' | 'failed'; actualCredits: bigint } | { status: 'not-dispatched' | 'unknown' };
+type MeasuredOutcome = { status: 'completed' | 'failed'; actualCredits: bigint; providerCostUsdMicros?: bigint };
+type PaidOutcome = MeasuredOutcome | { status: 'not-dispatched' | 'unknown' };
 
 interface JobCreditHold {
-  settle(actualCredits: bigint): Promise<void>;
+  settle(actualCredits: bigint, providerCostUsdMicros?: bigint): Promise<void>;
   release(): Promise<void>;
-  reconcile(knownOutcome?: { status: 'completed' | 'failed'; actualCredits: bigint }): Promise<void>;
+  reconcile(knownOutcome?: MeasuredOutcome): Promise<void>;
 }
 
 interface PaidJobHandler {
@@ -49,7 +50,7 @@ async function runPaidJob(
   // The server reservation must be durable and scoped to this job and lease.
   const hold = await registration.reserve(job, inputs, signal);
   if (!hold) return 'not-dispatched';
-  let knownOutcome: { status: 'completed' | 'failed'; actualCredits: bigint } | undefined;
+  let knownOutcome: MeasuredOutcome | undefined;
   try {
     const result = signal.aborted
       ? { status: 'not-dispatched' as const }
@@ -64,7 +65,8 @@ async function runPaidJob(
       result.actualCredits >= 0n
     ) {
       knownOutcome = result;
-      await hold.settle(result.actualCredits);
+      if (result.providerCostUsdMicros === undefined) await hold.settle(result.actualCredits);
+      else await hold.settle(result.actualCredits, result.providerCostUsdMicros);
       return result.status;
     }
   } catch {

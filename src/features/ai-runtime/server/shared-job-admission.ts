@@ -11,16 +11,22 @@ import {
   settleAiCommercialRequest,
 } from './commercial-admission';
 
+import { assertEnterpriseAiManagedCostEnvelope } from './enterprise-cost-envelope';
+
 type Reserve = Extract<JobHandlerRegistration, { reserve: unknown }>['reserve'];
 
 type JobPrice = {
   reservedCredits: bigint;
+  estimatedProviderCostUsdMicros: bigint;
   providerKey: string;
   nativeModel: string;
   pricingVersion: string;
 };
 
-/** The policy callback must authorize the product operation and price its verified inputs. */
+/**
+ * For managed jobs funded by an Enterprise AI envelope. Other products need
+ * their own funding policy before using the shared consumer.
+ */
 export function createSharedJobCreditReservation(
   authorizeAndPrice: (...args: Parameters<Reserve>) => Promise<JobPrice | null>,
 ): Reserve {
@@ -28,7 +34,14 @@ export function createSharedJobCreditReservation(
     signal.throwIfAborted();
     const price = await authorizeAndPrice(job, inputs, signal);
     if (!price) return null;
-    if (price.reservedCredits <= 0n || !price.providerKey || !price.nativeModel || !price.pricingVersion) {
+    if (
+      price.reservedCredits <= 0n ||
+      typeof price.estimatedProviderCostUsdMicros !== 'bigint' ||
+      price.estimatedProviderCostUsdMicros <= 0n ||
+      !price.providerKey ||
+      !price.nativeModel ||
+      !price.pricingVersion
+    ) {
       throw new Error('Shared job is missing approved pricing.');
     }
 
@@ -113,10 +126,25 @@ export function createSharedJobCreditReservation(
           reservedCredits: price.reservedCredits,
           expiresAt,
         });
-        await record('authorized', {
+        await record('admitting', {
           creditReservationId: hold.creditReservation.id,
           budgetReservationIds: hold.budgetReservations.map(({ id }) => id),
         });
+        try {
+          const envelope = await assertEnterpriseAiManagedCostEnvelope({
+            tenantId: job.tenantId,
+            requestId,
+            estimatedAdditionalCostUsdMicros: price.estimatedProviderCostUsdMicros,
+          });
+          if (!envelope.applicable) throw new Error('Shared job requires an active Enterprise provider cost envelope.');
+        } catch {
+          await record('reconciliation_required', { confirmedNonDispatch: true });
+          await releaseAiCommercialRequest({ admission: hold, reason: 'shared_job_provider_cost_denied' });
+          await record('released');
+          // An admission denial and a successfully released hold are safe to retry.
+          return null;
+        }
+        await record('authorized');
         return hold;
       } catch (error) {
         await record('reconciliation_required');
@@ -124,10 +152,19 @@ export function createSharedJobCreditReservation(
       }
     });
 
+    if (!admission) return null;
+
     const hold = {
-      settle: (actualCredits: bigint) =>
+      settle: (actualCredits: bigint, providerCostUsdMicros?: bigint) =>
         withRequestDatabase(async () => {
-          await record('reconciliation_required', { measuredCredits: actualCredits.toString() });
+          const validCost = typeof providerCostUsdMicros === 'bigint' && providerCostUsdMicros >= 0n;
+          await record('reconciliation_required', {
+            measuredCredits: actualCredits.toString(),
+            ...(validCost ? { providerCostUsdMicros: providerCostUsdMicros.toString() } : {}),
+          });
+          if (!validCost || providerCostUsdMicros > price.estimatedProviderCostUsdMicros) {
+            throw new Error('Shared job provider cost requires reconciliation.');
+          }
           await settleAiCommercialRequest({ admission, actualCredits });
           await record('completed', {}, actualCredits);
         }),
@@ -137,7 +174,11 @@ export function createSharedJobCreditReservation(
           await releaseAiCommercialRequest({ admission, reason: 'shared_job_not_dispatched' });
           await record('released');
         }),
-      reconcile: (outcome?: { status: 'completed' | 'failed'; actualCredits: bigint }) =>
+      reconcile: (outcome?: {
+        status: 'completed' | 'failed';
+        actualCredits: bigint;
+        providerCostUsdMicros?: bigint;
+      }) =>
         withRequestDatabase(async () => {
           await record(
             'reconciliation_required',

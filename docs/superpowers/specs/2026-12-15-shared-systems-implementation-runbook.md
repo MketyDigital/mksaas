@@ -221,3 +221,7 @@ Paid handler registrations now require a server-owned reservation before dispatc
 ### P1.03 durable paid job credit adapter
 
 The server credit adapter for paid job handlers uses the existing AI request, credit and budget ledgers. It validates the live job lease, claims one accounting request per attempt, and checks the lease again after admission. Known non-dispatch releases the holds. Measured usage is persisted before settlement so failures can be reconciled. The embedded PostgreSQL fixture verifies the claim and receipt path with fixture billing responses. A concrete product must still supply an authorized pricing policy, provider-cost controls and a handler. No paid handler or live trigger was activated. The preceding paid consumer and Vite update passed [CI](https://github.com/MketyDigital/mksaas/actions/runs/49890538069).
+
+### P1.03 Enterprise provider cost admission for queued jobs
+
+The managed queued-job adapter now requires an applicable Enterprise funding envelope and reserves estimated provider cost before dispatch. If cost admission fails, confirmed non-dispatch allows the credit and budget holds to be released. Settlement records measured provider cost and credits first. Missing or over-limit provider cost enters reconciliation. The embedded database fixture verifies the boundary with simulated billing services. Studio and Factsport product pricing and funding policies, concrete handlers, and live provider acceptance remain open.

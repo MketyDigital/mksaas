@@ -5,7 +5,12 @@ import { drizzle } from 'drizzle-orm/pglite';
 import type { Database } from '@/shared/db';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 
-import { admitAiCommercialRequest, settleAiCommercialRequest } from './commercial-admission';
+import {
+  admitAiCommercialRequest,
+  releaseAiCommercialRequest,
+  settleAiCommercialRequest,
+} from './commercial-admission';
+import { assertEnterpriseAiManagedCostEnvelope } from './enterprise-cost-envelope';
 import { createSharedJobCreditReservation } from './shared-job-admission';
 
 let mockDb: Database;
@@ -15,6 +20,7 @@ jest.mock('@/shared/db/cloudflare', () => ({
   },
 }));
 jest.mock('@/shared/db/request', () => ({ withRequestDatabase: (work: () => unknown) => work() }));
+jest.mock('./enterprise-cost-envelope', () => ({ assertEnterpriseAiManagedCostEnvelope: jest.fn() }));
 jest.mock('./commercial-admission', () => ({
   admitAiCommercialRequest: jest.fn(),
   settleAiCommercialRequest: jest.fn(),
@@ -67,8 +73,10 @@ it('permits one commercial claim and records usage before attempting settlement'
       budgetReservations: [],
     } as never);
     jest.mocked(settleAiCommercialRequest).mockRejectedValue(new Error('Settlement unavailable'));
+    jest.mocked(assertEnterpriseAiManagedCostEnvelope).mockResolvedValue({ applicable: true } as never);
     const reserve = createSharedJobCreditReservation(async () => ({
       reservedCredits: 10n,
+      estimatedProviderCostUsdMicros: 200n,
       providerKey: 'fixture',
       nativeModel: 'fixture',
       pricingVersion: 'v1',
@@ -79,7 +87,12 @@ it('permits one commercial claim and records usage before attempting settlement'
     const hold = await reserve(...args);
     await expect(reserve(...args)).rejects.toThrow('already has a commercial claim');
     expect(admitAiCommercialRequest).toHaveBeenCalledTimes(1);
-    await expect(hold!.settle(4n)).rejects.toThrow('Settlement unavailable');
+    expect(assertEnterpriseAiManagedCostEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({ estimatedAdditionalCostUsdMicros: 200n }),
+    );
+    await expect(hold!.settle(4n)).rejects.toThrow('provider cost requires reconciliation');
+    expect(settleAiCommercialRequest).not.toHaveBeenCalled();
+    await expect(hold!.settle(4n, 120n)).rejects.toThrow('Settlement unavailable');
     const { rows } = await pg.query('SELECT status, provider_cost_metadata FROM saas_template.ai_requests');
     expect(rows).toEqual([
       {
@@ -87,10 +100,21 @@ it('permits one commercial claim and records usage before attempting settlement'
         provider_cost_metadata: expect.objectContaining({
           jobId: job.id,
           measuredCredits: '4',
+          providerCostUsdMicros: '120',
           creditReservationId: 'fixture-credit',
         }),
       },
     ]);
+    const deniedAttempt = { ...job, state: { ...job.state, attempts: 2, token: crypto.randomUUID() } };
+    await pg.query('UPDATE saas_template.shared_jobs SET state = $1 WHERE id = $2', [
+      JSON.stringify(deniedAttempt.state),
+      job.id,
+    ]);
+    jest.mocked(assertEnterpriseAiManagedCostEnvelope).mockResolvedValueOnce({ applicable: false });
+    await expect(reserve(deniedAttempt as (typeof args)[0], args[1], args[2])).resolves.toBeNull();
+    expect(releaseAiCommercialRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'shared_job_provider_cost_denied' }),
+    );
   } finally {
     await pg.close();
   }
