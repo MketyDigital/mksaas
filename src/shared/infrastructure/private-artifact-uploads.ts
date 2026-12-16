@@ -11,7 +11,9 @@ import {
   type PrivateArtifact,
   privateArtifactKey,
   type SignedArtifactAccess,
+  verifyArtifactBytes,
 } from './private-artifacts';
+import { readPrivateObject } from './read-private-object';
 
 export interface PrivateArtifactUploadIndex extends PrivateArtifactIndex {
   findUpload(scope: ArtifactScope, artifactId: string, signal: AbortSignal): Promise<PrivateArtifact | null>;
@@ -29,6 +31,19 @@ export interface PrivateArtifactUploadSigner {
 const allowedTypes = new Set(['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
+type UploadMetadata = Pick<PrivateArtifact, 'sha256' | 'byteLength' | 'contentType'>;
+
+function validUpload(key: string, metadata: UploadMetadata, maxBytes: number): boolean {
+  return (
+    /^[a-zA-Z0-9_-]{1,128}$/.test(key) &&
+    /^[a-f0-9]{64}$/.test(metadata.sha256) &&
+    allowedTypes.has(metadata.contentType) &&
+    Number.isSafeInteger(metadata.byteLength) &&
+    metadata.byteLength > 0 &&
+    metadata.byteLength <= maxBytes
+  );
+}
+
 export function createPrivateArtifactUploads(input: {
   index: PrivateArtifactUploadIndex;
   stores: ReadonlyMap<PrivateArtifact['storage'], PrivateObjectContent>;
@@ -37,48 +52,81 @@ export function createPrivateArtifactUploads(input: {
 }) {
   const { index } = input;
   const content = createPrivateArtifactContent(input);
+  async function reserveRevision(
+    scope: ArtifactScope & { idempotencyKey: string },
+    metadata: UploadMetadata,
+    expiresInSeconds: number,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    if (
+      !validUpload(scope.idempotencyKey, metadata, MAX_PRIVATE_MEDIA_BYTES) ||
+      !Number.isInteger(expiresInSeconds) ||
+      expiresInSeconds < 1 ||
+      expiresInSeconds > 900
+    ) {
+      throw new Error('Invalid private upload reservation.');
+    }
+    const artifact = await index.reserveOutput(
+      {
+        ...scope,
+        idempotencyKey: CLIENT_UPLOAD_KEY_PREFIX + scope.idempotencyKey,
+      },
+      {
+        storage: input.active,
+        sha256: metadata.sha256,
+        byteLength: metadata.byteLength,
+        contentType: metadata.contentType,
+      },
+      signal,
+    );
+    assertArtifactGrant(scope, artifact.storage, { artifact, expiresInSeconds });
+    if (
+      artifact.sha256 !== metadata.sha256 ||
+      artifact.byteLength !== metadata.byteLength ||
+      artifact.contentType !== metadata.contentType
+    ) {
+      throw new Error('Private upload conflicts with its reserved revision.');
+    }
+    return artifact;
+  }
+
   return {
+    async uploadThroughServer(
+      scope: ArtifactScope & { idempotencyKey: string },
+      metadata: UploadMetadata,
+      body: ReadableStream<Uint8Array>,
+      signal: AbortSignal,
+    ) {
+      // This path buffers within a smaller ceiling than direct object uploads.
+      if (!validUpload(scope.idempotencyKey, metadata, 8_000_000)) {
+        await body.cancel().catch(() => {});
+        throw new Error('Invalid bounded private upload.');
+      }
+      const bytes = await readPrivateObject(body, undefined, metadata.byteLength, signal);
+      await verifyArtifactBytes(metadata, bytes);
+      const artifact = await reserveRevision(scope, metadata, 60, signal);
+      const store = input.stores.get(artifact.storage);
+      if (!store || store.provider !== artifact.storage) throw new Error('Private upload storage is unavailable.');
+      signal.throwIfAborted();
+      await store.putIfAbsent(
+        privateArtifactKey(artifact.revision),
+        new Uint8Array(bytes),
+        artifact.contentType,
+        signal,
+      );
+      await content.read(artifact, artifact.byteLength, signal);
+      await index.markReady(artifact, signal);
+      return { artifactId: artifact.revision.artifactId };
+    },
+
     async reserve(
       scope: ArtifactScope & { idempotencyKey: string },
-      metadata: Pick<PrivateArtifact, 'sha256' | 'byteLength' | 'contentType'>,
+      metadata: UploadMetadata,
       expiresInSeconds: number,
       signal: AbortSignal,
     ) {
-      signal.throwIfAborted();
-      if (
-        !/^[a-zA-Z0-9_-]{1,128}$/.test(scope.idempotencyKey) ||
-        !/^[a-f0-9]{64}$/.test(metadata.sha256) ||
-        !allowedTypes.has(metadata.contentType) ||
-        !Number.isSafeInteger(metadata.byteLength) ||
-        metadata.byteLength < 1 ||
-        metadata.byteLength > MAX_PRIVATE_MEDIA_BYTES ||
-        !Number.isInteger(expiresInSeconds) ||
-        expiresInSeconds < 1 ||
-        expiresInSeconds > 900
-      ) {
-        throw new Error('Invalid private upload reservation.');
-      }
-      const artifact = await index.reserveOutput(
-        {
-          ...scope,
-          idempotencyKey: CLIENT_UPLOAD_KEY_PREFIX + scope.idempotencyKey,
-        },
-        {
-          storage: input.active,
-          sha256: metadata.sha256,
-          byteLength: metadata.byteLength,
-          contentType: metadata.contentType,
-        },
-        signal,
-      );
-      assertArtifactGrant(scope, artifact.storage, { artifact, expiresInSeconds });
-      if (
-        artifact.sha256 !== metadata.sha256 ||
-        artifact.byteLength !== metadata.byteLength ||
-        artifact.contentType !== metadata.contentType
-      ) {
-        throw new Error('Private upload conflicts with its reserved revision.');
-      }
+      const artifact = await reserveRevision(scope, metadata, expiresInSeconds, signal);
       const signer = input.signers.get(artifact.storage);
       if (!signer || signer.provider !== artifact.storage) throw new Error('Private upload signing is unavailable.');
       const access = await signer.signUpload(

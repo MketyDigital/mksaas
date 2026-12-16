@@ -34,14 +34,12 @@ export function createPrivateMediaCapabilities(input: {
     active: input.active,
   });
   return {
-    uploads: input.uploadSigners
-      ? createPrivateArtifactUploads({
-          index,
-          stores: input.stores,
-          active: input.active,
-          signers: input.uploadSigners,
-        })
-      : undefined,
+    uploads: createPrivateArtifactUploads({
+      index,
+      stores: input.stores,
+      active: input.active,
+      signers: input.uploadSigners ?? new Map(),
+    }),
     download(
       request: Pick<
         Parameters<typeof grantPrivateArtifactRead>[0],

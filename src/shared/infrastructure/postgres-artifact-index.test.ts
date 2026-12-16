@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 
 import type { Database } from '@/shared/db';
 
+import { createAzureBlobArtifactContent } from './azure-blob-artifact-content';
 import { createPostgresArtifactIndex } from './postgres-artifact-index';
 import { createPrivateArtifactUploads } from './private-artifact-uploads';
 
@@ -88,6 +89,60 @@ it('finalizes client uploads only after verified bytes, without exposing server 
     await expect(index.findReady(scope, first.artifactId, signal)).resolves.toBeNull();
     await expect(uploads.finalize(scope, first.artifactId, signal)).resolves.toEqual({ artifactId: first.artifactId });
     await expect(index.findReady(scope, first.artifactId, signal)).resolves.toMatchObject({ sha256: expected.sha256 });
+  } finally {
+    await pg.close();
+  }
+});
+
+it('bounds and verifies a server upload before writing, and verifies the pinned Azure object before publishing it', async () => {
+  const pg = new PGlite();
+  try {
+    await pg.exec(`
+      CREATE SCHEMA saas_template;
+      CREATE TABLE saas_template.projects (id uuid PRIMARY KEY, tenant_id uuid NOT NULL);
+      INSERT INTO saas_template.projects VALUES ('${scope.projectId}', '${scope.tenantId}');
+    `);
+    await pg.exec(readFileSync('src/shared/db/migrations/0051_private_artifact_index.sql', 'utf8'));
+    const index = createPostgresArtifactIndex(drizzle(pg) as unknown as Database);
+    const expected = {
+      byteLength: 5,
+      contentType: 'audio/wav',
+      sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+    };
+    const fetcher = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(new Response(null, { status: 201 }))
+      .mockResolvedValueOnce(new Response('hallo'))
+      .mockResolvedValueOnce(new Response(null, { status: 412 }))
+      .mockResolvedValueOnce(new Response('hello'));
+    const azure = createAzureBlobArtifactContent({
+      account: 'fixtureaccount',
+      container: 'private-media',
+      getStorageToken: async () => 'fixture',
+      fetcher,
+    });
+    const uploads = createPrivateArtifactUploads({
+      index,
+      stores: new Map([[azure.provider, azure]]),
+      active: azure.provider,
+      signers: new Map(),
+    });
+    const body = (text: string) => new Response(text).body!;
+    await expect(uploads.uploadThroughServer(scope, expected, body('hello!'), signal)).rejects.toThrow('read limit');
+    await expect(uploads.uploadThroughServer(scope, expected, body('hell'), signal)).rejects.toThrow('size mismatch');
+    await expect(uploads.uploadThroughServer(scope, expected, body('hallo'), signal)).rejects.toThrow('checksum');
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(uploads.uploadThroughServer(scope, expected, body('hello'), signal)).rejects.toThrow('checksum');
+    const path = new URL(String(fetcher.mock.calls[0][0])).pathname;
+    const artifactId = path.split('/').at(-2)!;
+    expect(await index.findReady(scope, artifactId, signal)).toBeNull();
+    await expect(uploads.uploadThroughServer(scope, expected, body('hello'), signal)).resolves.toEqual({ artifactId });
+    expect(await index.findReady(scope, artifactId, signal)).toMatchObject({
+      storage: 'azure-blob',
+      sha256: expected.sha256,
+    });
+    expect(fetcher.mock.calls[2][0]).toEqual(fetcher.mock.calls[0][0]);
+    expect(fetcher.mock.calls[2][1]).toMatchObject({ method: 'PUT', headers: { 'If-None-Match': '*' } });
   } finally {
     await pg.close();
   }

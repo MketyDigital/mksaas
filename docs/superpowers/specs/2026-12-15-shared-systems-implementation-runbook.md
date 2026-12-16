@@ -189,3 +189,7 @@ The server media factory can issue a short-lived, read-only attachment link for 
 ### P1.03 signed private upload foundation
 
 The server media factory can reserve and finalize client uploads using the PostgreSQL index. Client reservation keys are separate from generated output keys. The R2 presigner binds the exact length, content type, and create-only condition to a short-lived PUT. Finalization reads the pinned object and verifies its size and SHA-256 before making it readable. Azure direct client uploads remain gated because create-only SAS does not enforce the reserved byte count. The R2 path still needs a product caller, verified bucket CORS and live acceptance at P6.00. The preceding read-grant commit passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49815848831).
+
+### P1.03 bounded server uploads
+
+The private media factory now exposes a server upload path for Azure-backed projects without requiring a browser upload signer. It accepts up to 8 MB, checks the exact byte length and SHA-256 before any reservation or object write, and uses the pinned provider's create-only write. The server verifies the stored object before marking it ready. The embedded PostgreSQL and Azure transport fixture covers malformed bodies, corrupt storage responses, and retry of the same revision. Client routes still need authenticated scope, request limits, and live acceptance. The direct R2 upload path remains available through the separate signed grant interface.
