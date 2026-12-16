@@ -12,7 +12,13 @@ on:
       - 'jest.config.cjs'
       - 'src/shared/runtime/**'
       - 'src/shared/db/**'
+      - 'src/features/ai-runtime/providers/**'
   workflow_dispatch:
+    inputs:
+      resolve_latest:
+        description: 'Generate a disposable latest-SDK candidate instead of checking the committed lockfile'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +45,7 @@ jobs:
       - name: Validate Jest configuration
         run: node --check jest.config.cjs
       - name: Apply scoped semver security overrides in disposable checkout
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
         run: |
           node --input-type=module <<'JS'
           import { readFileSync, writeFileSync } from 'node:fs';
@@ -51,6 +58,7 @@ jobs:
           writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n');
           JS
       - name: Resolve current stable SDK family in disposable checkout
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
         shell: bash
         run: |
           set -euo pipefail
@@ -79,12 +87,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
       - name: Record reviewed manifest patch
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
         shell: bash
         run: |
           echo MKETY_SDK_PATCH_BEGIN
           git diff --no-ext-diff --no-color -- package.json pnpm-lock.yaml
           echo MKETY_SDK_PATCH_END
       - name: Preserve generated candidate manifests for review
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
         uses: actions/upload-artifact@v4
         with:
           name: ai-sdk-migration-candidate
@@ -93,6 +103,11 @@ jobs:
             pnpm-lock.yaml
             /tmp/mkety-sdk-versions.txt
           retention-days: 7
+      - name: Verify committed SDK lockfile
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.resolve_latest }}
+        run: |
+          pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
+          git diff --exit-code -- package.json pnpm-lock.yaml
       - name: Security audit
         run: pnpm audit --audit-level low
       - name: Typecheck
