@@ -213,3 +213,7 @@ Migration 0054 adds durable job-owned slots with a global maximum of one A100 an
 ### P1.03 GPU admission in the queue consumer
 
 Workers can register an accelerator alongside a product operation. The consumer resolves immutable inputs, then acquires the slot under the job's live lease before calling the handler. Capacity contention is a known non-dispatch and uses the existing bounded retry. A hold already owned by the job, a missing ledger, or uncertain reservation or handler outcome leaves the job for reconciliation. Concrete paid handlers still need commercial admission and provider completion verification. CI passed for the preceding [GPU ledger commit](https://github.com/MketyDigital/mksaas/actions/runs/49846578897). The tracker remains 9 of 27 complete.
+
+### P1.03 paid job admission in the queue consumer
+
+Paid handler registrations now require a server-owned reservation before dispatch. Confirmed non-dispatch releases the hold, and known outcomes settle measured credits before the job is marked terminal. Unknown outcomes or accounting failures enter reconciliation, including any measured usage available in the latter case. The registration contract still needs concrete product and billing adapters. Local worker and PostgreSQL fixtures passed. The preceding CI's blocking Vite advisory was addressed by raising the direct dependency floor to 8.2.5 and locking the available patched 8.4.4 release. Frozen install and dependency audit passed locally.

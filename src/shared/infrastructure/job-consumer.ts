@@ -15,12 +15,64 @@ export type JobHandler = (
   inputs: ReadonlyMap<string, PrivateArtifact>,
 ) => Promise<Outcome>;
 
-export type JobHandlerRegistration =
-  | JobHandler
-  | {
-      accelerator: 'a100' | 't4';
-      execute: JobHandler;
-    };
+type PaidOutcome = { status: 'completed' | 'failed'; actualCredits: bigint } | { status: 'not-dispatched' | 'unknown' };
+
+interface JobCreditHold {
+  settle(actualCredits: bigint): Promise<void>;
+  release(): Promise<void>;
+  reconcile(knownOutcome?: { status: 'completed' | 'failed'; actualCredits: bigint }): Promise<void>;
+}
+
+interface PaidJobHandler {
+  accelerator?: 'a100' | 't4';
+  reserve(
+    job: Readonly<ClaimedJob>,
+    inputs: ReadonlyMap<string, PrivateArtifact>,
+    signal: AbortSignal,
+  ): Promise<JobCreditHold | null>;
+  execute(
+    job: Readonly<ClaimedJob>,
+    signal: AbortSignal,
+    inputs: ReadonlyMap<string, PrivateArtifact>,
+  ): Promise<PaidOutcome>;
+}
+
+export type JobHandlerRegistration = JobHandler | { accelerator: 'a100' | 't4'; execute: JobHandler } | PaidJobHandler;
+
+async function runPaidJob(
+  registration: PaidJobHandler,
+  job: ClaimedJob,
+  signal: AbortSignal,
+  inputs: ReadonlyMap<string, PrivateArtifact>,
+): Promise<Outcome> {
+  signal.throwIfAborted();
+  // The server reservation must be durable and scoped to this job and lease.
+  const hold = await registration.reserve(job, inputs, signal);
+  if (!hold) return 'not-dispatched';
+  let knownOutcome: { status: 'completed' | 'failed'; actualCredits: bigint } | undefined;
+  try {
+    const result = signal.aborted
+      ? { status: 'not-dispatched' as const }
+      : await registration.execute(job, signal, inputs);
+    if (result.status === 'not-dispatched') {
+      await hold.release();
+      return result.status;
+    }
+    if (
+      (result.status === 'completed' || result.status === 'failed') &&
+      typeof result.actualCredits === 'bigint' &&
+      result.actualCredits >= 0n
+    ) {
+      knownOutcome = result;
+      await hold.settle(result.actualCredits);
+      return result.status;
+    }
+  } catch {
+    // A failed settlement or ambiguous dispatch must retain the hold.
+  }
+  await hold.reconcile(knownOutcome);
+  return 'unknown';
+}
 
 function decodeDelivery(message: unknown) {
   const value =
@@ -81,7 +133,7 @@ export function createJobConsumer(
           deadline.throwIfAborted();
           let ready = true;
           const handler = typeof registration === 'function' ? registration : registration.execute;
-          if (typeof registration !== 'function') {
+          if (typeof registration !== 'function' && registration.accelerator) {
             const reservation = await repository.reserveGpu?.(id, token, registration.accelerator);
             ready = reservation === 'reserved';
             if (reservation === 'unavailable' || (ready && deadline.aborted)) {
@@ -90,8 +142,12 @@ export function createJobConsumer(
             }
           }
           if (ready) {
-            const result = await handler(job, deadline, resolved);
-            if (['completed', 'failed', 'not-dispatched', 'unknown'].includes(result)) outcome = result;
+            const result =
+              typeof registration !== 'function' && 'reserve' in registration
+                ? await runPaidJob(registration, job, deadline, resolved)
+                : await handler(job, deadline, resolved);
+            if (result === 'completed' || result === 'failed' || result === 'not-dispatched' || result === 'unknown')
+              outcome = result;
           }
         } catch {
           // An exception cannot prove that the provider did not receive the work.

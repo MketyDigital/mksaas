@@ -66,3 +66,63 @@ it('does not dispatch or release a previously held GPU reservation', async () =>
   expect(execute).not.toHaveBeenCalled();
   expect(settle).toHaveBeenCalledWith(job.id, 'lease-a', 'unknown');
 });
+
+it('requires a paid reservation and settles measured credits before completing the job', async () => {
+  const { job, message, claim, settle } = fixture(jest.fn());
+  const hold = { settle: jest.fn().mockResolvedValue(undefined), release: jest.fn(), reconcile: jest.fn() };
+  const reserve = jest.fn().mockResolvedValue(hold);
+  const execute = jest.fn().mockResolvedValue({ status: 'completed', actualCredits: 5n });
+  const consume = createJobConsumer({ claim, settle }, new Map([['studio:render-v1', { reserve, execute }]]));
+  await expect(consume(message, new AbortController().signal)).resolves.toBe('completed');
+  expect(reserve).toHaveBeenCalledWith(job, new Map(), expect.any(AbortSignal));
+  expect(reserve.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  expect(hold.settle).toHaveBeenCalledWith(5n);
+  expect(hold.settle.mock.invocationCallOrder[0]).toBeLessThan(settle.mock.invocationCallOrder[0]);
+  expect(hold.reconcile).not.toHaveBeenCalled();
+});
+
+it('does not dispatch a paid job without a hold or after cancellation during reservation', async () => {
+  const execute = jest.fn();
+  for (const withHold of [false, true]) {
+    const { message, claim, settle } = fixture(jest.fn());
+    const stop = new AbortController();
+    const hold = { settle: jest.fn(), release: jest.fn().mockResolvedValue(undefined), reconcile: jest.fn() };
+    const reserve = async () => {
+      if (!withHold) return null;
+      stop.abort();
+      return hold;
+    };
+    const consume = createJobConsumer({ claim, settle }, new Map([['studio:render-v1', { reserve, execute }]]));
+    await consume(message, stop.signal);
+    expect(settle).toHaveBeenCalledWith(message.jobId, 'lease-a', 'not-dispatched');
+    expect(hold.release).toHaveBeenCalledTimes(withHold ? 1 : 0);
+  }
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('retains the commercial hold and GPU slot when accounting cannot settle', async () => {
+  const { message, claim, settle } = fixture(jest.fn());
+  const reserveGpu = jest.fn().mockResolvedValue('reserved');
+  const hold = {
+    settle: jest.fn().mockRejectedValue(new Error('Accounting unavailable')),
+    release: jest.fn(),
+    reconcile: jest.fn().mockResolvedValue(undefined),
+  };
+  const consume = createJobConsumer(
+    { claim, settle, reserveGpu },
+    new Map([
+      [
+        'studio:render-v1',
+        {
+          accelerator: 'a100' as const,
+          reserve: async () => hold,
+          execute: async () => ({ status: 'completed' as const, actualCredits: 5n }),
+        },
+      ],
+    ]),
+  );
+  await consume(message, new AbortController().signal);
+  expect(hold.reconcile).toHaveBeenCalledWith({ status: 'completed', actualCredits: 5n });
+  expect(hold.release).not.toHaveBeenCalled();
+  expect(settle).toHaveBeenCalledWith(message.jobId, 'lease-a', 'unknown');
+});
