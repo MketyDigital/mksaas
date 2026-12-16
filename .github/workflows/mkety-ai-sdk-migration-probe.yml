@@ -7,6 +7,10 @@ on:
       - '.github/workflows/mkety-ai-sdk-migration-probe.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'next.config.mjs'
+      - 'vite.config.ts'
+      - 'src/shared/runtime/**'
+      - 'src/shared/db/**'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +51,12 @@ jobs:
           pnpm add --save-exact "${specs[@]}"
           pnpm install --frozen-lockfile
           pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
+      - name: Record reviewed manifest patch
+        shell: bash
+        run: |
+          echo MKETY_SDK_PATCH_BEGIN
+          git diff --no-ext-diff --no-color -- package.json pnpm-lock.yaml
+          echo MKETY_SDK_PATCH_END
       - name: Preserve generated candidate manifests for review
         uses: actions/upload-artifact@v4
         with:

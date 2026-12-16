@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:workers';
+import { env } from '@/shared/runtime/worker-bindings';
 import { NextResponse } from 'next/server';
 
 import { isDeploymentLookupAuthorized } from '@/features/deploy/server/hostname-lookup-auth';

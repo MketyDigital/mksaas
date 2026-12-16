@@ -16,6 +16,8 @@ const nextConfig = {
   // Exclude pdf-parse from bundling to avoid issues with worker threads
   serverExternalPackages: ['pdf-parse'],
   webpack(config) {
+    // Vinext captures this alias for the Worker build; native Next uses the Node resolver.
+    if (process.env.MKETY_BUILD_TARGET === 'node') return config;
     config.resolve.alias = {
       ...config.resolve.alias,
       '@/shared/db/runtime-connection': runtimeConnectionCloudflarePath,
