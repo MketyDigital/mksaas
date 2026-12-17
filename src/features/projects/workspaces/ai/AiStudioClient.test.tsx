@@ -22,6 +22,30 @@ describe('AI Studio app builder', () => {
     jest.clearAllMocks();
   });
 
+  it('keeps the same metered operation on retry and shows returned web sources', async () => {
+    const fetchMock = jest.fn().mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        answer: 'Here is what I found.',
+        citations: [{ title: 'Reference', url: 'https://example.com/reference' }],
+      }),
+    });
+    global.fetch = fetchMock;
+    render(<AiStudioClient canCreateAgents canPublishStaticSite projectName="Project" projectSlug="project"
+      tenantSlug="mkety" meteredChat={{ nativeSearch: true }} />);
+    expect(screen.queryByLabelText('Search the web')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Use MKredit for this chat'));
+    fireEvent.click(screen.getByLabelText('Search the web'));
+    fireEvent.change(screen.getByLabelText('Message Mkety AI'), { target: { value: 'Find a reference.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Connection lost');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByRole('link', { name: 'Reference' })).toHaveAttribute('href', 'https://example.com/reference');
+    const [first, second] = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body).meteredChat);
+    expect(first).toMatchObject({ operationKey: expect.any(String), nativeSearch: true });
+    expect(second).toEqual(first);
+  });
+
   it('shows a sandboxed generated app and offers an explicit Deploy production publish', async () => {
     const artifact = {
       files: [

@@ -1,10 +1,12 @@
 import Link from 'next/link';
 
+import { getWorkspaceMeteredChatOptions } from '@/features/ai-runtime/server/workspace-metered-chat';
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
-import { AiStudioClient } from '@/features/projects/workspaces/ai/AiStudioClient';
 import { requireProjectAccess } from '@/features/projects/server/access';
+import { AiStudioClient } from '@/features/projects/workspaces/ai/AiStudioClient';
 import { getProjectWorkspaceByKey } from '@/features/projects/workspaces/registry';
 import { WorkspaceShell } from '@/features/projects/workspaces/WorkspaceShell';
+import { env } from '@/shared/lib/env';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,9 +25,9 @@ export default async function AiStudioPage({
     return <div className="p-8">{access.reason}</div>;
   }
 
-  const [canPublishStaticSite, canCreateAgents] = await Promise.all([
+  const [canPublishStaticSite, canUseAi] = await Promise.all([
     access.canManage ? hasEntitlement({ tenantId: access.tenant.id, entitlement: 'workspace.deploy' }) : false,
-    access.canManage ? hasEntitlement({ tenantId: access.tenant.id, entitlement: 'workspace.ai' }) : false,
+    hasEntitlement({ tenantId: access.tenant.id, entitlement: 'workspace.ai' }),
   ]);
   let safePublishedUrl: string | undefined;
   if (published) {
@@ -52,8 +54,9 @@ export default async function AiStudioPage({
           ← Back to AI Workspace
         </Link>
         <AiStudioClient
-          canCreateAgents={canCreateAgents}
+          canCreateAgents={access.canManage && canUseAi}
           canPublishStaticSite={canPublishStaticSite}
+          meteredChat={env.ENABLE_AI_FEATURES && canUseAi ? getWorkspaceMeteredChatOptions() : null}
           publishedUrl={safePublishedUrl}
           projectName={access.project.name}
           projectSlug={access.project.slug}

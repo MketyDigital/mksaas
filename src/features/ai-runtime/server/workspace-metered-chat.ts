@@ -19,6 +19,21 @@ const settingsSchema = z.strictObject({
   nativeSearch: meter.extend({ maxRequests: z.number().int().min(1).max(10) }).optional(),
 });
 
+function readMeteredChatSettings() {
+  const raw = process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
+  if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw) return null;
+  try {
+    return settingsSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function getWorkspaceMeteredChatOptions() {
+  const settings = readMeteredChatSettings();
+  return settings ? { nativeSearch: Boolean(settings.nativeSearch) } : null;
+}
+
 export async function runWorkspaceMeteredChat(input: {
   tenantId: string;
   projectId: string;
@@ -28,9 +43,8 @@ export async function runWorkspaceMeteredChat(input: {
   nativeSearch: boolean;
   signal: AbortSignal;
 }) {
-  const raw = process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
-  if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw) throw new Error('Workspace metered chat is unavailable.');
-  const settings = settingsSchema.parse(JSON.parse(raw));
+  const settings = readMeteredChatSettings();
+  if (!settings) throw new Error('Workspace metered chat is unavailable.');
   if (input.nativeSearch && !settings.nativeSearch) throw new Error('Workspace native search is unavailable.');
   const connection = await resolveWorkspaceFoundryConnection();
   if (connection.id !== settings.connectionId || connection.deployment !== settings.deployment) {

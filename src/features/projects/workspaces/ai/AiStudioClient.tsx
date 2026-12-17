@@ -2,7 +2,7 @@
 
 import { Github, LoaderCircle, MessageCircle, Paperclip, RotateCcw, Send, Sparkles, X } from 'lucide-react';
 import Link from 'next/link';
-import { type ChangeEvent, useState } from 'react';
+import { type ChangeEvent, useRef, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 import type { StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
@@ -12,11 +12,13 @@ import type { StaticAppProposal } from './static-app-artifact';
 
 type StudioMode = 'chat' | 'prototype';
 type StudioSource = { name: string; content: string };
-type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: StudioMode; sources?: string[] };
+type Citation = { url: string; title?: string };
+type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: StudioMode; sources?: string[]; citations?: Citation[] };
 
 interface AiStudioClientProps {
   canCreateAgents: boolean;
   canPublishStaticSite: boolean;
+  meteredChat?: { nativeSearch: boolean } | null;
   publishedUrl?: string;
   projectName: string;
   projectSlug: string;
@@ -35,6 +37,7 @@ const suggestions: Record<StudioMode, string[]> = {
 export function AiStudioClient({
   canCreateAgents,
   canPublishStaticSite,
+  meteredChat,
   publishedUrl,
   projectName,
   projectSlug,
@@ -45,6 +48,10 @@ export function AiStudioClient({
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [useMeteredChat, setUseMeteredChat] = useState(false);
+  const [searchWeb, setSearchWeb] = useState(false);
+  const sending = useRef(false);
+  const meteredRetry = useRef<{ payload: string; operationKey: string } | null>(null);
   const [appProposal, setAppProposal] = useState<(StaticAppProposal & { artifact: StaticSiteArtifact }) | null>(null);
   const [agentProposal, setAgentProposal] = useState<{ name: string; instructions: string } | null>(null);
   const [sources, setSources] = useState<StudioSource[]>([]);
@@ -137,7 +144,8 @@ export function AiStudioClient({
 
   async function sendMessage(value = draft) {
     const text = value.trim();
-    if (!text || isSending) return;
+    if (!text || sending.current) return;
+    sending.current = true;
 
     const attachedSources = sources;
     const nextMessages = [
@@ -150,20 +158,29 @@ export function AiStudioClient({
     setIsSending(true);
 
     try {
+      const metered = mode === 'chat' && meteredChat && useMeteredChat;
+      const nativeSearch = Boolean(meteredChat?.nativeSearch && searchWeb);
+      const payload = { mode, messages: nextMessages.map(({ role, content }) => ({ role, content })), sources: attachedSources };
+      if (metered) {
+        const retryPayload = JSON.stringify({ ...payload, nativeSearch });
+        if (meteredRetry.current?.payload !== retryPayload) {
+          meteredRetry.current = { payload: retryPayload, operationKey: crypto.randomUUID() };
+        }
+      }
       const response = await fetch(
         `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mode,
-            messages: nextMessages.map(({ role, content }) => ({ role, content })),
-            sources: attachedSources,
+            ...payload,
+            ...(metered && meteredRetry.current ? { meteredChat: { operationKey: meteredRetry.current.operationKey, nativeSearch } } : {}),
           }),
         },
       );
       const result = (await response.json().catch(() => null)) as {
         answer?: string;
+        citations?: Citation[];
         error?: string;
         appProposal?: (StaticAppProposal & { artifact: StaticSiteArtifact }) | null;
         agentProposal?: { name: string; instructions: string } | null;
@@ -173,13 +190,15 @@ export function AiStudioClient({
       }
       if (result.appProposal) setAppProposal(result.appProposal);
       if (result.agentProposal) setAgentProposal(result.agentProposal);
-      setMessages([...nextMessages, { role: 'assistant', content: result.answer, mode }]);
+      setMessages([...nextMessages, { role: 'assistant', content: result.answer, mode, citations: result.citations }]);
+      meteredRetry.current = null;
       setSources([]);
     } catch (cause) {
       setMessages(messages);
       setDraft(text);
       setError(cause instanceof Error ? cause.message : 'Mkety AI could not complete that response.');
     } finally {
+      sending.current = false;
       setIsSending(false);
     }
   }
@@ -191,6 +210,7 @@ export function AiStudioClient({
     setAgentProposal(null);
     setSources([]);
     setError(null);
+    meteredRetry.current = null;
   }
 
   return (
@@ -211,6 +231,7 @@ export function AiStudioClient({
         <button
           type="button"
           onClick={startNewChat}
+          disabled={isSending}
           className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium hover:bg-muted"
         >
           <RotateCcw className="h-4 w-4" aria-hidden="true" />
@@ -332,6 +353,15 @@ export function AiStudioClient({
                 />
                 {message.sources?.length ? (
                   <p className="mt-2 text-xs text-muted-foreground">Attached: {message.sources.join(', ')}</p>
+                ) : null}
+                {message.citations?.length ? (
+                  <ul className="mt-3 space-y-1 text-sm" aria-label="Web sources">
+                    {message.citations.map(({ url, title }) => (
+                      /^https?:\/\//i.test(url) ? (
+                        <li key={url}><a className="break-words text-primary underline" href={url} target="_blank" rel="noreferrer">{title || url}</a></li>
+                      ) : null
+                    ))}
+                  </ul>
                 ) : null}
               </article>
             ))}
@@ -522,6 +552,22 @@ export function AiStudioClient({
         <p role="alert" className="border-t bg-destructive/5 px-5 py-3 text-sm text-destructive md:px-6">
           {error}
         </p>
+      ) : null}
+
+      {meteredChat && mode === 'chat' ? (
+        <fieldset className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t px-4 py-3 text-sm md:px-5" disabled={isSending}>
+          <legend className="sr-only">Chat billing and search</legend>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={useMeteredChat} onChange={(event) => setUseMeteredChat(event.target.checked)} />
+            Use MKredit for this chat
+          </label>
+          {useMeteredChat && meteredChat.nativeSearch ? (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={searchWeb} onChange={(event) => setSearchWeb(event.target.checked)} />
+              Search the web
+            </label>
+          ) : null}
+        </fieldset>
       ) : null}
 
       <form
