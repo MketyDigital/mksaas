@@ -68,7 +68,9 @@ export type ReleaseAiCommercialRequestInput = {
 };
 
 export type SettleAiCommercialRequestInput = {
-  admission: AiCommercialAdmission;
+  admission: Pick<AiCommercialAdmission, 'tenantId' | 'idempotencyKey'> & {
+    creditReservation: Pick<AiCommercialAdmission['creditReservation'], 'id'>;
+  };
   actualCredits: bigint;
   settledAt?: Date;
 };

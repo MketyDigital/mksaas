@@ -2,7 +2,7 @@ import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
-import { aiRequests, sharedJobs } from '@/shared/db/schema';
+import { aiCreditReservations, aiRequests, sharedJobs } from '@/shared/db/schema';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
@@ -22,6 +22,72 @@ const matchingJobAttempt = and(
   sql`${aiRequests.providerCostMetadata}->>'jobId' = ${sharedJobs.id}::text`,
   sql`${aiRequests.idempotencyKey} = 'shared-job:' || ${sharedJobs.id}::text || ':' || (${sharedJobs.state}->>'attempts')`,
 );
+const matchingReceiptLease = sql`${aiRequests.providerCostMetadata}->>'leaseToken' = ${sharedJobs.state}->>'token'`;
+const terminalReceipt = sql`${aiRequests.providerCostMetadata}->>'providerOutcome' IN ('completed', 'failed')`;
+
+async function replaySharedJobSettlements(batchSize: number) {
+  const pending = await db.transaction(async (tx) => {
+    const creditId = tx
+      .select({ id: aiCreditReservations.id })
+      .from(aiCreditReservations)
+      .where(and(
+        eq(aiCreditReservations.requestId, aiRequests.id),
+        eq(aiCreditReservations.tenantId, aiRequests.tenantId),
+        eq(aiCreditReservations.projectId, aiRequests.projectId),
+        eq(aiCreditReservations.idempotencyKey, aiRequests.idempotencyKey),
+        sql`${aiCreditReservations.id}::text = ${aiRequests.providerCostMetadata}->>'creditReservationId'`,
+      ));
+    const matchingJob = tx.select({ id: sharedJobs.id }).from(sharedJobs).where(and(matchingJobAttempt, matchingReceiptLease));
+    const ready = await tx
+      .select({
+        id: aiRequests.id,
+        tenantId: aiRequests.tenantId,
+        idempotencyKey: aiRequests.idempotencyKey,
+        metadata: aiRequests.providerCostMetadata,
+      })
+      .from(aiRequests)
+      .where(and(
+        eq(aiRequests.status, 'reconciliation_required'),
+        terminalReceipt,
+        sql`${aiRequests.providerCostMetadata}->'settlementReady' = 'true'::jsonb`,
+        exists(creditId),
+        exists(matchingJob),
+      ))
+      .orderBy(sql`${aiRequests.providerCostMetadata}->>'settlementRetryAt' NULLS FIRST`, aiRequests.startedAt, aiRequests.id)
+      .limit(batchSize)
+      .for('update', { skipLocked: true });
+    if (ready.length) {
+      await tx.update(aiRequests)
+        .set({
+          providerCostMetadata: sql`${aiRequests.providerCostMetadata} || jsonb_build_object('settlementRetryAt', clock_timestamp())`,
+        })
+        .where(inArray(aiRequests.id, ready.map(({ id }) => id)));
+    }
+    return ready;
+  });
+
+  for (const { id, tenantId, idempotencyKey, metadata } of pending) {
+    if (
+      typeof metadata.measuredCredits !== 'string' ||
+      !/^\d{1,19}$/.test(metadata.measuredCredits) ||
+      typeof metadata.creditReservationId !== 'string'
+    ) continue;
+    const actualCredits = BigInt(metadata.measuredCredits);
+    try {
+      // Both ledgers accept replay for the same amount after partial settlement.
+      await settleAiCommercialRequest({
+        admission: { tenantId, idempotencyKey, creditReservation: { id: metadata.creditReservationId } },
+        actualCredits,
+      });
+    } catch {
+      // Leave the receipt and holds available for a subsequent pass.
+      continue;
+    }
+    await db.update(aiRequests)
+      .set({ status: 'completed', settledCredits: actualCredits, completedAt: new Date(), errorCode: null })
+      .where(and(eq(aiRequests.id, id), eq(aiRequests.status, 'reconciliation_required')));
+  }
+}
 
 /** Runs from trusted maintenance code, using settled receipts when available. */
 export function recoverSharedJobAccounting(
@@ -52,6 +118,7 @@ export function recoverSharedJobAccounting(
         .returning({ id: aiRequests.id });
       return marked.length;
     });
+    await replaySharedJobSettlements(batchSize);
     const settled = await db
       .select({
         id: sharedJobs.id,
@@ -67,8 +134,8 @@ export function recoverSharedJobAccounting(
         and(
           eq(aiRequests.status, 'completed'),
           sql`${aiRequests.settledCredits} IS NOT NULL`,
-          sql`${aiRequests.providerCostMetadata}->>'leaseToken' = ${sharedJobs.state}->>'token'`,
-          sql`${aiRequests.providerCostMetadata}->>'providerOutcome' IN ('completed', 'failed')`,
+          matchingReceiptLease,
+          terminalReceipt,
         ),
       )
       .orderBy(aiRequests.startedAt, aiRequests.id)
@@ -185,9 +252,12 @@ export function createSharedJobCreditReservation(
           errorCode: status === 'completed' || status === 'released' ? null : undefined,
           providerCostMetadata: sql`${aiRequests.providerCostMetadata} || ${JSON.stringify(metadata)}::jsonb`,
         })
-        .where(where)
+        .where(and(where, sql`${aiRequests.status} NOT IN ('completed', 'released')`))
         .returning({ id: aiRequests.id });
-      if (!updated) throw new Error('Shared job accounting record is unavailable.');
+      if (!updated) {
+        const [existing] = await db.select({ status: aiRequests.status }).from(aiRequests).where(where);
+        if (!existing || existing.status !== status) throw new Error('Shared job accounting record is unavailable.');
+      }
     };
     const admission = await withRequestDatabase(async () => {
       try {
@@ -231,13 +301,17 @@ export function createSharedJobCreditReservation(
       settle: ({ status, actualCredits, providerCostUsdMicros }) =>
         withRequestDatabase(async () => {
           const validCost = typeof providerCostUsdMicros === 'bigint' && providerCostUsdMicros >= 0n;
+          const settlementReady =
+            validCost && providerCostUsdMicros <= price.estimatedProviderCostUsdMicros &&
+            actualCredits >= 0n && actualCredits <= price.reservedCredits;
           await record('reconciliation_required', {
             providerOutcome: status,
             measuredCredits: actualCredits.toString(),
             ...(validCost ? { providerCostUsdMicros: providerCostUsdMicros.toString() } : {}),
+            settlementReady,
           });
-          if (!validCost || providerCostUsdMicros > price.estimatedProviderCostUsdMicros) {
-            throw new Error('Shared job provider cost requires reconciliation.');
+          if (!settlementReady) {
+            throw new Error('Shared job measured credits or provider cost requires reconciliation.');
           }
           await settleAiCommercialRequest({ admission, actualCredits });
           await record('completed', {}, actualCredits);
@@ -248,13 +322,7 @@ export function createSharedJobCreditReservation(
           await releaseAiCommercialRequest({ admission, reason: 'shared_job_not_dispatched' });
           await record('released');
         }),
-      reconcile: (outcome) =>
-        withRequestDatabase(async () => {
-          await record(
-            'reconciliation_required',
-            outcome ? { measuredCredits: outcome.actualCredits.toString(), providerOutcome: outcome.status } : {},
-          );
-        }),
+      reconcile: () => withRequestDatabase(() => record('reconciliation_required')),
     };
 
     // Billing can outlast the worker lease. Only a still-current lease can

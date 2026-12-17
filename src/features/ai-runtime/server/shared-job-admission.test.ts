@@ -48,6 +48,9 @@ it('permits one commercial claim and records usage before attempting settlement'
         cached_input_tokens bigint, output_tokens bigint, error_code text,
         UNIQUE(tenant_id,idempotency_key)
       );
+      CREATE TABLE saas_template.ai_credit_reservations (
+        id uuid PRIMARY KEY, request_id uuid, tenant_id uuid, project_id uuid, idempotency_key text
+      );
     `);
     await pg.exec(readFileSync('src/shared/db/migrations/0054_shared_gpu_slots.sql', 'utf8'));
     const job = {
@@ -70,10 +73,14 @@ it('permits one commercial claim and records usage before attempting settlement'
         new Date(job.state.expiresAt),
       ],
     );
-    jest.mocked(admitAiCommercialRequest).mockResolvedValue({
-      creditReservation: { id: 'fixture-credit' },
-      budgetReservations: [],
-    } as never);
+    const creditIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    jest.mocked(admitAiCommercialRequest).mockImplementation(async (input) => {
+      const id = creditIds[jest.mocked(admitAiCommercialRequest).mock.calls.length - 1];
+      await pg.query('INSERT INTO saas_template.ai_credit_reservations VALUES ($1,$2,$3,$4,$5)', [
+        id, input.requestId, input.tenantId, input.projectId, input.idempotencyKey,
+      ]);
+      return { creditReservation: { id }, budgetReservations: [] } as never;
+    });
     jest.mocked(settleAiCommercialRequest).mockRejectedValue(new Error('Settlement unavailable'));
     jest.mocked(assertEnterpriseAiManagedCostEnvelope).mockResolvedValue({ applicable: true } as never);
     const reserve = createSharedJobCreditReservation(async () => ({
@@ -104,7 +111,7 @@ it('permits one commercial claim and records usage before attempting settlement'
           measuredCredits: '4',
           providerCostUsdMicros: '120',
           providerOutcome: 'completed',
-          creditReservationId: 'fixture-credit',
+          creditReservationId: creditIds[0],
         }),
       },
     ]);
@@ -143,13 +150,31 @@ it('permits one commercial claim and records usage before attempting settlement'
       {
         status: 'reconciliation_required',
         error_code: 'shared_job_outcome_unknown',
-        provider_cost_metadata: expect.objectContaining({ jobId: job.id, creditReservationId: 'fixture-credit' }),
+        provider_cost_metadata: expect.objectContaining({ jobId: job.id, creditReservationId: creditIds[2] }),
       },
     ]);
     expect(releaseAiCommercialRequest).toHaveBeenCalledTimes(1);
+    await expect(lostHold!.settle({ status: 'failed', actualCredits: 3n, providerCostUsdMicros: 300n }))
+      .rejects.toThrow('provider cost requires reconciliation');
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
+    expect(settleAiCommercialRequest).toHaveBeenCalledTimes(1);
+    jest.mocked(settleAiCommercialRequest).mockReset().mockRejectedValueOnce(new Error('Credit settlement interrupted'));
+    await expect(lostHold!.settle({ status: 'failed', actualCredits: 3n, providerCostUsdMicros: 100n }))
+      .rejects.toThrow('Credit settlement interrupted');
+    await pg.query('UPDATE saas_template.ai_credit_reservations SET project_id = $1 WHERE id = $2', [
+      crypto.randomUUID(), creditIds[2],
+    ]);
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
+    expect(settleAiCommercialRequest).toHaveBeenCalledTimes(1);
+    await pg.query('UPDATE saas_template.ai_credit_reservations SET project_id = $1 WHERE id = $2', [
+      job.projectId, creditIds[2],
+    ]);
     jest.mocked(settleAiCommercialRequest).mockResolvedValueOnce(undefined as never);
-    await lostHold!.settle({ status: 'failed', actualCredits: 3n, providerCostUsdMicros: 100n });
     expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 1 });
+    expect(settleAiCommercialRequest).toHaveBeenLastCalledWith({
+      admission: { tenantId: job.tenantId, idempotencyKey: `shared-job:${job.id}:3`, creditReservation: { id: creditIds[2] } },
+      actualCredits: 3n,
+    });
     expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
     expect((await pg.query('SELECT state FROM saas_template.shared_jobs')).rows).toEqual([
       { state: { status: 'failed', attempts: 3 } },
