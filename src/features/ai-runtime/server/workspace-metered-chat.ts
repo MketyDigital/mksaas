@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { resolveWorkspaceFoundryConnection } from './provider-connections';
 import { createWorkspaceCapabilityAdmission } from './workspace-capability-admission';
-import type { CapabilityRoute } from '../providers/capability-contracts';
+import type { CapabilityProgress, CapabilityRoute } from '../providers/capability-contracts';
 import { executeScopedCapability } from '../providers/capability-runtime';
 import { createFoundryLanguageCapability } from '../providers/capability-transports';
 
@@ -32,7 +32,8 @@ function readMeteredChatSettings() {
 
 export function getWorkspaceMeteredChatOptions() {
   const settings = readMeteredChatSettings();
-  return settings ? { nativeSearch: Boolean(settings.nativeSearch) } : null;
+  return settings ? { nativeSearch: Boolean(settings.nativeSearch),
+    ...(process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED === 'true' ? { streaming: true } : {}) } : null;
 }
 
 export async function runWorkspaceMeteredChat(input: {
@@ -43,9 +44,11 @@ export async function runWorkspaceMeteredChat(input: {
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   nativeSearch: boolean;
   signal: AbortSignal;
+  progress?: (event: CapabilityProgress) => void;
+  authorize?(): Promise<void>;
 }) {
   const settings = readMeteredChatSettings();
-  if (!settings) throw new Error('Workspace metered chat is unavailable.');
+  if (!settings || (input.progress && process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED !== 'true')) throw new Error('Workspace metered chat is unavailable.');
   if (input.nativeSearch && !settings.nativeSearch) throw new Error('Workspace native search is unavailable.');
   const connection = await resolveWorkspaceFoundryConnection();
   if (connection.id !== settings.connectionId || connection.deployment !== settings.deployment) {
@@ -61,7 +64,7 @@ export async function runWorkspaceMeteredChat(input: {
     ...connection, maxSearchRequests: settings.nativeSearch?.maxRequests,
   });
   const { output } = await executeScopedCapability({
-    scope, routeId: route.id, billingMode: 'managed', signal: input.signal,
+    scope, routeId: route.id, billingMode: 'managed', signal: input.signal, progress: input.progress,
     request: {
       capability: 'language', scope: { ...scope, idempotencyKey: input.operationKey },
       messages: [{ role: 'system', content: input.system }, ...input.messages],
@@ -69,7 +72,7 @@ export async function runWorkspaceMeteredChat(input: {
     },
     resolve: async () => adapter,
     admit: createWorkspaceCapabilityAdmission({
-      tenantId: input.tenantId, projectId: input.projectId, routeId: route.id, tariff: settings,
+      tenantId: input.tenantId, projectId: input.projectId, routeId: route.id, tariff: settings, authorize: input.authorize,
     }),
   });
   if (output.capability !== 'language') throw new Error('Workspace language output is unavailable.');

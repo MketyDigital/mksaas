@@ -1,5 +1,6 @@
 import {
   assertCapabilityRoute,
+  type CapabilityProgress,
   capabilityRequestSchema,
   type SharedCapabilityAdapter,
   type SharedCapabilityRequest,
@@ -22,6 +23,7 @@ export async function executeScopedCapability(input: {
   routeId: string;
   billingMode: BillingMode;
   signal: AbortSignal;
+  progress?: (event: CapabilityProgress) => void;
   resolve(routeId: string, scope: Scope): Promise<SharedCapabilityAdapter | null>;
   admit(request: SharedCapabilityRequest, adapter: SharedCapabilityAdapter): Promise<CapabilityAdmission>;
 }): Promise<SharedCapabilityResult> {
@@ -54,7 +56,7 @@ export async function executeScopedCapability(input: {
     await admission.beginDispatch?.();
     signal.throwIfAborted();
     dispatched = true;
-    result = await adapter.execute(request, signal);
+    result = input.progress ? await adapter.execute(request, signal, input.progress) : await adapter.execute(request, signal);
     const { receipt, output } = result;
     const route = adapter.route;
     if (

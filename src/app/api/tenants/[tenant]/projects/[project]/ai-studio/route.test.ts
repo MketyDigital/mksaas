@@ -1,6 +1,7 @@
 /** @jest-environment node */
 jest.mock('@/features/ai-runtime/providers/central-stream', () => ({ openCentralByokStep: jest.fn() }));
 
+jest.mock('@/features/ai-runtime/server/workspace-metered-chat', () => ({ runWorkspaceMeteredChat: jest.fn() }));
 jest.mock('@/features/ai-runtime/providers/central-runtime', () => ({
   runCentralAi: jest.fn(),
 }));
@@ -27,6 +28,7 @@ jest.mock('@/shared/lib/logger', () => ({
 
 import { runCentralAi } from '@/features/ai-runtime/providers/central-runtime';
 import { openCentralByokStep } from '@/features/ai-runtime/providers/central-stream';
+import { runWorkspaceMeteredChat } from '@/features/ai-runtime/server/workspace-metered-chat';
 import { requireProjectAccess } from '@/features/projects/server/access';
 
 import { POST } from './route';
@@ -103,6 +105,29 @@ describe('project AI Studio route', () => {
       { type: 'finished', reason: 'stop' },
     ]);
     expect(mockedRunCentralAi).not.toHaveBeenCalled();
+  });
+
+  it('streams only safe provisional and settled metered events without legacy fallback', async () => {
+    const previous = process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED;
+    try {
+      process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED = 'true';
+      jest.mocked(runWorkspaceMeteredChat).mockImplementationOnce(async (input) => {
+        await input.authorize?.();
+        input.progress?.({ type: 'text', text: 'Partial' });
+        return { answer: 'Final', citations: [{ url: 'https://example.org' }] };
+      });
+      const response = await POST(makeRequest({ mode: 'chat', messages: [{ role: 'user', content: 'Hello' }],
+        meteredChat: { operationKey: 'operation-1', stream: true } }),
+        { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) });
+      expect(response.headers.get('Content-Type')).toContain('application/x-ndjson');
+      expect((await response.text()).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+        { type: 'text', text: 'Partial' }, { type: 'finished', answer: 'Final', citations: [{ url: 'https://example.org' }] },
+      ]);
+      expect(mockedRunCentralAi).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED;
+      else process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED = previous;
+    }
   });
 
   it('sends a project-scoped helper request through managed AI without tools', async () => {

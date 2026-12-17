@@ -5,6 +5,7 @@ import {
 } from '@/shared/infrastructure/private-artifacts';
 import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
 import type { CapabilityRoute, SharedCapabilityAdapter } from './capability-contracts';
+import { readFoundryResponseStream } from './foundry-response-stream';
 import {
   mapCeramicRequest,
   mapCeramicResponse,
@@ -37,7 +38,7 @@ export function createFoundryLanguageCapability(
   }
   return {
     route,
-    async execute(request, signal) {
+    async execute(request, signal, progress) {
       if (request.capability !== 'language' || (request.search === 'native' && !route.nativeSearch)) {
         throw new Error('Foundry language request is not supported.');
       }
@@ -47,10 +48,11 @@ export function createFoundryLanguageCapability(
       }, JSON.stringify({
         ...mapFoundryLanguageRequest(request, route.deployment),
         ...(native ? { max_tool_calls: maxSearchRequests } : {}),
+        ...(progress ? { stream: true } : {}),
       }), signal, fetcher);
-      const { text, citations, usage, providerRequestId } = mapFoundryLanguageResponse(
-        JSON.parse(new TextDecoder().decode(await readBounded(response, 2_000_000))), native,
-      );
+      const { text, citations, usage, providerRequestId } = progress
+        ? await readFoundryResponseStream(response, native, signal, progress)
+        : mapFoundryLanguageResponse(JSON.parse(new TextDecoder().decode(await readBounded(response, 2_000_000))), native);
       return {
         output: { capability: 'language', text, citations },
         receipt: { routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,

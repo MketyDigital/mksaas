@@ -57,12 +57,14 @@ export function createWorkspaceCapabilityAdmission(config: {
   projectId: string;
   routeId: string;
   tariff: WorkspaceLanguageTariff;
+  authorize?(): Promise<void>;
 }): Admit {
   return async (request, adapter) => {
     const { tenantId, projectId, tariff } = config;
     if (request.capability !== 'language' || request.scope.product !== 'ai-workspace' ||
       request.scope.tenantId !== tenantId || request.scope.projectId !== projectId ||
       adapter.route.id !== config.routeId || adapter.route.billingClass !== 'azure-direct') throw new Error('Workspace managed capability is unavailable.');
+    await config.authorize?.();
     const { inputBound, meters } = priceWorkspaceLanguage(request, tariff);
     const route = { routeId: adapter.route.id, provider: adapter.route.provider,
       deployment: adapter.route.deployment, version: adapter.route.version };
@@ -134,6 +136,7 @@ export function createWorkspaceCapabilityAdmission(config: {
     });
     return {
       beginDispatch: () => withRequestDatabase(async () => {
+        await config.authorize?.();
         const [claim] = await db.update(aiRequests).set({ providerCostMetadata: metadata({ dispatchStarted: true }) })
           .where(and(where, eq(aiRequests.status, 'authorized'),
             sql`${aiRequests.providerCostMetadata}->'dispatchStarted' = 'false'::jsonb`))

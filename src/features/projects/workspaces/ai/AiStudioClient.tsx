@@ -8,6 +8,7 @@ import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessage
 import type { StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
 import { publishStaticSite } from '@/features/deploy/static-site-actions';
 import { createAiStudioAgentDraft } from './actions';
+import { readMeteredChatStream } from './read-metered-chat-stream';
 import type { StaticAppProposal } from './static-app-artifact';
 
 type StudioMode = 'chat' | 'prototype';
@@ -18,7 +19,7 @@ type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: Studio
 interface AiStudioClientProps {
   canCreateAgents: boolean;
   canPublishStaticSite: boolean;
-  meteredChat?: { nativeSearch: boolean } | null;
+  meteredChat?: { nativeSearch: boolean; streaming?: boolean } | null;
   publishedUrl?: string;
   projectName: string;
   projectSlug: string;
@@ -48,6 +49,8 @@ export function AiStudioClient({
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [streamPreview, setStreamPreview] = useState('');
+  const [searching, setSearching] = useState(false);
   const [useMeteredChat, setUseMeteredChat] = useState(false);
   const [searchWeb, setSearchWeb] = useState(false);
   const sending = useRef(false);
@@ -156,6 +159,8 @@ export function AiStudioClient({
     setDraft('');
     setError(null);
     setIsSending(true);
+    setStreamPreview('');
+    setSearching(false);
 
     try {
       const metered = mode === 'chat' && meteredChat && useMeteredChat;
@@ -174,11 +179,13 @@ export function AiStudioClient({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...payload,
-            ...(metered && meteredRetry.current ? { meteredChat: { operationKey: meteredRetry.current.operationKey, nativeSearch } } : {}),
+            ...(metered && meteredRetry.current ? { meteredChat: { operationKey: meteredRetry.current.operationKey, nativeSearch, ...(meteredChat.streaming ? { stream: true } : {}) } } : {}),
           }),
         },
       );
-      const result = (await response.json().catch(() => null)) as {
+      const result = (response.ok && metered && meteredChat.streaming && response.headers?.get('content-type')?.includes('application/x-ndjson')
+        ? await readMeteredChatStream(response, (delta) => setStreamPreview((current) => current + delta), setSearching)
+        : await response.json().catch(() => null)) as {
         answer?: string;
         citations?: Citation[];
         error?: string;
@@ -199,6 +206,8 @@ export function AiStudioClient({
       setError(cause instanceof Error ? cause.message : 'Mkety AI could not complete that response.');
     } finally {
       sending.current = false;
+      setStreamPreview('');
+      setSearching(false);
       setIsSending(false);
     }
   }
@@ -365,10 +374,16 @@ export function AiStudioClient({
                 ) : null}
               </article>
             ))}
+            {isSending && streamPreview ? (
+              <article className="mr-auto max-w-full rounded-2xl border bg-card p-4">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Mkety AI · provisional</p>
+                <p className="whitespace-pre-wrap break-words text-sm">{streamPreview}</p>
+              </article>
+            ) : null}
             {isSending ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
                 <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Thinking through it…
+                {searching ? 'Searching the web…' : streamPreview ? 'Finishing response…' : 'Thinking through it…'}
               </div>
             ) : null}
           </div>

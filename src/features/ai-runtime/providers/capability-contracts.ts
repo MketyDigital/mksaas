@@ -103,6 +103,8 @@ export type SharedCapabilityOutput =
   | { capability: 'transcription'; text: string; segments: TimedText[] }
   | { capability: 'video-analysis'; transcript: TimedText[]; insightsArtifactId: string };
 
+export type CapabilityProgress = { type: 'text'; text: string } | { type: 'search'; status: 'searching' | 'completed' };
+
 export type SharedCapabilityResult = {
   output: SharedCapabilityOutput;
   receipt: CapabilityReceipt;
@@ -113,7 +115,7 @@ export type SharedCapabilityResult = {
 // spend, recording receipts, resolving unknown outcomes and enforcing timeouts.
 export interface SharedCapabilityAdapter {
   readonly route: CapabilityRoute;
-  execute(request: SharedCapabilityRequest, signal: AbortSignal): Promise<SharedCapabilityResult>;
+  execute(request: SharedCapabilityRequest, signal: AbortSignal, progress?: (event: CapabilityProgress) => void): Promise<SharedCapabilityResult>;
 }
 
 // Pure offline preflight only, NOT authorization, payment or provider execution.
