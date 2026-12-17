@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, ne, notInArray, or } from 'drizzle-orm';
 
 import { db } from '@/shared/db';
 import {
@@ -18,6 +18,7 @@ export interface BillingCheckoutSettlementContext {
   providerPayCurrency: string | null;
   provider: string;
   purpose: string;
+  status?: string;
 }
 
 export async function findBillingCheckoutSettlementContext(
@@ -36,6 +37,7 @@ export async function findBillingCheckoutSettlementContext(
       providerPayCurrency: billingCheckouts.providerPayCurrency,
       provider: billingCheckouts.provider,
       purpose: billingCheckouts.purpose,
+      status: billingCheckouts.status,
     })
     .from(billingCheckouts)
     .where(eq(billingCheckouts.id, checkoutId))
@@ -51,7 +53,8 @@ export async function markBillingCheckoutAwaitingConfirmation(
   await db
     .update(billingCheckouts)
     .set({ status: 'awaiting_confirmation', updatedAt })
-    .where(eq(billingCheckouts.id, checkoutId));
+    .where(and(eq(billingCheckouts.id, checkoutId), or(ne(billingCheckouts.purpose, 'product_contract_funding'),
+      notInArray(billingCheckouts.status, ['completed', 'refunded']))));
 }
 
 export async function markBillingCheckoutCompleted(
@@ -61,7 +64,7 @@ export async function markBillingCheckoutCompleted(
   await db
     .update(billingCheckouts)
     .set({ status: 'completed', updatedAt })
-    .where(eq(billingCheckouts.id, checkoutId));
+    .where(and(eq(billingCheckouts.id, checkoutId), ne(billingCheckouts.status, 'refunded')));
 }
 
 export async function markBillingCheckoutFailedOnly(
@@ -70,7 +73,8 @@ export async function markBillingCheckoutFailedOnly(
 ): Promise<void> {
   await db.update(billingCheckouts)
     .set({ status: 'failed', updatedAt })
-    .where(eq(billingCheckouts.id, checkoutId));
+    .where(and(eq(billingCheckouts.id, checkoutId), or(ne(billingCheckouts.purpose, 'product_contract_funding'),
+      notInArray(billingCheckouts.status, ['completed', 'refunded']))));
 }
 
 export async function markBillingCheckoutTerminalFailure(

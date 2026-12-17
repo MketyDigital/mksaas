@@ -33,7 +33,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
   }
   async function funded(tx: Tx, contractId: string) {
     const [row] = await tx.select({ amount: sql<string>`coalesce(sum(${productContractFunding.amountMinor}), 0)::text` })
-      .from(productContractFunding).where(eq(productContractFunding.contractId, contractId));
+      .from(productContractFunding).innerJoin(billingCheckouts, eq(billingCheckouts.id, productContractFunding.checkoutId))
+      .where(and(eq(productContractFunding.contractId, contractId), eq(billingCheckouts.status, 'completed')));
     return BigInt(row.amount);
   }
   return {

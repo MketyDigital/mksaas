@@ -13,7 +13,7 @@ import {
 } from '@/features/billing/server/drizzle-checkout-settlement';
 import { createDrizzleBillingRepository } from '@/features/billing/server/drizzle-repository';
 import { applyVerifiedSettlement } from '@/features/billing/server/settlement-service';
-import { allocateVerifiedContractPayment } from '@/features/product-contracts/server/payment';
+import { allocateVerifiedContractPayment, recordVerifiedProductContractRefund } from '@/features/product-contracts/server/payment';
 import { grantCurrentPeriodAllowance } from '@/features/usage-credits/server/period-grants';
 import { db } from '@/shared/db';
 import { createLogger } from '@/shared/lib/logger';
@@ -58,6 +58,19 @@ export async function POST(request: Request) {
 
     const paymentStatus = String(payload.paymentStatus ?? '');
     const now = new Date();
+    if (context.purpose === 'product_contract_funding') {
+      if (paymentStatus === 'refunded') {
+        const paymentId = typeof payload.paymentId === 'string' ? payload.paymentId : '';
+        if (!paymentId || paymentId === orderId) return json({ success: false, message: 'Missing refund payment identity.' }, 400);
+        const refund = await recordVerifiedProductContractRefund(db, checkoutId, paymentId, now);
+        return json({ success: true, refund });
+      }
+      if (context.status === 'refunded') return json({ success: true, settled: false, status: 'refunded' });
+      if (paymentStatus === 'failed' || paymentStatus === 'expired') {
+        await markBillingCheckoutFailedOnly(checkoutId, now);
+        return json({ success: true, settled: false, status: paymentStatus });
+      }
+    }
 
     if (paymentStatus === 'finished') {
       const settlement = buildNowPaymentsSettlementForCheckout(event, context, now);
@@ -80,6 +93,8 @@ export async function POST(request: Request) {
       const result = await applyVerifiedSettlement(repository, settlement, now);
       await markBillingCheckoutCompleted(checkoutId, now);
       if (context.purpose === 'product_contract_funding') {
+        const current = await findBillingCheckoutSettlementContext(checkoutId);
+        if (current?.status === 'refunded') return json({ success: true, settled: false, status: 'refunded' });
         await allocateVerifiedContractPayment(db, checkoutId, result.settlementId, now);
       } else {
         await grantCurrentPeriodAllowance(context.tenantId);

@@ -8,7 +8,7 @@ import { createMketyPaymentReference } from '@/features/payments/reference';
 import * as schema from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
-import { allocateVerifiedContractPayment, startProductContractCheckout } from './payment';
+import { allocateVerifiedContractPayment, recordVerifiedProductContractRefund, startProductContractCheckout } from './payment';
 import { createProductContractService } from './service';
 import { normalizeProductTerms } from './terms';
 
@@ -82,9 +82,21 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await expect(service.provision(studio, amendment.id, 'operator', now)).rejects.toThrow('funded');
     await expect(service.access(studio, first.id, now)).resolves.toMatchObject({ rateVersion: 'r1' });
     await service.respond(studio, amendment.id, 'subject', amendment.termsSha256, false, now);
-    await service.suspend(studio, first.id, 'operator', now);
+    await expect(recordVerifiedProductContractRefund(database, checkout.id, 'wrong-payment', occurredAt)).rejects.toThrow('does not match');
+    await expect(recordVerifiedProductContractRefund(database, checkout.id, 'fixture-payment', occurredAt)).resolves.toBe('applied');
+    await expect(recordVerifiedProductContractRefund(database, checkout.id, 'fixture-payment', occurredAt)).resolves.toBe('duplicate');
+    await expect(allocateVerifiedContractPayment(database, checkout.id, receipt.settlementId, occurredAt)).resolves.toBe('duplicate');
     await expect(service.reserve(studio, first.id, 'four', 'render', 1n, now)).rejects.toThrow('unavailable');
     await expect(service.access(studio, first.id, now)).resolves.toBeNull();
+    await expect(service.settleUsage(studio, first.id, 'three', { status: 'measured', actualMinor: 50n })).resolves.toBeUndefined();
+
+    await service.offer(enterprise, second.id, 'operator', now);
+    await service.respond(enterprise, second.id, 'subject', second.termsSha256, true, now);
+    const early = await service.prepareCheckout(enterprise, second.id, 'nowpayments', 500n, now);
+    await expect(recordVerifiedProductContractRefund(database, early.id, 'early-refund', now)).resolves.toBe('applied');
+    await expect(service.provision(enterprise, second.id, 'operator', now)).rejects.toThrow('funded');
+    expect(await database.query.billingCheckouts.findFirst({ where: eq(schema.billingCheckouts.id, early.id) }))
+      .toMatchObject({ status: 'refunded' });
   } finally {
     await fixture.client.close();
   }
