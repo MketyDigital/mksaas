@@ -269,3 +269,7 @@ The Studio API uses a separate ZITADEL application, one-time PKCE state bound to
 ### P1.04 verified Studio checkout refunds
 
 Signed NOWPayments terminal refunds preserve the original payment and usage history and append a separate idempotent billing record. The refunded checkout stops contributing funds and its accepted or active agreement is suspended. A delayed success or pending event cannot reopen that checkout. Existing reserved usage remains reconcilable. This handles inbound terminal refunds, with actual refund initiation, partial refunds and live gateway acceptance still subject to the commercial integration gate. The preceding candidate passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49972074470), including the commercial PostgreSQL fixture. The refund change remains pending exact-revision CI.
+
+### P1.04 named Studio seats
+
+Studio agreement details and checkout are restricted to the named signatory. An explicitly named seat also needs current tenant membership and a provisioned, active agreement, and receives only the entitlement summary. Existing agreement hashes remain valid and agreements without named seats grant access only to their signatory. Route tests check unrelated members, named seats and signatories. The preceding terminal-refund implementation passed [main CI](https://github.com/MketyDigital/mksaas/actions/runs/49980069492).

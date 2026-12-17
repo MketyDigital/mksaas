@@ -10,7 +10,7 @@ import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { allocateVerifiedContractPayment, recordVerifiedProductContractRefund, startProductContractCheckout } from './payment';
 import { createProductContractService } from './service';
-import { normalizeProductTerms } from './terms';
+import { normalizeProductTerms, studioContractRole } from './terms';
 
 const now = new Date('2026-09-17T00:00:00Z');
 const terms = {
@@ -24,6 +24,17 @@ it('pins deterministic terms and rejects malformed or inconsistent funding', () 
   expect(normalizeProductTerms(terms).hash).toBe(normalizeProductTerms({ ...terms, capabilities: ['analysis', 'render', 'render'] }).hash);
   expect(() => normalizeProductTerms({ ...terms, commitmentMinor: 'invalid' })).toThrow();
   expect(() => normalizeProductTerms({ ...terms, fundingMode: 'full_period' })).toThrow();
+});
+
+it('grants agreement rights only to named subjects and preserves older terms hashes', () => {
+  const original = normalizeProductTerms(terms);
+  const members = normalizeProductTerms({ ...terms, memberSubjects: ['seat-b', 'seat-a', 'seat-b'] });
+  expect(members.hash).toBe(normalizeProductTerms({ ...terms, memberSubjects: ['seat-a', 'seat-b'] }).hash);
+  expect(members.hash).not.toBe(original.hash);
+  expect(studioContractRole(original.terms, 'seat-a')).toBeNull();
+  expect(studioContractRole(members.terms, 'seat-a')).toBe('member');
+  expect(studioContractRole(members.terms, 'subject')).toBe('signatory');
+  expect(studioContractRole(members.terms, 'other-tenant-member')).toBeNull();
 });
 
 it('isolates product contracts and applies paid allowances exactly once under concurrency', async () => {

@@ -6,6 +6,7 @@ import { createNowPaymentsBillingAdapter } from '@/features/billing/gateways/now
 import { startProductContractCheckout } from '@/features/product-contracts/server/payment';
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { studioCookie, studioOrigin } from '@/features/product-contracts/server/studio-identity';
+import { productTerms, studioContractRole } from '@/features/product-contracts/server/terms';
 import { withRequestDatabase } from '@/shared/db/request';
 import { externalIdentities, productContracts, productEngagements, tenantMemberships } from '@/shared/db/schema';
 import { getSessionByToken } from '@/shared/lib/auth/repository';
@@ -33,11 +34,16 @@ async function access(request: NextRequest, input: z.infer<typeof query>, operat
       .where(and(eq(productEngagements.id, input.engagementId), eq(productEngagements.productKey, 'studio'), eq(productContracts.id, input.contractId))).limit(2);
     const [row] = rows;
     if (rows.length !== 1 || !row || row.contract.status === 'draft') return unavailable();
+    const terms = productTerms.parse(row.contract.terms);
+    const role = studioContractRole(terms, row.subject);
+    if (!role || (role !== 'signatory' && operation)) return unavailable();
     const scope = { tenantId: row.engagement.tenantId, engagementId: row.engagement.id, productKey: 'studio' as const };
     const service = createProductContractService(database);
     if (!operation) {
+      const entitlement = await service.access(scope, input.contractId);
+      if (role === 'member') return entitlement ? Response.json({ entitlement }, { headers }) : unavailable();
       return Response.json({ version: row.contract.version, termsHash: row.contract.termsSha256,
-        status: row.contract.status, terms: row.contract.terms, entitlement: await service.access(scope, input.contractId) }, { headers });
+        status: row.contract.status, terms, entitlement }, { headers });
     }
     try {
       if (operation.operation === 'checkout') {

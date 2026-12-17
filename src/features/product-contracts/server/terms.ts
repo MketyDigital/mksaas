@@ -8,6 +8,7 @@ export const productTerms = z.strictObject({
   legalVersion: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),
   parties: text,
   signatorySubject: z.string().min(1).max(255),
+  memberSubjects: z.array(z.string().min(1).max(255)).max(250).optional(),
   startsAt: z.iso.datetime(),
   endsAt: z.iso.datetime(),
   currency: z.enum(['USD', 'NGN']),
@@ -34,5 +35,11 @@ export const productTerms = z.strictObject({
 export function normalizeProductTerms(input: unknown) {
   const terms = productTerms.parse(input);
   terms.capabilities = [...new Set(terms.capabilities)].sort();
+  if (terms.memberSubjects) terms.memberSubjects = [...new Set(terms.memberSubjects)].sort();
   return { terms, hash: createHash('sha256').update(JSON.stringify(terms)).digest('hex') };
+}
+
+export function studioContractRole(terms: z.infer<typeof productTerms>, subject: string) {
+  if (subject === terms.signatorySubject) return 'signatory';
+  return terms.memberSubjects?.includes(subject) ? 'member' : null;
 }
