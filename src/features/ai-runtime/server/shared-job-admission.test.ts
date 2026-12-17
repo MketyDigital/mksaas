@@ -1,9 +1,12 @@
 /** @jest-environment node */
 import { PGlite } from '@electric-sql/pglite';
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { readFileSync } from 'node:fs';
 
+import { releaseAiCredits } from '@/features/usage-credits/server/ai-reservation-service';
 import type { Database } from '@/shared/db';
+import { getRequestDatabaseContext } from '@/shared/db/request-context';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 
 import {
@@ -13,13 +16,15 @@ import {
 } from './commercial-admission';
 import { assertEnterpriseAiManagedCostEnvelope } from './enterprise-cost-envelope';
 import { createSharedJobCreditReservation, recoverSharedJobAccounting } from './shared-job-admission';
+import { createSharedJobWorker } from './shared-job-worker';
 
 let mockDb: Database;
 jest.mock('@/shared/db/cloudflare', () => ({
   get db() {
-    return mockDb;
+    return getRequestDatabaseContext<Database>() ?? mockDb;
   },
 }));
+jest.mock('@/features/usage-credits/server/ai-reservation-service', () => ({ releaseAiCredits: jest.fn() }));
 jest.mock('@/shared/db/request', () => ({ withRequestDatabase: (work: () => unknown) => work() }));
 jest.mock('./enterprise-cost-envelope', () => ({ assertEnterpriseAiManagedCostEnvelope: jest.fn() }));
 jest.mock('./commercial-admission', () => ({
@@ -51,6 +56,9 @@ it('permits one commercial claim and records usage before attempting settlement'
       CREATE TABLE saas_template.ai_credit_reservations (
         id uuid PRIMARY KEY, request_id uuid, tenant_id uuid, project_id uuid, idempotency_key text
       );
+      CREATE TABLE saas_template.ai_budget_reservations (
+        tenant_id uuid, idempotency_key text, request_id uuid, credit_reservation_id uuid
+      );
     `);
     await pg.exec(readFileSync('src/shared/db/migrations/0054_shared_gpu_slots.sql', 'utf8'));
     const job = {
@@ -73,12 +81,13 @@ it('permits one commercial claim and records usage before attempting settlement'
         new Date(job.state.expiresAt),
       ],
     );
-    const creditIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    const creditIds = Array.from({ length: 6 }, () => crypto.randomUUID());
     jest.mocked(admitAiCommercialRequest).mockImplementation(async (input) => {
       const id = creditIds[jest.mocked(admitAiCommercialRequest).mock.calls.length - 1];
-      await pg.query('INSERT INTO saas_template.ai_credit_reservations VALUES ($1,$2,$3,$4,$5)', [
-        id, input.requestId, input.tenantId, input.projectId, input.idempotencyKey,
-      ]);
+      await getRequestDatabaseContext<Database>()!.execute(sql`
+        INSERT INTO saas_template.ai_credit_reservations
+        VALUES (${id},${input.requestId},${input.tenantId},${input.projectId},${input.idempotencyKey})
+      `);
       return { creditReservation: { id }, budgetReservations: [] } as never;
     });
     jest.mocked(settleAiCommercialRequest).mockRejectedValue(new Error('Settlement unavailable'));
@@ -94,6 +103,7 @@ it('permits one commercial claim and records usage before attempting settlement'
       Extract<JobHandlerRegistration, { reserve: unknown }>['reserve']
     >;
     const hold = await reserve(...args);
+    expect(await hold!.beginDispatch!(args[2])).toBe(true);
     await expect(reserve(...args)).rejects.toThrow('already has a commercial claim');
     expect(admitAiCommercialRequest).toHaveBeenCalledTimes(1);
     expect(assertEnterpriseAiManagedCostEnvelope).toHaveBeenCalledWith(
@@ -132,7 +142,8 @@ it('permits one commercial claim and records usage before attempting settlement'
       job.id,
     ]);
     const lostHold = await reserve(lostAttempt as (typeof args)[0], args[1], args[2]);
-    expect(lostHold).toBeTruthy();
+    expect(await lostHold!.beginDispatch!(args[2])).toBe(true);
+    await expect(lostHold!.beginDispatch!(args[2])).rejects.toThrow('dispatch is already claimed');
     const policy = { maxAttempts: 5, leaseMs: 60_000, retryDelayMs: 1_000 };
     expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
     await pg.query('UPDATE saas_template.shared_jobs SET state = $1, lease_until = $2 WHERE id = $3', [
@@ -186,6 +197,72 @@ it('permits one commercial claim and records usage before attempting settlement'
       { status: 'released', error_code: null },
       { status: 'completed', error_code: null },
     ]);
+
+    async function startAttempt(attempts: number) {
+      const expiresAt = Date.now() + 60_000;
+      const state = { ...job.state, attempts, expiresAt, token: crypto.randomUUID() };
+      await pg.query('UPDATE saas_template.shared_jobs SET state = $1, lease_until = $2 WHERE id = $3', [
+        JSON.stringify(state), new Date(expiresAt), job.id,
+      ]);
+      const pendingHold = await reserve({ ...job, state } as (typeof args)[0], args[1], args[2]);
+      return { state, pendingHold: pendingHold! };
+    }
+    async function expire(state: typeof job.state) {
+      await pg.query('UPDATE saas_template.shared_jobs SET state = $1, lease_until = $2 WHERE id = $3', [
+        JSON.stringify({ ...state, expiresAt: 0 }), new Date(0), job.id,
+      ]);
+    }
+    const undispatched = await startAttempt(4);
+    await expire(undispatched.state);
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 1, accountingRequests: 1, finalizedJobs: 1 });
+    expect(releaseAiCredits).toHaveBeenCalledWith({
+      tenantId: job.tenantId, reservationId: creditIds[3], reason: 'shared_job_not_dispatched',
+    });
+    expect(await undispatched.pendingHold.beginDispatch!(args[2])).toBe(false);
+
+    const interrupted = await startAttempt(5);
+    expect(await interrupted.pendingHold.beginDispatch!(args[2])).toBe(true);
+    await pg.query(
+      `UPDATE saas_template.ai_requests SET provider_cost_metadata = provider_cost_metadata || '{"reservedProviderCostUsdMicros":"200"}'
+       WHERE idempotency_key = $1`,
+      [`shared-job:${job.id}:5`],
+    );
+    await expire(interrupted.state);
+    const lookup = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+      status: 'completed', actualCredits: 5n, providerCostUsdMicros: 140n,
+    });
+    const providers = new Map([['studio:render-v1:fixture', lookup]]);
+    const worker = createSharedJobWorker({
+      lease: policy, statusLookups: providers, handlers: new Map(), queue: { enqueue: jest.fn() },
+    });
+    expect(await worker.recover()).toEqual({
+      expiredJobs: 1, accountingRequests: 1, finalizedJobs: 0,
+    });
+    jest.mocked(settleAiCommercialRequest).mockResolvedValueOnce(undefined);
+    expect(await worker.recover()).toEqual({
+      expiredJobs: 0, accountingRequests: 0, finalizedJobs: 1,
+    });
+    expect(lookup).toHaveBeenLastCalledWith({
+      tenantId: job.tenantId, projectId: job.projectId, product: 'studio', operation: 'render-v1',
+      providerKey: 'fixture', nativeModel: 'fixture', pricingVersion: 'v1', attemptKey: `shared-job:${job.id}:5`,
+    }, expect.any(AbortSignal));
+    await expect(worker.consume({ version: 1, jobId: job.id }, args[2])).resolves.toBe('already-handled');
+    await expect(worker.relay()).resolves.toEqual({ attempted: 0, sent: 0 });
+
+    const funded = await startAttempt(6);
+    await pg.query(
+      `INSERT INTO saas_template.ai_budget_reservations
+       SELECT tenant_id, idempotency_key, request_id, id FROM saas_template.ai_credit_reservations WHERE id = $1`,
+      [creditIds[5]],
+    );
+    await expire(funded.state);
+    jest.mocked(releaseAiCommercialRequest).mockRejectedValueOnce(new Error('Budget unavailable'));
+    expect(await worker.recover()).toEqual({ expiredJobs: 1, accountingRequests: 1, finalizedJobs: 0 });
+    expect(await worker.recover()).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 1 });
+    expect(releaseAiCommercialRequest).toHaveBeenLastCalledWith({
+      admission: { tenantId: job.tenantId, idempotencyKey: `shared-job:${job.id}:6`, creditReservation: { id: creditIds[5] } },
+      reason: 'shared_job_not_dispatched',
+    });
   } finally {
     await pg.close();
   }

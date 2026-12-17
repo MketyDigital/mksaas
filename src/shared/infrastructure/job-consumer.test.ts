@@ -115,6 +115,25 @@ it('does not dispatch a paid job without a hold or after cancellation during res
   expect(execute).not.toHaveBeenCalled();
 });
 
+it('releases a paid hold when the dispatch claim is denied before execution', async () => {
+  const { message, claim, settle } = fixture(jest.fn());
+  const hold = {
+    beginDispatch: jest.fn().mockResolvedValue(false),
+    release: jest.fn().mockResolvedValue(undefined),
+    settle: jest.fn(),
+    reconcile: jest.fn(),
+  };
+  const execute = jest.fn();
+  const consume = createJobConsumer({ claim, settle }, new Map([['studio:render-v1', {
+    reserve: async () => hold,
+    execute,
+  }]]));
+  await consume(message, new AbortController().signal);
+  expect(execute).not.toHaveBeenCalled();
+  expect(hold.release).toHaveBeenCalledTimes(1);
+  expect(settle).toHaveBeenCalledWith(message.jobId, 'lease-a', 'not-dispatched');
+});
+
 it('retains the commercial hold and GPU slot when accounting cannot settle', async () => {
   const { message, claim, settle } = fixture(jest.fn());
   const reserveGpu = jest.fn().mockResolvedValue('reserved');

@@ -19,6 +19,7 @@ type MeasuredOutcome = { status: 'completed' | 'failed'; actualCredits: bigint; 
 type PaidOutcome = MeasuredOutcome | { status: 'not-dispatched' | 'unknown' };
 
 interface JobCreditHold {
+  beginDispatch?(signal: AbortSignal): Promise<boolean>;
   settle(outcome: MeasuredOutcome): Promise<void>;
   release(): Promise<void>;
   reconcile(knownOutcome?: MeasuredOutcome): Promise<void>;
@@ -52,7 +53,8 @@ async function runPaidJob(
   if (!hold) return 'not-dispatched';
   let knownOutcome: MeasuredOutcome | undefined;
   try {
-    const result = signal.aborted
+    const ready = !signal.aborted && (!hold.beginDispatch || await hold.beginDispatch(signal));
+    const result = !ready || signal.aborted
       ? { status: 'not-dispatched' as const }
       : await registration.execute(job, signal, inputs);
     if (result.status === 'not-dispatched') {
