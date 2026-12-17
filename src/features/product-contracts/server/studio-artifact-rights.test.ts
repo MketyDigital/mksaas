@@ -7,6 +7,7 @@ import { derivedResultKey, planMediaDerivation } from '@/shared/infrastructure/m
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { createStudioArtifactRightsService } from './studio-artifact-rights';
+import { readStudioRetentionOverview } from './studio-retention-overview';
 
 it('requires an explicit ready revision grant and denies expired, mismatched or revoked rights', async () => {
   const fixture = await enterprisePostgres([productEngagements, productContracts, productContractUsage, privateArtifactRevisions, sharedJobs]);
@@ -75,6 +76,13 @@ it('requires an explicit ready revision grant and denies expired, mismatched or 
     const derivedUse = { ...use, artifactId: derived.artifactId };
     await expect(service.canUse(derivedUse, now)).resolves.toBe(false);
     await expect(service.canReuseDerived(derivedUse, lineage, now)).resolves.toBe(true);
+    expect(await readStudioRetentionOverview(database, now)).toEqual({
+      totalRevisions: '2', unreviewedRevisions: '1', derivedRevisions: '1', directRetentionReview: '0',
+      revokedGrants: '0', expiredRightsGrants: '0',
+    });
+    expect(await readStudioRetentionOverview(database, new Date('2026-12-21T00:00:00Z'))).toMatchObject({
+      directRetentionReview: '1', expiredRightsGrants: '1',
+    });
     await expect(service.canReuseDerived(derivedUse, { ...lineage, profile: { ...profile, reusePolicySha256: 'a'.repeat(64) } }, now)).resolves.toBe(false);
     await expect(service.canReuseDerived(derivedUse, lineage, new Date(grant.retainUntil))).resolves.toBe(false);
     await database.update(sharedJobs).set({ state: { status: 'reconcile', attempts: 1 } }).where(eq(sharedJobs.id, job.id));
@@ -85,6 +93,7 @@ it('requires an explicit ready revision grant and denies expired, mismatched or 
     await database.update(privateArtifactRevisions).set({ readyAt: now }).where(eq(privateArtifactRevisions.artifactId, artifact.artifactId));
     await service.revoke(contract, 'ops', { contractId: agreement.id, artifactId: artifact.artifactId, projectId }, now);
     await expect(service.canReuseDerived(derivedUse, lineage, now)).resolves.toBe(false);
+    expect(await readStudioRetentionOverview(database, now)).toMatchObject({ revokedGrants: '1', directRetentionReview: '0' });
     await expect(service.canUse(use, now)).resolves.toBe(false);
     await expect(service.approve(contract, 'ops', grant, now)).rejects.toThrow('already exists');
   } finally {

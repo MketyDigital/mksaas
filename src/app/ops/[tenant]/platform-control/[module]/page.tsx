@@ -29,6 +29,7 @@ import { getPublishedAppExperience , getPublishedControlCenterModule } from '@/f
 import { PlatformContentDraftForm } from '@/features/platform-content/components/admin/PlatformContentDraftForm';
 import { requirePlatformControlAccess } from '@/features/platform-content/server/authorization';
 import { getEditorialDraft } from '@/features/platform-content/server/editorial-drafts';
+import { readStudioRetentionOverview } from '@/features/product-contracts/server/studio-retention-overview';
 import { grantManualTenantCredits } from '@/features/usage-credits/server/admin-actions';
 import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
@@ -138,6 +139,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let mailOperations = null;
   let aiCommercialOverview = null;
   let sharedCapabilityCosts = null;
+  let studioRetention = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -176,11 +178,12 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
       withAdminTimeout(readSharedCapabilityCostOverview(db), null),
+      withAdminTimeout(readStudioRetentionOverview(db), null),
     ]);
   }
 
@@ -317,6 +320,32 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
             )}
             <p className="mt-4 text-sm text-muted-foreground">
               Supplier reconciliation, period filters, alerts and resource allocation telemetry are pending.
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Studio media retention review</CardTitle>
+            <CardDescription>Rights and retention review only. No automatic deletion or storage mutation.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {studioRetention ? (
+              <div className="grid gap-2 text-sm md:grid-cols-2">
+                <p>Indexed revisions: {studioRetention.totalRevisions}</p>
+                <p>Without direct grant: {studioRetention.unreviewedRevisions}</p>
+                <p>Derived revisions (separate lineage review): {studioRetention.derivedRevisions}</p>
+                <p>Direct retention deadlines elapsed: {studioRetention.directRetentionReview}</p>
+                <p>Revoked grants: {studioRetention.revokedGrants}</p>
+                <p>Expired rights grants: {studioRetention.expiredRightsGrants}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Retention review unavailable.</p>
+            )}
+            <p className="mt-4 text-sm text-muted-foreground">
+              Review all agreement grants, legal retention, job references and storage lifecycle before approving deletion.
             </p>
           </CardContent>
         </Card>
