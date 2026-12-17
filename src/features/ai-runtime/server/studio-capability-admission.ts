@@ -6,7 +6,7 @@ import type { CapabilityRoute, SharedCapabilityRequest } from '../providers/capa
 import type { executeScopedCapability } from '../providers/capability-runtime';
 
 type Admit = Parameters<typeof executeScopedCapability>[0]['admit'];
-type Ledger = Pick<ReturnType<typeof createProductContractService>, 'reserve' | 'settleUsage'>;
+type Ledger = Pick<ReturnType<typeof createProductContractService>, 'reserve' | 'settleUsage' | 'recordCapabilityReceipt' | 'settleRecordedCapability'>;
 
 // Rates must come from a trusted, approved server-side policy, never a request.
 // All amounts are in the contract currency's minor units. Each meter is bounded.
@@ -63,6 +63,13 @@ export function createStudioCapabilityAdmission(input: {
     ])).digest('hex');
     const hold = await input.ledger.reserve(
       input.contract, input.contractId, key, request.capability, reserved, new Date(), selected.rateVersion,
+      {
+        projectId: scope.projectId, rateVersion: selected.rateVersion,
+        routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,
+        meters: [...meters].map(([meter, rate]) => ({
+          meter, maxQuantity: rate.maxQuantity.toString(), minorPerUnit: rate.minorPerUnit.toString(),
+        })),
+      },
     );
     if (!hold.created) throw new Error('Studio capability was already claimed.');
     return {
@@ -71,22 +78,9 @@ export function createStudioCapabilityAdmission(input: {
         if (hold.rateVersion !== selected.rateVersion ||
           receipt.routeId !== route.id || receipt.provider !== route.provider ||
           receipt.deployment !== route.deployment || receipt.version !== route.version ||
-          result.output.capability !== request.capability ||
-          receipt.usage.status !== 'reported') throw new Error('Studio capability usage requires reconciliation.');
-        const seen = new Set<string>();
-        let actual = 0n;
-        for (const { meter, quantity } of receipt.usage.units) {
-          const price = meters.get(meter);
-          if (!price || seen.has(meter) || !/^(0|[1-9][0-9]{0,15})$/.test(quantity)) {
-            throw new Error('Studio capability meter requires reconciliation.');
-          }
-          const count = BigInt(quantity);
-          if (count > price.maxQuantity) throw new Error('Studio capability exceeded its reservation.');
-          seen.add(meter);
-          actual += count * price.minorPerUnit;
-        }
-        if (seen.size !== meters.size || actual > reserved) throw new Error('Studio capability usage is incomplete.');
-        await input.ledger.settleUsage(input.contract, input.contractId, key, { status: 'measured', actualMinor: actual });
+          result.output.capability !== request.capability) throw new Error('Studio capability receipt requires reconciliation.');
+        await input.ledger.recordCapabilityReceipt(input.contract, input.contractId, key, receipt);
+        await input.ledger.settleRecordedCapability(input.contract, input.contractId, key);
       },
       async reconcile({ dispatched }) {
         await input.ledger.settleUsage(input.contract, input.contractId, key, {

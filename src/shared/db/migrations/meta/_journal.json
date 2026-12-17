@@ -393,6 +393,13 @@
       "when": 1797479399025,
       "tag": "0055_product_contracts",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797494400000,
+      "tag": "0056_product_capability_evidence",
+      "breakpoints": true
     }
   ]
 }

@@ -42,6 +42,7 @@ it('isolates product contracts and applies paid allowances exactly once under co
   try {
     const { database } = fixture;
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0055_product_contracts.sql', 'utf8'));
+    await fixture.client.exec(readFileSync('src/shared/db/migrations/0056_product_capability_evidence.sql', 'utf8'));
     const service = createProductContractService(database);
     const tenant = crypto.randomUUID();
     const studio = await service.openEngagement(tenant, 'studio', 'project');
@@ -89,6 +90,22 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await service.settleUsage(studio, first.id, request, { status: 'measured', actualMinor: 100n });
     await service.settleUsage(studio, first.id, request, { status: 'measured', actualMinor: 100n });
     await expect(service.reserve(studio, first.id, 'three', 'render', 200n, now)).resolves.toEqual({ created: true, rateVersion: 'r1' });
+    const identity = { routeId: 'route-a', provider: 'test', deployment: 'model-a', version: 'v1' };
+    const price = { ...identity, projectId: 'project-a', rateVersion: 'r1',
+      meters: [{ meter: 'requests', maxQuantity: '2', minorPerUnit: '10' }] };
+    const evidence = { ...identity, usage: { status: 'reported', units: [{ meter: 'requests', quantity: '1' }] } };
+    await service.reserve(studio, first.id, 'priced', 'render', 20n, now, 'r1', price);
+    await expect(service.settleUsage(studio, first.id, 'priced', { status: 'measured', actualMinor: 10n })).rejects.toThrow('recorded evidence');
+    await service.recordCapabilityReceipt(studio, first.id, 'priced', evidence);
+    await expect(service.settleUsage(studio, first.id, 'priced', { status: 'not-dispatched' })).rejects.toThrow('recorded evidence');
+    await expect(service.recordCapabilityReceipt(studio, first.id, 'priced', { ...evidence, usage: { status: 'unknown' } })).rejects.toThrow('Conflicting');
+    await expect(service.recordCapabilityReceipt(enterprise, first.id, 'priced', evidence)).rejects.toThrow('unavailable');
+    // New service instance simulates a restart after evidence was committed.
+    const recovered = createProductContractService(database);
+    await recovered.settleRecordedCapability(studio, first.id, 'priced');
+    await recovered.settleRecordedCapability(studio, first.id, 'priced');
+    const stored = await database.query.productContractUsage.findFirst({ where: eq(schema.productContractUsage.requestKey, 'priced') });
+    expect(stored).toMatchObject({ status: 'settled', actualMinor: 10n, pricingSnapshot: price, providerReceipt: evidence });
     const amendment = await service.draft(studio, 'operator', { ...terms, rateVersion: 'r2' });
     await service.offer(studio, amendment.id, 'operator', now);
     await expect(service.provision(studio, amendment.id, 'operator', now)).rejects.toThrow('funded');

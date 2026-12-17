@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { calculateCapabilityCharge } from '@/features/product-contracts/server/capability-accounting';
+
 import type { SharedCapabilityAdapter, SharedCapabilityRequest, SharedCapabilityResult } from '../providers/capability-contracts';
 import { executeScopedCapability } from '../providers/capability-runtime';
 import { createStudioCapabilityAdmission } from './studio-capability-admission';
@@ -12,7 +14,15 @@ const route = {
 const receipt = { routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version };
 const contract = { tenantId: scope.tenantId, productKey: 'studio' as const, engagementId: 'engagement-a' };
 function fixture(usage: SharedCapabilityResult['receipt']['usage']) {
-  const ledger = { reserve: jest.fn().mockResolvedValue({ created: true, rateVersion: 'r1' }), settleUsage: jest.fn().mockResolvedValue(undefined) };
+  let evidence: unknown;
+  const ledger = {
+    reserve: jest.fn().mockResolvedValue({ created: true, rateVersion: 'r1' }),
+    settleUsage: jest.fn().mockResolvedValue(undefined),
+    recordCapabilityReceipt: jest.fn(async (_scope, _id, _key, value: unknown) => { evidence = value; }),
+    settleRecordedCapability: jest.fn(async () => {
+      calculateCapabilityCharge(ledger.reserve.mock.calls[0][7], evidence);
+    }),
+  };
   const execute = jest.fn().mockResolvedValue({ output: { capability: 'web-search', results: [] }, receipt: { ...receipt, usage } });
   const adapter: SharedCapabilityAdapter = { route, execute };
   const price = jest.fn().mockResolvedValue({
@@ -26,9 +36,11 @@ function fixture(usage: SharedCapabilityResult['receipt']['usage']) {
 it('reserves the pinned contract rate before dispatch and settles measured usage', async () => {
   const f = fixture({ status: 'reported', units: [{ meter: 'requests', quantity: '1' }] });
   await executeScopedCapability(f.input);
-  expect(f.ledger.reserve).toHaveBeenCalledWith(contract, 'contract-a', expect.stringMatching(/^capability:/), 'web-search', 6n, expect.any(Date), 'r1');
+  expect(f.ledger.reserve).toHaveBeenCalledWith(contract, 'contract-a', expect.stringMatching(/^capability:/), 'web-search', 6n, expect.any(Date), 'r1', expect.objectContaining({ rateVersion: 'r1', projectId: scope.projectId }));
   expect(f.ledger.reserve.mock.invocationCallOrder[0]).toBeLessThan(f.execute.mock.invocationCallOrder[0]);
-  expect(f.ledger.settleUsage).toHaveBeenCalledWith(contract, 'contract-a', f.ledger.reserve.mock.calls[0][2], { status: 'measured', actualMinor: 3n });
+  expect(f.ledger.recordCapabilityReceipt).toHaveBeenCalledWith(contract, 'contract-a', f.ledger.reserve.mock.calls[0][2], expect.objectContaining(receipt));
+  expect(f.ledger.settleRecordedCapability).toHaveBeenCalledWith(contract, 'contract-a', f.ledger.reserve.mock.calls[0][2]);
+  expect(f.ledger.recordCapabilityReceipt.mock.invocationCallOrder[0]).toBeLessThan(f.ledger.settleRecordedCapability.mock.invocationCallOrder[0]);
 });
 it('never dispatches a duplicate or unpriced request', async () => {
   const f = fixture({ status: 'unknown' });
@@ -54,4 +66,15 @@ it('refuses a mismatched project before spending', async () => {
   await expect(executeScopedCapability({ ...f.input, scope: { ...scope, projectId: 'other' } })).rejects.toThrow('outside');
   expect(f.ledger.reserve).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
+});
+
+it('keeps a verified receipt when settlement fails without dispatching again', async () => {
+  const f = fixture({ status: 'reported', units: [{ meter: 'requests', quantity: '1' }] });
+  f.ledger.settleRecordedCapability.mockRejectedValueOnce(new Error('Interrupted settlement'));
+  await expect(executeScopedCapability(f.input)).rejects.toThrow('Interrupted settlement');
+  expect(f.ledger.recordCapabilityReceipt).toHaveBeenCalledTimes(1);
+  expect(f.ledger.settleUsage).toHaveBeenCalledWith(contract, 'contract-a', expect.any(String), { status: 'unknown' });
+  f.ledger.reserve.mockResolvedValueOnce({ created: false, rateVersion: 'r1' });
+  await expect(executeScopedCapability(f.input)).rejects.toThrow('already claimed');
+  expect(f.execute).toHaveBeenCalledTimes(1);
 });

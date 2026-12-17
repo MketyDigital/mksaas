@@ -7,6 +7,12 @@ import {
   productContractFunding, productContracts, productContractUsage, productEngagements,
 } from '@/shared/db/schema';
 
+import {
+  assertCapabilityReceiptIdentity,
+  calculateCapabilityCharge,
+  normalizeCapabilityPrice,
+  normalizeCapabilityReceipt,
+} from './capability-accounting';
 import { normalizeProductTerms, productTerms } from './terms';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -192,18 +198,25 @@ export function createProductContractService(database: Pick<Database, 'transacti
           rateVersion: terms.rateVersion, endsAt: row.endsAt };
       });
     },
-    reserve(scope: ContractScope, contractId: string, requestKey: string, capability: string, reservedMinor: bigint, now = new Date(), expectedRateVersion?: string) {
+    reserve(scope: ContractScope, contractId: string, requestKey: string, capability: string, reservedMinor: bigint, now = new Date(), expectedRateVersion?: string, pricingSnapshot?: unknown) {
       return database.transaction(async (tx) => {
         const row = await read(tx, scope, contractId);
         const terms = productTerms.parse(row.terms);
         if (row.status !== 'active' || row.startsAt > now || row.endsAt <= now || !terms.capabilities.includes(capability) ||
           !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestKey) || reservedMinor <= 0n) throw new Error('Contract work unavailable.');
         if (expectedRateVersion !== undefined && terms.rateVersion !== expectedRateVersion) throw new Error('Contract rate version mismatch.');
+        const pricing = pricingSnapshot === undefined ? null : normalizeCapabilityPrice(pricingSnapshot);
+        if (pricing && (scope.productKey !== 'studio' || pricing.price.rateVersion !== terms.rateVersion ||
+            pricing.reserved !== reservedMinor)) throw new Error('Contract capability price mismatch.');
         const [existing] = await tx.select().from(productContractUsage).where(and(
           eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, requestKey),
         ));
         if (existing) {
-          if (existing.reservedMinor !== reservedMinor || existing.capability !== capability) throw new Error('Reservation conflict.');
+          if (existing.reservedMinor !== reservedMinor || existing.capability !== capability ||
+              (existing.pricingSnapshot === null) !== (pricing === null) ||
+              (pricing && JSON.stringify(normalizeCapabilityPrice(existing.pricingSnapshot).price) !== JSON.stringify(pricing.price))) {
+            throw new Error('Reservation conflict.');
+          }
           return { created: false, rateVersion: terms.rateVersion };
         }
         const [usage] = await tx.select({ total: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
@@ -213,8 +226,42 @@ export function createProductContractService(database: Pick<Database, 'transacti
         if (next > BigInt(terms.spendingLimitMinor) || next > await funded(tx, contractId) - BigInt(terms.serviceFeeMinor)) {
           throw new Error('Contract allowance exhausted.');
         }
-        await tx.insert(productContractUsage).values({ contractId, requestKey, capability, reservedMinor });
+        await tx.insert(productContractUsage).values({ contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null });
         return { created: true, rateVersion: terms.rateVersion };
+      });
+    },
+    /** Save sanitized provider evidence before attempting settlement. A conflicting receipt cannot overwrite it. */
+    recordCapabilityReceipt(scope: ContractScope, contractId: string, requestKey: string, value: unknown) {
+      return database.transaction(async (tx) => {
+        const row = await read(tx, scope, contractId);
+        const where = and(eq(productContractUsage.contractId, row.id), eq(productContractUsage.requestKey, requestKey));
+        const [hold] = await tx.select().from(productContractUsage).where(where);
+        if (!hold || !hold.pricingSnapshot || hold.status === 'released') throw new Error('Capability hold unavailable.');
+        const { price } = normalizeCapabilityPrice(hold.pricingSnapshot);
+        const receipt = normalizeCapabilityReceipt(value);
+        assertCapabilityReceiptIdentity(price, receipt);
+        if (hold.providerReceipt !== null) {
+          if (JSON.stringify(normalizeCapabilityReceipt(hold.providerReceipt)) !== JSON.stringify(receipt)) {
+            throw new Error('Conflicting capability receipt requires review.');
+          }
+          return;
+        }
+        if (hold.status !== 'held') throw new Error('Capability hold unavailable.');
+        await tx.update(productContractUsage).set({ providerReceipt: receipt }).where(where);
+      });
+    },
+    /** Trusted recovery entry point: no provider call and no current-rate lookup. */
+    settleRecordedCapability(scope: ContractScope, contractId: string, requestKey: string) {
+      return database.transaction(async (tx) => {
+        const row = await read(tx, scope, contractId);
+        const where = and(eq(productContractUsage.contractId, row.id), eq(productContractUsage.requestKey, requestKey));
+        const [hold] = await tx.select().from(productContractUsage).where(where);
+        if (!hold || !hold.pricingSnapshot || !hold.providerReceipt) throw new Error('Capability evidence unavailable.');
+        const { actual, reserved } = calculateCapabilityCharge(hold.pricingSnapshot, hold.providerReceipt);
+        if (reserved !== hold.reservedMinor) throw new Error('Capability reservation mismatch.');
+        if (hold.status === 'settled' && hold.actualMinor === actual) return;
+        if (hold.status !== 'held') throw new Error('Capability hold requires review.');
+        await tx.update(productContractUsage).set({ status: 'settled', actualMinor: actual }).where(where);
       });
     },
     settleUsage(scope: ContractScope, contractId: string, requestKey: string,
@@ -225,6 +272,9 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const [hold] = await tx.select().from(productContractUsage).where(where);
         if (!hold) throw new Error('Contract reservation unavailable.');
         if (outcome.status === 'unknown') return;
+        if (hold.pricingSnapshot !== null && (outcome.status === 'measured' || hold.providerReceipt !== null)) {
+          throw new Error('Priced capability must settle from recorded evidence.');
+        }
         const actualMinor = outcome.status === 'measured' ? outcome.actualMinor : 0n;
         const status = outcome.status === 'measured' ? 'settled' : 'released';
         if (hold.status === status && hold.actualMinor === actualMinor) return;
