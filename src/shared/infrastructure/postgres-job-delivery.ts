@@ -66,6 +66,19 @@ export function createPostgresJobDelivery(
   }
 
   return {
+    /** Scoped read-only lookup; does not create or dispatch a job. */
+    async findByRequest(input: JobAdmission) {
+      const { scope, operation, idempotencyKey, requestSha256 } = input;
+      const [job] = await db.select().from(jobs).where(and(
+        eq(jobs.tenantId, scope.tenantId),
+        eq(jobs.projectId, scope.projectId),
+        eq(jobs.product, scope.product),
+        eq(jobs.operation, operation),
+        eq(jobs.idempotencyKey, idempotencyKey),
+      )).limit(1);
+      if (job && job.requestSha256 !== requestSha256) throw new Error('Shared job request digest mismatch.');
+      return job ?? null;
+    },
     async submit(input: JobAdmission & { inputs?: unknown }) {
       const { scope, operation, idempotencyKey, requestSha256 } = input;
       if (

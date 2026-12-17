@@ -35,8 +35,18 @@ function descriptor(row: typeof revisions.$inferSelect): PrivateArtifact {
 /** Requires caller-authorized project scope and an existing request database context. */
 export function createPostgresArtifactIndex(
   db: IndexDatabase,
-): PrivateArtifactIndex & Pick<import('./private-artifact-uploads').PrivateArtifactUploadIndex, 'findUpload'> {
+): PrivateArtifactIndex & Pick<import('./private-artifact-uploads').PrivateArtifactUploadIndex, 'findUpload'> & {
+  findReadyByRequest(scope: ArtifactScope, requestKey: string, signal: AbortSignal): Promise<PrivateArtifact | null>;
+} {
   return {
+    async findReadyByRequest(scope: ArtifactScope, requestKey: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      const [row] = await db.select().from(revisions)
+        .where(and(scopeFilter(scope), eq(revisions.idempotencyKey, requestKey), isNotNull(revisions.readyAt)))
+        .limit(1);
+      signal.throwIfAborted();
+      return row ? descriptor(row) : null;
+    },
     async findUpload(scope, artifactId, signal) {
       signal.throwIfAborted();
       const [row] = await db

@@ -37,8 +37,11 @@ it('preserves one private revision across retries and exposes it only after veri
     expect(first.storage).toBe('azure-blob');
     expect(await index.findReady(scope, first.revision.artifactId, signal)).toBeNull();
     await expect(index.markReady({ ...first, sha256: 'b'.repeat(64) }, signal)).rejects.toThrow('unavailable');
+    expect(await index.findReadyByRequest(scope, scope.idempotencyKey, signal)).toBeNull();
     await index.markReady(first, signal);
     await index.markReady(first, signal);
+    expect(await index.findReadyByRequest(scope, scope.idempotencyKey, signal)).toEqual(first);
+    expect(await index.findReadyByRequest({ ...scope, product: 'ai-workspace' }, scope.idempotencyKey, signal)).toBeNull();
     expect(await index.findReady(scope, first.revision.artifactId, signal)).toEqual(first);
     expect(await index.findReady({ ...scope, product: 'ai-workspace' }, first.revision.artifactId, signal)).toBeNull();
     await expect(index.reserveOutput(scope, { ...metadata, byteLength: 6 }, signal)).rejects.toThrow('conflicts');
