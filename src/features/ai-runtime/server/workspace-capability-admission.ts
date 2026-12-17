@@ -105,7 +105,7 @@ export function createWorkspaceCapabilityAdmission(config: {
           id: requestId, tenantId, projectId, idempotencyKey, modelAlias: 'workspace-capability',
           providerKey: route.provider, nativeModel: route.deployment, reservedCredits: reserved,
           status: 'admitting', providerCostMetadata: {
-            meteringProduct: 'ai-workspace', price, inputBound: inputBound.toString(),
+            meteringProduct: 'ai-workspace', price, inputBound: inputBound.toString(), dispatchStarted: false,
             reservedProviderCostUsdMicros: providerReserved.toString(),
           },
         }).onConflictDoNothing({ target: [aiRequests.tenantId, aiRequests.idempotencyKey] }).returning({ id: aiRequests.id });
@@ -113,11 +113,18 @@ export function createWorkspaceCapabilityAdmission(config: {
       });
       let admission: Awaited<ReturnType<typeof admitAiCommercialRequest>> | undefined;
       try {
-        admission = await admitAiCommercialRequest({ tenantId, projectId, requestId, idempotencyKey, reservedCredits: reserved });
-        await db.update(aiRequests).set({ status: 'authorized', providerCostMetadata: metadata({
-          creditReservationId: admission.creditReservation.id,
-          budgetReservationIds: admission.budgetReservations.map(({ id }) => id),
-        }) }).where(where);
+        admission = await db.transaction(async (tx) => {
+          const [claim] = await tx.select({ id: aiRequests.id }).from(aiRequests)
+            .where(and(where, eq(aiRequests.status, 'admitting'))).for('update');
+          if (!claim) throw new Error('Workspace admission claim is unavailable.');
+          const hold = await runWithRequestDatabaseContext(tx, () =>
+            admitAiCommercialRequest({ tenantId, projectId, requestId, idempotencyKey, reservedCredits: reserved }));
+          await tx.update(aiRequests).set({ status: 'authorized', providerCostMetadata: metadata({
+            creditReservationId: hold.creditReservation.id,
+            budgetReservationIds: hold.budgetReservations.map(({ id }) => id),
+          }) }).where(where);
+          return hold;
+        });
         return admission;
       } catch (error) {
         const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
@@ -135,11 +142,18 @@ export function createWorkspaceCapabilityAdmission(config: {
         }
         await db.update(aiRequests).set({ status: released ? 'admission_denied' : 'reconciliation_required',
           completedAt: released ? new Date() : undefined,
-          errorCode: 'workspace_capability_admission_failed' }).where(where);
+          errorCode: 'workspace_capability_admission_failed' }).where(and(where, eq(aiRequests.status, 'admitting')));
         throw error;
       }
     });
     return {
+      beginDispatch: () => withRequestDatabase(async () => {
+        const [claim] = await db.update(aiRequests).set({ providerCostMetadata: metadata({ dispatchStarted: true }) })
+          .where(and(where, eq(aiRequests.status, 'authorized'),
+            sql`${aiRequests.providerCostMetadata}->'dispatchStarted' = 'false'::jsonb`))
+          .returning({ id: aiRequests.id });
+        if (!claim) throw new Error('Workspace dispatch claim is unavailable.');
+      }),
       complete: ({ receipt: value }) => withRequestDatabase(async () => {
         const receipt = normalizeCapabilityReceipt(value);
         assertCapabilityReceiptIdentity(price, receipt);
@@ -163,7 +177,8 @@ export function createWorkspaceCapabilityAdmission(config: {
       reconcile: ({ dispatched }) => withRequestDatabase(async () => {
         if (!dispatched) {
           await releaseAiCommercialRequest({ admission: held, reason: 'workspace_capability_not_dispatched' });
-          await db.update(aiRequests).set({ status: 'released', completedAt: new Date() }).where(where);
+          await db.update(aiRequests).set({ status: 'released', completedAt: new Date() })
+            .where(and(where, eq(aiRequests.status, 'authorized')));
           return;
         }
         await db.update(aiRequests).set({ status: 'reconciliation_required', errorCode: 'workspace_capability_unknown' })

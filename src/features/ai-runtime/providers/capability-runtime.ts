@@ -10,6 +10,7 @@ type Scope = SharedCapabilityRequest['scope'];
 type BillingMode = 'sponsored' | 'managed' | 'byok';
 
 interface CapabilityAdmission {
+  beginDispatch?(): Promise<void>;
   complete(result: SharedCapabilityResult): Promise<void>;
   reconcile(details: { dispatched: boolean; receipt?: SharedCapabilityResult['receipt'] }): Promise<void>;
 }
@@ -49,6 +50,8 @@ export async function executeScopedCapability(input: {
   let verifiedReceipt: SharedCapabilityResult['receipt'] | undefined;
   let result: SharedCapabilityResult;
   try {
+    signal.throwIfAborted();
+    await admission.beginDispatch?.();
     signal.throwIfAborted();
     dispatched = true;
     result = await adapter.execute(request, signal);

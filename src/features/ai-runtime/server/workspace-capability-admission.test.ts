@@ -2,10 +2,11 @@
 import { eq } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
-import { aiCreditReservations, aiRequests, projects } from '@/shared/db/schema';
+import { getRequestDatabaseContext } from '@/shared/db/request-context';
+import { aiBudgetReservations, aiCreditReservations, aiRequests, projects } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
-import { admitAiCommercialRequest, settleAiCommercialRequest } from './commercial-admission';
+import { admitAiCommercialRequest, releaseAiCommercialRequest, settleAiCommercialRequest } from './commercial-admission';
 import { createWorkspaceCapabilityAdmission } from './workspace-capability-admission';
 import { recoverWorkspaceCapabilityAccounting } from './workspace-capability-recovery';
 import { executeScopedCapability } from '../providers/capability-runtime';
@@ -21,7 +22,7 @@ jest.mock('./commercial-admission', () => ({
 }));
 
 it('admits the exact scoped route, charges measured native-search requests, and retains unknown evidence', async () => {
-  const fixture = await enterprisePostgres([projects, aiCreditReservations]);
+  const fixture = await enterprisePostgres([projects, aiCreditReservations, aiBudgetReservations]);
   try {
     mockDatabase = fixture.database;
     const tenantId = crypto.randomUUID();
@@ -32,7 +33,7 @@ it('admits the exact scoped route, charges measured native-search requests, and 
       enabled: true, allowedProducts: [scope.product], billingClass: 'azure-direct' as const, nativeSearch: true,
     };
     jest.mocked(admitAiCommercialRequest).mockImplementation(async (input) => {
-      const [creditReservation] = await mockDatabase.insert(aiCreditReservations).values({
+      const [creditReservation] = await getRequestDatabaseContext<Database>()!.insert(aiCreditReservations).values({
         tenantId, projectId: project.id, requestId: input.requestId, idempotencyKey: input.idempotencyKey,
         reservedCredits: input.reservedCredits, fingerprint: 'a'.repeat(64),
         expiresAt: new Date(Date.now() + 60_000),
@@ -94,13 +95,29 @@ it('admits the exact scoped route, charges measured native-search requests, and 
     await mockDatabase.update(aiRequests).set({ providerCostMetadata: {
       ...receiptOnly!.providerCostMetadata, creditReservationId: crypto.randomUUID(),
     } }).where(eq(aiRequests.id, receiptOnly!.id));
-    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 1 });
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 1, workspaceReleased: 0, workspaceFlagged: 0 });
     await mockDatabase.update(aiRequests).set({ providerCostMetadata: receiptOnly!.providerCostMetadata })
       .where(eq(aiRequests.id, receiptOnly!.id));
-    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 1, workspaceHeld: 0 });
-    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 0 });
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 1, workspaceHeld: 0, workspaceReleased: 0, workspaceFlagged: 0 });
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 0, workspaceReleased: 0, workspaceFlagged: 0 });
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(settleAiCommercialRequest).toHaveBeenCalledTimes(3);
+
+    const hold = await admit({
+      scope: { ...scope, idempotencyKey: 'abandoned' }, capability: 'language', search: 'off',
+      messages: [{ role: 'user', content: 'Abandoned before dispatch' }], maxOutputTokens: 10,
+    }, adapter);
+    const started = await admit({
+      scope: { ...scope, idempotencyKey: 'possibly-dispatched' }, capability: 'language', search: 'off',
+      messages: [{ role: 'user', content: 'Dispatch ownership was recorded' }], maxOutputTokens: 10,
+    }, adapter);
+    await started.beginDispatch?.();
+    await mockDatabase.update(aiRequests).set({ startedAt: new Date(Date.now() - 360_000) })
+      .where(eq(aiRequests.status, 'authorized'));
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toMatchObject({ workspaceReleased: 1, workspaceFlagged: 1 });
+    await expect(hold.beginDispatch?.()).rejects.toThrow('dispatch claim');
+    expect(releaseAiCommercialRequest).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(3);
   } finally {
     await fixture.client.close();
   }

@@ -46,12 +46,12 @@ it('runs a bounded pass with the Worker binding and returns only counts', async 
   process.env[key] = 'unused-node-secret';
   env[key] = 'fixture';
   recover.mockResolvedValue({ expiredJobs: 2, accountingRequests: 1, finalizedJobs: 1 });
-  jest.mocked(recoverWorkspaceCapabilityAccounting).mockResolvedValue({ workspaceSettled: 1, workspaceHeld: 0 });
+  jest.mocked(recoverWorkspaceCapabilityAccounting).mockResolvedValue({ workspaceSettled: 1, workspaceHeld: 0, workspaceReleased: 0, workspaceFlagged: 0 });
   const response = await POST(request('Bearer fixture'));
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(await response.json()).toEqual({
-    ok: true, expiredJobs: 2, accountingRequests: 1, finalizedJobs: 1, workspaceSettled: 1, workspaceHeld: 0,
+    ok: true, expiredJobs: 2, accountingRequests: 1, finalizedJobs: 1, workspaceSettled: 1, workspaceHeld: 0, workspaceReleased: 0, workspaceFlagged: 0,
   });
   expect(recover).toHaveBeenCalledTimes(1);
   expect(recover).toHaveBeenCalledWith(expect.anything(), 20);
