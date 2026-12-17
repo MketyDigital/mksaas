@@ -10,7 +10,6 @@ import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { runWithRequestDatabaseContext } from '@/shared/db/request-context';
 import { aiRequests, projects } from '@/shared/db/schema';
-import { assertSharedCapabilityProviderBudget } from '@/shared/infrastructure/shared-capability-provider-budget';
 
 import {
   admitAiCommercialRequest, AI_COMMERCIAL_ADMISSION_ERROR_CODES, releaseAiCommercialRequest, settleAiCommercialRequest,
@@ -58,22 +57,20 @@ export function createWorkspaceCapabilityAdmission(config: {
   projectId: string;
   routeId: string;
   tariff: WorkspaceLanguageTariff;
-  dailyProviderLimitUsdMicros: bigint;
 }): Admit {
   return async (request, adapter) => {
-    const { tenantId, projectId, tariff, dailyProviderLimitUsdMicros } = config;
+    const { tenantId, projectId, tariff } = config;
     if (request.capability !== 'language' || request.scope.product !== 'ai-workspace' ||
       request.scope.tenantId !== tenantId || request.scope.projectId !== projectId ||
-      adapter.route.id !== config.routeId || adapter.route.billingClass !== 'azure-direct' ||
-      dailyProviderLimitUsdMicros <= 0n) throw new Error('Workspace managed capability is unavailable.');
+      adapter.route.id !== config.routeId || adapter.route.billingClass !== 'azure-direct') throw new Error('Workspace managed capability is unavailable.');
     const { inputBound, meters } = priceWorkspaceLanguage(request, tariff);
     const route = { routeId: adapter.route.id, provider: adapter.route.provider,
       deployment: adapter.route.deployment, version: adapter.route.version };
     const { price, reserved, providerReserved } = normalizeCapabilityPrice({
       ...route, projectId, arithmetic: 'decimal-v1', rateVersion: tariff.rateVersion, meters,
     });
-    if (providerReserved === null || providerReserved > dailyProviderLimitUsdMicros) {
-      throw new Error('Workspace provider cost exceeds the approved limit.');
+    if (providerReserved === null || providerReserved <= 0n) {
+      throw new Error('Workspace provider pricing is unavailable.');
     }
     const requestId = crypto.randomUUID();
     const idempotencyKey = 'workspace-capability:' + createHash('sha256').update(
@@ -90,19 +87,6 @@ export function createWorkspaceCapabilityAdmission(config: {
         const [project] = await tx.select({ id: projects.id }).from(projects)
           .where(and(eq(projects.id, projectId), eq(projects.tenantId, tenantId)));
         if (!project) throw new Error('Workspace project is unavailable.');
-        // Both product ledgers serialize new claims under this shared lock.
-        await assertSharedCapabilityProviderBudget(tx, providerReserved);
-        const [total] = await tx.select({ amount: sql<string>`coalesce(sum(case
-          when ${aiRequests.status} in ('admitting','authorized','reconciliation_required') then
-            greatest((${aiRequests.providerCostMetadata}->>'reservedProviderCostUsdMicros')::numeric,
-              (${aiRequests.providerCostMetadata}->>'providerCostUsdMicros')::numeric)
-          when ${aiRequests.status} = 'completed' and ${aiRequests.startedAt} >= date_trunc('day', now(), 'UTC')
-            then (${aiRequests.providerCostMetadata}->>'providerCostUsdMicros')::numeric
-          else 0 end), 0)::text` }).from(aiRequests)
-          .where(sql`${aiRequests.providerCostMetadata}->>'meteringProduct' = 'ai-workspace'`);
-        if (BigInt(total.amount) + providerReserved > dailyProviderLimitUsdMicros) {
-          throw new Error('Workspace provider cost limit reached.');
-        }
         const [claimed] = await tx.insert(aiRequests).values({
           id: requestId, tenantId, projectId, idempotencyKey, modelAlias: 'workspace-capability',
           providerKey: route.provider, nativeModel: route.deployment, reservedCredits: reserved,

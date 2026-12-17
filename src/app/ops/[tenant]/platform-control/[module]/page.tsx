@@ -32,7 +32,9 @@ import { getEditorialDraft } from '@/features/platform-content/server/editorial-
 import { grantManualTenantCredits } from '@/features/usage-credits/server/admin-actions';
 import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
+import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
+import { formatProviderUsdMicros, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
@@ -135,6 +137,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let paymentReadiness = { nowpayments: false, flutterwave: false, kora: false };
   let mailOperations = null;
   let aiCommercialOverview = null;
+  let sharedCapabilityCosts = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -173,10 +176,11 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
+      withAdminTimeout(readSharedCapabilityCostOverview(db), null),
     ]);
   }
 
@@ -279,6 +283,41 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
                 Grant bonus credits
               </ConfirmSubmitButton>
             </form>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Shared AI provider cost monitoring</CardTitle>
+            <CardDescription>
+              Workspace and Studio capability ledgers only. Monitoring does not stop funded requests.
+              Known cumulative estimates and held exposure are separate from verified supplier bills.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {sharedCapabilityCosts ? (
+              <div className="grid gap-4 md:grid-cols-2">
+                {([
+                  ['AI Workspace', sharedCapabilityCosts.workspace],
+                  ['Studio', sharedCapabilityCosts.studio],
+                ] as const).map(([name, cost]) => (
+                  <div key={name} className="rounded-xl border p-4 space-y-2">
+                    <p className="font-semibold">{name}</p>
+                    <p className="text-sm">Settled estimate: {formatProviderUsdMicros(cost.settledUsdMicros)}</p>
+                    <p className="text-sm">Outstanding exposure: {formatProviderUsdMicros(cost.heldUsdMicros)}</p>
+                    <p className="text-sm">Unresolved operations: {cost.unresolvedRows}</p>
+                    <p className="text-sm">Missing or invalid cost evidence: {cost.reviewRows}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Cost overview unavailable. No zero-cost assumption.</p>
+            )}
+            <p className="mt-4 text-sm text-muted-foreground">
+              Supplier reconciliation, period filters, alerts and resource allocation telemetry are pending.
+            </p>
           </CardContent>
         </Card>
       ) : null}

@@ -31,8 +31,9 @@ function priceDecimal(value: unknown): string {
 
 /** Internal bridge only. The trusted authorizer checks seat, project, agreement
  * and artifact rights before reserving and again before dispatch. The real
- * product contract ledger enforces both the agreement and shared capability
- * provider ceilings. No customer endpoint is enabled.
+ * product contract ledger enforces the funded agreement and its Ops-approved
+ * cost envelope. Cross-product costs are monitored, not an admission stop.
+ * No customer endpoint is enabled.
  */
 export function createStudioCapabilityAdmission(input: {
   ledger: Ledger;

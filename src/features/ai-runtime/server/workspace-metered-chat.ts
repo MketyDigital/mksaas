@@ -1,7 +1,5 @@
 import { z } from 'zod';
 
-import { readSharedCapabilityProviderLimit } from '@/shared/infrastructure/shared-capability-provider-budget';
-
 import { resolveWorkspaceFoundryConnection } from './provider-connections';
 import { createWorkspaceCapabilityAdmission } from './workspace-capability-admission';
 import type { CapabilityRoute } from '../providers/capability-contracts';
@@ -16,14 +14,15 @@ const settingsSchema = z.strictObject({
   deployment: identifier,
   version: identifier,
   rateVersion: identifier,
-  dailyProviderLimitUsdMicros: z.string().regex(/^[1-9][0-9]{0,15}$/),
+  // Accept a legacy policy field for compatibility; no automatic spending stop.
+  dailyProviderLimitUsdMicros: z.string().optional(),
   input: meter, cachedInput: meter, output: meter,
   nativeSearch: meter.extend({ maxRequests: z.number().int().min(1).max(10) }).optional(),
 });
 
 function readMeteredChatSettings() {
   const raw = process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
-  if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw || readSharedCapabilityProviderLimit() === null) return null;
+  if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw) return null;
   try {
     return settingsSchema.parse(JSON.parse(raw));
   } catch {
@@ -71,7 +70,6 @@ export async function runWorkspaceMeteredChat(input: {
     resolve: async () => adapter,
     admit: createWorkspaceCapabilityAdmission({
       tenantId: input.tenantId, projectId: input.projectId, routeId: route.id, tariff: settings,
-      dailyProviderLimitUsdMicros: BigInt(settings.dailyProviderLimitUsdMicros),
     }),
   });
   if (output.capability !== 'language') throw new Error('Workspace language output is unavailable.');
