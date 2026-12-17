@@ -65,7 +65,7 @@ export function createMediaDerivationReuse(input: {
   verify(artifact: PrivateArtifact, signal: AbortSignal): Promise<void>;
 }) {
   return async function lookup(scope: ArtifactScope, sourceId: string, profile: MediaDerivationProfile, signal: AbortSignal,
-    authorizeResult?: (artifact: PrivateArtifact) => Promise<void>) {
+    authorizeResult?: (artifact: PrivateArtifact, jobId: string) => Promise<void>) {
     signal.throwIfAborted();
     const source = await input.index.findReady(scope, sourceId, signal);
     if (!source || source.revision.artifactId !== sourceId) throw new Error('Source artifact is unavailable.');
@@ -83,7 +83,7 @@ export function createMediaDerivationReuse(input: {
     const artifact = await input.index.findReadyByRequest(scope, derivedResultKey(job.id), signal);
     if (!artifact) throw new Error('Completed derived media requires repair.');
     assertArtifactGrant(scope, artifact.storage, { artifact, expiresInSeconds: 60 });
-    if (authorizeResult) await authorizeResult(artifact);
+    if (authorizeResult) await authorizeResult(artifact, job.id);
     signal.throwIfAborted();
     await input.verify(artifact, signal);
     signal.throwIfAborted();

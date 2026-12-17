@@ -9,6 +9,7 @@ import * as schema from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { allocateVerifiedContractPayment, recordVerifiedProductContractRefund, startProductContractCheckout } from './payment';
+import { recoverStudioCapabilityAccounting } from './studio-capability-recovery';
 import { createProductContractService } from './service';
 import { normalizeProductTerms, studioContractRole } from './terms';
 
@@ -52,6 +53,7 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0056_product_capability_evidence.sql', 'utf8'));
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0057_product_provider_cost.sql', 'utf8'));
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0058_internal_contract_cost_policy.sql', 'utf8'));
+    await fixture.client.exec(readFileSync('src/shared/db/migrations/0060_studio_lineage_and_recovery.sql', 'utf8').split('--> statement-breakpoint')[1]);
     const service = createProductContractService(database);
     const tenant = crypto.randomUUID();
     const studio = await service.openEngagement(tenant, 'studio', 'project');
@@ -126,7 +128,8 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await expect(service.recordCapabilityReceipt(enterprise, first.id, 'priced', evidence)).rejects.toThrow('unavailable');
     // New service instance simulates a restart after evidence was committed.
     const recovered = createProductContractService(database);
-    await recovered.settleRecordedCapability(studio, first.id, 'priced');
+    await expect(recoverStudioCapabilityAccounting(database)).resolves.toEqual({ studioSettled: 1, studioHeld: 0 });
+    await expect(recoverStudioCapabilityAccounting(database)).resolves.toEqual({ studioSettled: 0, studioHeld: 0 });
     await recovered.settleRecordedCapability(studio, first.id, 'priced');
     const stored = await database.query.productContractUsage.findFirst({ where: eq(schema.productContractUsage.requestKey, 'priced') });
     expect(stored).toMatchObject({ status: 'settled', actualMinor: 10n, pricingSnapshot: price, providerReceipt: evidence,

@@ -35,11 +35,15 @@ export async function reuseStudioMedia(input: {
   const authorization = { contract, contractId, scope, capability, rateVersion: tariff.rateVersion };
   await input.authorize({ ...authorization, artifactIds: [input.sourceId] });
   signal.throwIfAborted();
-  const result = await input.lookup(scope, input.sourceId, input.profile, signal, async (artifact) => {
-    await input.authorize({ ...authorization, artifactIds: [input.sourceId, artifact.revision.artifactId] });
+  const derivedAuthorization = (artifactId: string, jobId: string) => ({
+    ...authorization, artifactIds: [input.sourceId, artifactId],
+    derivedResult: { artifactId, sourceId: input.sourceId, jobId, profile: input.profile },
+  });
+  const result = await input.lookup(scope, input.sourceId, input.profile, signal, async (artifact, jobId) => {
+    await input.authorize(derivedAuthorization(artifact.revision.artifactId, jobId));
   });
   if (result.status !== 'reused') return result;
-  await input.authorize({ ...authorization, artifactIds: [input.sourceId, result.artifact.revision.artifactId] });
+  await input.authorize(derivedAuthorization(result.artifact.revision.artifactId, result.jobId));
   signal.throwIfAborted();
   if (tariff.kind === 'included') {
     const current = await input.ledger.access(contract, contractId);

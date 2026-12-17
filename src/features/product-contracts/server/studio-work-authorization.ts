@@ -7,7 +7,7 @@ import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 import { getSessionByToken } from '@/shared/lib/auth/repository';
 
 import type { ContractScope } from './service';
-import { createStudioArtifactRightsService } from './studio-artifact-rights';
+import { createStudioArtifactRightsService, type StudioDerivedReuse } from './studio-artifact-rights';
 import { studioCookie, studioOrigin } from './studio-identity';
 import { productTerms, studioContractRole } from './terms';
 
@@ -18,6 +18,7 @@ export type StudioWorkAuthorization = {
   capability: string;
   rateVersion: string;
   artifactIds: readonly string[];
+  derivedResult?: StudioDerivedReuse & { artifactId: string };
 };
 export type StudioWorkAuthorizer = (input: StudioWorkAuthorization) => Promise<void>;
 
@@ -31,7 +32,7 @@ export function createStudioWorkAuthorizer(input: {
   authorizeArtifact?: (scope: ArtifactScope, artifactId: string, userId: string, contractId: string,
     capability: string, termsSha256: string) => Promise<boolean>;
 }): StudioWorkAuthorizer {
-  return async ({ contract, contractId, scope, capability, rateVersion, artifactIds }) => {
+  return async ({ contract, contractId, scope, capability, rateVersion, artifactIds, derivedResult }) => {
     const unavailable = () => new Error('Studio work authorization unavailable.');
     const { request, database } = input;
     const token = request.cookies.get(studioCookie)?.value;
@@ -62,9 +63,12 @@ export function createStudioWorkAuthorizer(input: {
     for (const artifactId of new Set(artifactIds)) {
       const allowed = input.authorizeArtifact
         ? await input.authorizeArtifact(scope, artifactId, session.user.id, contractId, capability, row.contract.termsSha256)
-        : await createStudioArtifactRightsService(database).canUse({
-          scope, artifactId, contractId, capability, termsSha256: row.contract.termsSha256,
-        });
+        : await (async () => {
+          const rights = createStudioArtifactRightsService(database);
+          const use = { scope, artifactId, contractId, capability, termsSha256: row.contract.termsSha256 };
+          return derivedResult?.artifactId === artifactId
+            ? rights.canReuseDerived(use, derivedResult) : rights.canUse(use);
+        })();
       if (!allowed) throw unavailable();
     }
   };

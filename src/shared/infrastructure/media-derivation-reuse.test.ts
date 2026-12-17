@@ -64,6 +64,6 @@ it('checks result rights before reading or verifying its private bytes', async (
   const f = await fixture();
   const authorize = jest.fn().mockRejectedValue(new Error('Result rights unavailable'));
   await expect(f.lookup(scope, source.revision.artifactId, profile, signal, authorize)).rejects.toThrow('Result rights');
-  expect(authorize).toHaveBeenCalledWith(result);
+  expect(authorize).toHaveBeenCalledWith(result, jobId);
   expect(f.verify).not.toHaveBeenCalled();
 });

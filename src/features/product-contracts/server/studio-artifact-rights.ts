@@ -2,7 +2,9 @@ import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions, productContracts, productEngagements, studioArtifactRights } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productEngagements, sharedJobs, studioArtifactRights } from '@/shared/db/schema';
+import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
+import { derivedResultKey, type MediaDerivationProfile, planMediaDerivation } from '@/shared/infrastructure/media-derivation-reuse';
 import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 
 import type { ContractScope } from './service';
@@ -15,6 +17,7 @@ const target = z.strictObject({
 });
 const approval = target.extend({
   revisionId: z.uuid(), sha256: digest, capabilities,
+  derivedReusePolicySha256: digest.optional(),
   rightsUntil: z.iso.datetime(), retainUntil: z.iso.datetime(),
   evidenceRef: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,159}$/),
 });
@@ -23,6 +26,17 @@ function artifactScope(scope: ArtifactScope, artifactId: string) {
   return and(eq(privateArtifactRevisions.artifactId, artifactId),
     eq(privateArtifactRevisions.tenantId, scope.tenantId), eq(privateArtifactRevisions.projectId, scope.projectId),
     eq(privateArtifactRevisions.product, 'studio'), isNotNull(privateArtifactRevisions.readyAt));
+}
+
+type RightsUse = { scope: ArtifactScope; artifactId: string; contractId: string; capability: string; termsSha256: string };
+export type StudioDerivedReuse = { sourceId: string; jobId: string; profile: MediaDerivationProfile };
+
+function validGrant(artifact: typeof privateArtifactRevisions.$inferSelect, grant: typeof studioArtifactRights.$inferSelect,
+  input: RightsUse, now: Date) {
+  const allowed = capabilities.safeParse(grant.capabilities);
+  return allowed.success && allowed.data.includes(input.capability) && grant.revisionId === artifact.revisionId &&
+    grant.sha256 === artifact.sha256 && grant.termsSha256 === input.termsSha256 && !grant.revokedAt &&
+    grant.approvedAt <= now && grant.rightsUntil > now && grant.retainUntil > now;
 }
 
 /** Trusted server-only service. Approval/revocation callers must authenticate Ops.
@@ -58,6 +72,7 @@ export function createStudioArtifactRightsService(database: Database) {
           artifactId: artifact.artifactId, contractId: row.contract.id, revisionId: artifact.revisionId,
           sha256: artifact.sha256, termsSha256: row.contract.termsSha256,
           capabilities: [...new Set(input.capabilities)].sort(), rightsUntil, retainUntil,
+          derivedReusePolicySha256: input.derivedReusePolicySha256 ?? null,
           evidenceRef: input.evidenceRef, approvedBy: actor, approvedAt: now,
         }).onConflictDoNothing({ target: [studioArtifactRights.artifactId, studioArtifactRights.contractId] })
           .returning({ id: studioArtifactRights.id });
@@ -83,7 +98,7 @@ export function createStudioArtifactRightsService(database: Database) {
       });
     },
     /** Called after session/seat/project authorization. Never return grant metadata to clients. */
-    async canUse(input: { scope: ArtifactScope; artifactId: string; contractId: string; capability: string; termsSha256: string }, now = new Date()) {
+    async canUse(input: RightsUse, now = new Date()) {
       if (input.scope.product !== 'studio' || !z.uuid().safeParse(input.artifactId).success ||
         !z.uuid().safeParse(input.contractId).success || !digest.safeParse(input.termsSha256).success) return false;
       const [row] = await database.select({ artifact: privateArtifactRevisions, grant: studioArtifactRights })
@@ -93,10 +108,44 @@ export function createStudioArtifactRightsService(database: Database) {
           isNull(studioArtifactRights.revokedAt))).limit(1);
       if (!row?.grant || !row.artifact) return false;
       const { artifact, grant } = row;
-      const allowed = capabilities.safeParse(grant.capabilities);
-      return allowed.success && allowed.data.includes(input.capability) && grant.revisionId === artifact.revisionId &&
-        grant.sha256 === artifact.sha256 && grant.termsSha256 === input.termsSha256 &&
-        grant.approvedAt <= now && grant.rightsUntil > now && grant.retainUntil > now;
+      return validGrant(artifact, grant, input, now);
+    },
+    /** Only a verified one-hop completed derivation may inherit a source's
+     * explicitly approved reuse policy. No automatic grant row or new rights.
+     * Direct result grants, including revoked ones, take precedence.
+     */
+    async canReuseDerived(input: RightsUse, lineage: StudioDerivedReuse, now = new Date()) {
+      if (input.scope.product !== 'studio' || !z.uuid().safeParse(input.artifactId).success ||
+        !z.uuid().safeParse(input.contractId).success || !z.uuid().safeParse(lineage.sourceId).success ||
+        !z.uuid().safeParse(lineage.jobId).success || !digest.safeParse(input.termsSha256).success ||
+        input.artifactId === lineage.sourceId) return false;
+      const [source] = await database.select({ artifact: privateArtifactRevisions, grant: studioArtifactRights })
+        .from(studioArtifactRights)
+        .innerJoin(privateArtifactRevisions, eq(privateArtifactRevisions.artifactId, studioArtifactRights.artifactId))
+        .where(and(artifactScope(input.scope, lineage.sourceId), eq(studioArtifactRights.contractId, input.contractId))).limit(1);
+      if (!source || !validGrant(source.artifact, source.grant, input, now)) return false;
+      const [result] = await database.select().from(privateArtifactRevisions)
+        .where(artifactScope(input.scope, input.artifactId)).limit(1);
+      if (!result || result.idempotencyKey !== derivedResultKey(lineage.jobId) || result.contentType !== 'application/json') return false;
+      const [job] = await database.select().from(sharedJobs).where(and(eq(sharedJobs.id, lineage.jobId),
+        eq(sharedJobs.tenantId, input.scope.tenantId), eq(sharedJobs.projectId, input.scope.projectId),
+        eq(sharedJobs.product, 'studio'))).limit(1);
+      if (!job || job.state.status !== 'completed') return false;
+      const manifest = jobInputsSchema.safeParse(job.inputs);
+      if (!manifest.success || manifest.data.artifacts.length !== 1) return false;
+      const plan = await planMediaDerivation(input.scope, {
+        revision: { ...input.scope, artifactId: source.artifact.artifactId, revisionId: source.artifact.revisionId },
+        storage: source.artifact.storage, sha256: source.artifact.sha256,
+        byteLength: source.artifact.byteLength, contentType: source.artifact.contentType,
+      }, lineage.profile);
+      if (job.operation !== plan.admission.operation || job.idempotencyKey !== plan.admission.idempotencyKey ||
+        job.requestSha256 !== plan.admission.requestSha256 ||
+        await jobInputsDigest(manifest.data) !== plan.admission.requestSha256) return false;
+      const [direct] = await database.select().from(studioArtifactRights).where(and(
+        eq(studioArtifactRights.artifactId, input.artifactId), eq(studioArtifactRights.contractId, input.contractId))).limit(1);
+      if (direct) return validGrant(result, direct, input, now);
+      const capability = lineage.profile.operation === 'media-transcribe-v1' ? 'transcription' : 'video-analysis';
+      return input.capability === capability && source.grant.derivedReusePolicySha256 === lineage.profile.reusePolicySha256;
     },
   };
 }

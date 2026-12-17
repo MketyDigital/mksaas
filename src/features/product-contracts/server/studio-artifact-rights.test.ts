@@ -2,16 +2,19 @@
 import { eq } from 'drizzle-orm';
 import { readFileSync } from 'node:fs';
 
-import { privateArtifactRevisions, productContracts, productEngagements } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs } from '@/shared/db/schema';
+import { derivedResultKey, planMediaDerivation } from '@/shared/infrastructure/media-derivation-reuse';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { createStudioArtifactRightsService } from './studio-artifact-rights';
 
 it('requires an explicit ready revision grant and denies expired, mismatched or revoked rights', async () => {
-  const fixture = await enterprisePostgres([productEngagements, productContracts, privateArtifactRevisions]);
+  const fixture = await enterprisePostgres([productEngagements, productContracts, productContractUsage, privateArtifactRevisions, sharedJobs]);
   try {
     const { database } = fixture;
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0059_studio_artifact_rights.sql', 'utf8'));
+    // The fixture builds the current usage schema; apply only the rights half of migration 0060.
+    await fixture.client.exec(readFileSync('src/shared/db/migrations/0060_studio_lineage_and_recovery.sql', 'utf8').split('--> statement-breakpoint')[0]);
     const tenantId = crypto.randomUUID();
     const projectId = crypto.randomUUID();
     const now = new Date('2026-12-17T12:00:00Z');
@@ -39,7 +42,7 @@ it('requires an explicit ready revision grant and denies expired, mismatched or 
     const grant = {
       contractId: agreement.id, artifactId: artifact.artifactId, projectId, revisionId: artifact.revisionId,
       sha256: artifact.sha256, capabilities: ['transcription'], rightsUntil: '2026-12-20T00:00:00Z',
-      retainUntil: '2026-12-19T00:00:00Z', evidenceRef: 'fixture-review:1',
+      retainUntil: '2026-12-19T00:00:00Z', evidenceRef: 'fixture-review:1', derivedReusePolicySha256: 'd'.repeat(64),
     };
     const use = { scope, contractId: agreement.id, artifactId: artifact.artifactId,
       capability: 'transcription', termsSha256: agreement.termsSha256 };
@@ -54,10 +57,34 @@ it('requires an explicit ready revision grant and denies expired, mismatched or 
     await expect(service.canUse({ ...use, termsSha256: 'c'.repeat(64) }, now)).resolves.toBe(false);
     await expect(service.canUse({ ...use, scope: { ...scope, projectId: crypto.randomUUID() } }, now)).resolves.toBe(false);
     await expect(service.canUse(use, new Date(grant.retainUntil))).resolves.toBe(false);
+    const profile = { operation: 'media-transcribe-v1' as const, provider: 'speech', modelVersion: '1', pipelineVersion: '1',
+      parametersSha256: 'e'.repeat(64), reusePolicySha256: grant.derivedReusePolicySha256 };
+    const plan = await planMediaDerivation(scope, {
+      revision: { ...scope, artifactId: artifact.artifactId, revisionId: artifact.revisionId },
+      storage: artifact.storage, byteLength: artifact.byteLength, contentType: artifact.contentType, sha256: artifact.sha256,
+    }, profile);
+    const [job] = await database.insert(sharedJobs).values({
+      ...scope, operation: plan.admission.operation, idempotencyKey: plan.admission.idempotencyKey,
+      requestSha256: plan.admission.requestSha256, inputs: plan.inputs, state: { status: 'completed', attempts: 1 },
+    }).returning();
+    const [derived] = await database.insert(privateArtifactRevisions).values({
+      ...scope, idempotencyKey: derivedResultKey(job.id), storage: 'azure-blob',
+      sha256: 'f'.repeat(64), byteLength: 10, contentType: 'application/json', readyAt: now,
+    }).returning();
+    const lineage = { sourceId: artifact.artifactId, jobId: job.id, profile };
+    const derivedUse = { ...use, artifactId: derived.artifactId };
+    await expect(service.canUse(derivedUse, now)).resolves.toBe(false);
+    await expect(service.canReuseDerived(derivedUse, lineage, now)).resolves.toBe(true);
+    await expect(service.canReuseDerived(derivedUse, { ...lineage, profile: { ...profile, reusePolicySha256: 'a'.repeat(64) } }, now)).resolves.toBe(false);
+    await expect(service.canReuseDerived(derivedUse, lineage, new Date(grant.retainUntil))).resolves.toBe(false);
+    await database.update(sharedJobs).set({ state: { status: 'reconcile', attempts: 1 } }).where(eq(sharedJobs.id, job.id));
+    await expect(service.canReuseDerived(derivedUse, lineage, now)).resolves.toBe(false);
+    await database.update(sharedJobs).set({ state: { status: 'completed', attempts: 1 } }).where(eq(sharedJobs.id, job.id));
     await database.update(privateArtifactRevisions).set({ readyAt: null }).where(eq(privateArtifactRevisions.artifactId, artifact.artifactId));
     await expect(service.canUse(use, now)).resolves.toBe(false);
     await database.update(privateArtifactRevisions).set({ readyAt: now }).where(eq(privateArtifactRevisions.artifactId, artifact.artifactId));
     await service.revoke(contract, 'ops', { contractId: agreement.id, artifactId: artifact.artifactId, projectId }, now);
+    await expect(service.canReuseDerived(derivedUse, lineage, now)).resolves.toBe(false);
     await expect(service.canUse(use, now)).resolves.toBe(false);
     await expect(service.approve(contract, 'ops', grant, now)).rejects.toThrow('already exists');
   } finally {

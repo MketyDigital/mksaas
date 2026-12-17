@@ -4,7 +4,7 @@ import { privateArtifactRevisions } from './private-artifact-revisions';
 import { productContracts } from './product-contracts';
 import { appSchema } from './schema';
 
-/** One reviewed grant per artifact and agreement version. No automatic inheritance. */
+/** One reviewed grant per artifact and agreement version. Derivation requires explicit policy opt-in. */
 export const studioArtifactRights = appSchema.table('studio_artifact_rights', {
   id: uuid('id').defaultRandom().primaryKey(),
   artifactId: uuid('artifact_id').notNull().references(() => privateArtifactRevisions.artifactId, { onDelete: 'restrict' }),
@@ -13,6 +13,7 @@ export const studioArtifactRights = appSchema.table('studio_artifact_rights', {
   sha256: varchar('sha256', { length: 64 }).notNull(),
   termsSha256: varchar('terms_sha256', { length: 64 }).notNull(),
   capabilities: jsonb('capabilities').notNull(),
+  derivedReusePolicySha256: varchar('derived_reuse_policy_sha256', { length: 64 }),
   rightsUntil: timestamp('rights_until', { withTimezone: true }).notNull(),
   retainUntil: timestamp('retain_until', { withTimezone: true }).notNull(),
   evidenceRef: varchar('evidence_ref', { length: 160 }).notNull(),
