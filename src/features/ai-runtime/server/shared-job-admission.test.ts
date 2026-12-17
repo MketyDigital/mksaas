@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
+import { readFileSync } from 'node:fs';
 
 import type { Database } from '@/shared/db';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
@@ -48,6 +49,7 @@ it('permits one commercial claim and records usage before attempting settlement'
         UNIQUE(tenant_id,idempotency_key)
       );
     `);
+    await pg.exec(readFileSync('src/shared/db/migrations/0054_shared_gpu_slots.sql', 'utf8'));
     const job = {
       id: crypto.randomUUID(),
       tenantId: crypto.randomUUID(),
@@ -90,9 +92,9 @@ it('permits one commercial claim and records usage before attempting settlement'
     expect(assertEnterpriseAiManagedCostEnvelope).toHaveBeenCalledWith(
       expect.objectContaining({ estimatedAdditionalCostUsdMicros: 200n }),
     );
-    await expect(hold!.settle(4n)).rejects.toThrow('provider cost requires reconciliation');
+    await expect(hold!.settle({ status: 'completed', actualCredits: 4n })).rejects.toThrow('provider cost requires reconciliation');
     expect(settleAiCommercialRequest).not.toHaveBeenCalled();
-    await expect(hold!.settle(4n, 120n)).rejects.toThrow('Settlement unavailable');
+    await expect(hold!.settle({ status: 'completed', actualCredits: 4n, providerCostUsdMicros: 120n })).rejects.toThrow('Settlement unavailable');
     const { rows } = await pg.query('SELECT status, provider_cost_metadata FROM saas_template.ai_requests');
     expect(rows).toEqual([
       {
@@ -101,6 +103,7 @@ it('permits one commercial claim and records usage before attempting settlement'
           jobId: job.id,
           measuredCredits: '4',
           providerCostUsdMicros: '120',
+          providerOutcome: 'completed',
           creditReservationId: 'fixture-credit',
         }),
       },
@@ -124,14 +127,14 @@ it('permits one commercial claim and records usage before attempting settlement'
     const lostHold = await reserve(lostAttempt as (typeof args)[0], args[1], args[2]);
     expect(lostHold).toBeTruthy();
     const policy = { maxAttempts: 5, leaseMs: 60_000, retryDelayMs: 1_000 };
-    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0 });
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
     await pg.query('UPDATE saas_template.shared_jobs SET state = $1, lease_until = $2 WHERE id = $3', [
       JSON.stringify({ ...lostAttempt.state, expiresAt: Date.now() - 1_000 }),
       new Date(Date.now() - 1_000),
       job.id,
     ]);
-    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 1, accountingRequests: 1 });
-    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0 });
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 1, accountingRequests: 1, finalizedJobs: 0 });
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
     const recovered = await pg.query(
       'SELECT status, error_code, provider_cost_metadata FROM saas_template.ai_requests WHERE idempotency_key = $1',
       [`shared-job:${job.id}:3`],
@@ -145,7 +148,12 @@ it('permits one commercial claim and records usage before attempting settlement'
     ]);
     expect(releaseAiCommercialRequest).toHaveBeenCalledTimes(1);
     jest.mocked(settleAiCommercialRequest).mockResolvedValueOnce(undefined as never);
-    await lostHold!.settle(3n, 100n);
+    await lostHold!.settle({ status: 'failed', actualCredits: 3n, providerCostUsdMicros: 100n });
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 1 });
+    expect(await recoverSharedJobAccounting(policy)).toEqual({ expiredJobs: 0, accountingRequests: 0, finalizedJobs: 0 });
+    expect((await pg.query('SELECT state FROM saas_template.shared_jobs')).rows).toEqual([
+      { state: { status: 'failed', attempts: 3 } },
+    ]);
     expect((await pg.query(
       'SELECT status, error_code FROM saas_template.ai_requests ORDER BY idempotency_key',
     )).rows).toEqual([

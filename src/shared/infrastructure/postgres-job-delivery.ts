@@ -11,6 +11,7 @@ import {
   type JobState,
   type LeasePolicy,
   parseJobMessage,
+  reconcileJobLease,
   settleJob,
 } from './job-delivery';
 
@@ -43,7 +44,7 @@ export function createPostgresJobDelivery(
 
   async function transition(
     id: string,
-    next: (state: JobState, now: number) => JobState | null,
+    next: (state: JobState, now: number, job: typeof jobs.$inferSelect) => JobState | null,
     releaseToken?: string,
   ) {
     if (!uuid.test(id)) throw new Error('Invalid shared job ID.');
@@ -54,7 +55,7 @@ export function createPostgresJobDelivery(
         .select({ now: sql<string>`floor(extract(epoch from clock_timestamp()) * 1000)::text` })
         .from(jobs)
         .where(eq(jobs.id, id));
-      const state = next(job.state, Number(now));
+      const state = next(job.state, Number(now), job);
       if (!state) return null;
       await tx.update(jobs).set(columns(state)).where(eq(jobs.id, id));
       if (releaseToken && state.status !== 'reconcile') {
@@ -192,6 +193,30 @@ export function createPostgresJobDelivery(
       return transition(jobId, (state, now) => settleJob(state, policy, now, token, result), token);
     },
 
+    /** For trusted workers after verifying terminal provider evidence and completing any accounting. */
+    finalizeReconciledJob(
+      scope: JobAdmission['scope'],
+      jobId: string,
+      token: string,
+      outcome: 'completed' | 'failed',
+    ) {
+      if (!uuid.test(token) || (outcome !== 'completed' && outcome !== 'failed')) {
+        throw new Error('Invalid job reconciliation result.');
+      }
+      return transition(
+        jobId,
+        (state, now, job) =>
+          (state.status === 'reconcile' || (state.status === 'leased' && now >= state.expiresAt)) &&
+          state.token === token &&
+          job.tenantId === scope.tenantId &&
+          job.projectId === scope.projectId &&
+          job.product === scope.product
+            ? { status: outcome, attempts: state.attempts }
+            : null,
+        token,
+      );
+    },
+
     async reconcileExpired(batchSize = 20) {
       if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100)
         throw new Error('Invalid job recovery batch size.');
@@ -206,7 +231,7 @@ export function createPostgresJobDelivery(
         if (
           await transition(job.id, (state, now) =>
             state.status === 'leased' && now >= state.expiresAt
-              ? { status: 'reconcile', attempts: state.attempts }
+              ? reconcileJobLease(state)
               : null,
           )
         )

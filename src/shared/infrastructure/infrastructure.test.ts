@@ -80,8 +80,12 @@ describe('durable job delivery contracts', () => {
     expect(claimJob(first, policy, 105, 'claim-b')).toBeNull();
     expect(settleJob(first, policy, 105, 'claim-b', 'completed')).toBeNull();
     expect(settleJob(first, policy, 130, 'claim-a', 'completed')).toBeNull();
-    expect(claimJob(first, policy, 130, 'claim-b')).toEqual({ status: 'reconcile', attempts: 1 });
-    expect(settleJob(first, policy, 105, 'claim-a', 'unknown')).toEqual({ status: 'reconcile', attempts: 1 });
+    expect(claimJob(first, policy, 130, 'claim-b')).toEqual({ status: 'reconcile', attempts: 1, token: 'claim-a' });
+    expect(settleJob(first, policy, 105, 'claim-a', 'unknown')).toEqual({
+      status: 'reconcile',
+      attempts: 1,
+      token: 'claim-a',
+    });
     expect(claimJob({ status: 'completed', attempts: 1 }, policy, 130, 'claim-b')).toBeNull();
   });
 

@@ -76,9 +76,24 @@ it('requires a paid reservation and settles measured credits before completing t
   await expect(consume(message, new AbortController().signal)).resolves.toBe('completed');
   expect(reserve).toHaveBeenCalledWith(job, new Map(), expect.any(AbortSignal));
   expect(reserve.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[0]);
-  expect(hold.settle).toHaveBeenCalledWith(5n);
+  expect(hold.settle).toHaveBeenCalledWith({ status: 'completed', actualCredits: 5n });
   expect(hold.settle.mock.invocationCallOrder[0]).toBeLessThan(settle.mock.invocationCallOrder[0]);
   expect(hold.reconcile).not.toHaveBeenCalled();
+});
+
+it('finalizes a known paid outcome after the worker lease expires', async () => {
+  const { job, message, claim, settle } = fixture(jest.fn());
+  settle.mockResolvedValueOnce(null);
+  const finalizeReconciledJob = jest.fn().mockResolvedValue({ state: { status: 'failed' } });
+  const hold = { settle: jest.fn().mockResolvedValue(undefined), release: jest.fn(), reconcile: jest.fn() };
+  const execute = jest.fn().mockResolvedValue({ status: 'failed', actualCredits: 2n });
+  const consume = createJobConsumer(
+    { claim, settle, finalizeReconciledJob },
+    new Map([['studio:render-v1', { reserve: async () => hold, execute }]]),
+  );
+  await expect(consume(message, new AbortController().signal)).resolves.toBe('failed');
+  expect(finalizeReconciledJob).toHaveBeenCalledWith(job, job.id, job.state.token, 'failed');
+  expect(hold.settle.mock.invocationCallOrder[0]).toBeLessThan(finalizeReconciledJob.mock.invocationCallOrder[0]);
 });
 
 it('does not dispatch a paid job without a hold or after cancellation during reservation', async () => {

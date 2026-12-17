@@ -49,7 +49,12 @@ export function compareJobAdmission(existing: JobAdmission, incoming: JobAdmissi
 export type JobState =
   | { status: 'queued'; attempts: number; availableAt: number }
   | { status: 'leased'; attempts: number; token: string; expiresAt: number }
-  | { status: 'completed' | 'failed' | 'reconcile'; attempts: number };
+  | { status: 'reconcile'; attempts: number; token?: string }
+  | { status: 'completed' | 'failed'; attempts: number };
+
+export function reconcileJobLease(state: Extract<JobState, { status: 'leased' }>): JobState {
+  return { status: 'reconcile', attempts: state.attempts, token: state.token };
+}
 
 export interface LeasePolicy {
   maxAttempts: number;
@@ -75,7 +80,7 @@ function assertLeasePolicy(policy: LeasePolicy, now: number, token: string): voi
 export function claimJob(state: JobState, policy: LeasePolicy, now: number, token: string): JobState | null {
   assertLeasePolicy(policy, now, token);
   if (state.status === 'leased' && now >= state.expiresAt) {
-    return { status: 'reconcile', attempts: state.attempts };
+    return reconcileJobLease(state);
   }
   if (state.status !== 'queued' || state.availableAt > now || state.attempts >= policy.maxAttempts) return null;
   return { status: 'leased', attempts: state.attempts + 1, token, expiresAt: now + policy.leaseMs };
@@ -93,7 +98,7 @@ export function settleJob(
   const { attempts } = state;
   switch (result) {
     case 'unknown':
-      return { status: 'reconcile', attempts };
+      return reconcileJobLease(state);
     case 'not-dispatched':
       return attempts < policy.maxAttempts
         ? { status: 'queued', attempts, availableAt: now + policy.retryDelayMs }

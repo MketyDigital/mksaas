@@ -5,7 +5,7 @@ import type { PrivateArtifactIndex } from './private-artifact-content';
 import type { PrivateArtifact } from './private-artifacts';
 
 type Ledger = ReturnType<typeof createPostgresJobDelivery>;
-type Repository = Pick<Ledger, 'claim' | 'settle'> & Partial<Pick<Ledger, 'reserveGpu'>>;
+type Repository = Pick<Ledger, 'claim' | 'settle'> & Partial<Pick<Ledger, 'reserveGpu' | 'finalizeReconciledJob'>>;
 type ClaimedJob = NonNullable<Awaited<ReturnType<Repository['claim']>>>;
 type Outcome = Parameters<typeof settleJob>[4];
 
@@ -19,7 +19,7 @@ type MeasuredOutcome = { status: 'completed' | 'failed'; actualCredits: bigint; 
 type PaidOutcome = MeasuredOutcome | { status: 'not-dispatched' | 'unknown' };
 
 interface JobCreditHold {
-  settle(actualCredits: bigint, providerCostUsdMicros?: bigint): Promise<void>;
+  settle(outcome: MeasuredOutcome): Promise<void>;
   release(): Promise<void>;
   reconcile(knownOutcome?: MeasuredOutcome): Promise<void>;
 }
@@ -65,8 +65,7 @@ async function runPaidJob(
       result.actualCredits >= 0n
     ) {
       knownOutcome = result;
-      if (result.providerCostUsdMicros === undefined) await hold.settle(result.actualCredits);
-      else await hold.settle(result.actualCredits, result.providerCostUsdMicros);
+      await hold.settle(result);
       return result.status;
     }
   } catch {
@@ -157,6 +156,10 @@ export function createJobConsumer(
       }
     }
     const updated = await repository.settle(id, token, outcome);
+    if (!updated && (outcome === 'completed' || outcome === 'failed')) {
+      const recovered = await repository.finalizeReconciledJob?.(job, id, token, outcome);
+      if (recovered) return recovered.state.status;
+    }
     return updated?.state.status ?? 'lease-no-longer-current';
   };
 }

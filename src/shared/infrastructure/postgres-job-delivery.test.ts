@@ -147,6 +147,7 @@ it('keeps global GPU reservations through expiry and requires the holder token t
       return leased;
     }
     const first = await claim('studio', 'first');
+    const firstScope = { tenantId, projectId, product: 'studio' as const };
     const second = await claim('factsport-tv', 'second');
     await expect(repository.reserveGpu(first.id, first.state.token, 't4')).rejects.toThrow('disabled');
     expect(
@@ -158,6 +159,7 @@ it('keeps global GPU reservations through expiry and requires the holder token t
     expect(await repository.reserveGpu(first.id, first.state.token, 'a100')).toBe('already-held');
     expect(await optionalT4.reserveGpu(first.id, first.state.token, 't4')).toBe('already-held');
     expect(await repository.releaseReconciledGpu(first.id, first.state.token)).toBe(false);
+    expect(await repository.finalizeReconciledJob(firstScope, first.id, first.state.token, 'failed')).toBeNull();
     await pg.query(
       `UPDATE saas_template.shared_jobs SET lease_until = now() - interval '1 minute',
       state = jsonb_set(state, '{expiresAt}', '0') WHERE id = $1`,
@@ -166,7 +168,13 @@ it('keeps global GPU reservations through expiry and requires the holder token t
     expect(await repository.reconcileExpired()).toBe(1);
     expect(await repository.reserveGpu(second.id, second.state.token, 'a100')).toBe('unavailable');
     expect(await repository.releaseReconciledGpu(first.id, second.state.token)).toBe(false);
-    expect(await repository.releaseReconciledGpu(first.id, first.state.token)).toBe(true);
+    expect(await repository.finalizeReconciledJob(firstScope, first.id, second.state.token, 'failed')).toBeNull();
+    expect(await repository.finalizeReconciledJob(second, first.id, first.state.token, 'failed')).toBeNull();
+    expect((await repository.finalizeReconciledJob(firstScope, first.id, first.state.token, 'failed'))?.state).toEqual({
+      status: 'failed',
+      attempts: 1,
+    });
+    expect(await repository.finalizeReconciledJob(firstScope, first.id, first.state.token, 'completed')).toBeNull();
     expect(await repository.reserveGpu(second.id, second.state.token, 'a100')).toBe('reserved');
     await repository.settle(second.id, second.state.token, 'completed');
     const third = await claim('studio', 'third');

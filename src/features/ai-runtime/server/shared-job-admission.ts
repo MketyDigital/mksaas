@@ -15,27 +15,27 @@ import {
 import { assertEnterpriseAiManagedCostEnvelope } from './enterprise-cost-envelope';
 
 const pendingAdmissionStatuses = ['admitting', 'authorized'];
+const matchingJobAttempt = and(
+  eq(sharedJobs.tenantId, aiRequests.tenantId),
+  eq(sharedJobs.projectId, aiRequests.projectId),
+  sql`${sharedJobs.state}->>'status' = 'reconcile'`,
+  sql`${aiRequests.providerCostMetadata}->>'jobId' = ${sharedJobs.id}::text`,
+  sql`${aiRequests.idempotencyKey} = 'shared-job:' || ${sharedJobs.id}::text || ':' || (${sharedJobs.state}->>'attempts')`,
+);
 
-/** Runs from trusted maintenance code. Unknown outcomes retain all reservations. */
+/** Runs from trusted maintenance code, using settled receipts when available. */
 export function recoverSharedJobAccounting(
   policy: Parameters<typeof createPostgresJobDelivery>[1],
   batchSize = 20,
 ) {
   return withRequestDatabase(async () => {
-    const expiredJobs = await createPostgresJobDelivery(db, policy).reconcileExpired(batchSize);
+    const repository = createPostgresJobDelivery(db, policy);
+    const expiredJobs = await repository.reconcileExpired(batchSize);
     const accountingRequests = await db.transaction(async (tx) => {
       const matchingJob = tx
         .select({ id: sharedJobs.id })
         .from(sharedJobs)
-        .where(
-          and(
-            eq(sharedJobs.tenantId, aiRequests.tenantId),
-            eq(sharedJobs.projectId, aiRequests.projectId),
-            sql`${sharedJobs.state}->>'status' = 'reconcile'`,
-            sql`${aiRequests.providerCostMetadata}->>'jobId' = ${sharedJobs.id}::text`,
-            sql`${aiRequests.idempotencyKey} = 'shared-job:' || ${sharedJobs.id}::text || ':' || (${sharedJobs.state}->>'attempts')`,
-          ),
-        );
+        .where(matchingJobAttempt);
       const candidates = await tx
         .select({ id: aiRequests.id })
         .from(aiRequests)
@@ -52,7 +52,32 @@ export function recoverSharedJobAccounting(
         .returning({ id: aiRequests.id });
       return marked.length;
     });
-    return { expiredJobs, accountingRequests };
+    const settled = await db
+      .select({
+        id: sharedJobs.id,
+        tenantId: sharedJobs.tenantId,
+        projectId: sharedJobs.projectId,
+        product: sharedJobs.product,
+        token: sql<string>`${sharedJobs.state}->>'token'`,
+        outcome: sql<'completed' | 'failed'>`${aiRequests.providerCostMetadata}->>'providerOutcome'`,
+      })
+      .from(aiRequests)
+      .innerJoin(sharedJobs, matchingJobAttempt)
+      .where(
+        and(
+          eq(aiRequests.status, 'completed'),
+          sql`${aiRequests.settledCredits} IS NOT NULL`,
+          sql`${aiRequests.providerCostMetadata}->>'leaseToken' = ${sharedJobs.state}->>'token'`,
+          sql`${aiRequests.providerCostMetadata}->>'providerOutcome' IN ('completed', 'failed')`,
+        ),
+      )
+      .orderBy(aiRequests.startedAt, aiRequests.id)
+      .limit(batchSize);
+    let finalizedJobs = 0;
+    for (const { id, token, outcome, ...scope } of settled) {
+      if (await repository.finalizeReconciledJob(scope, id, token, outcome)) finalizedJobs++;
+    }
+    return { expiredJobs, accountingRequests, finalizedJobs };
   });
 }
 
@@ -202,11 +227,12 @@ export function createSharedJobCreditReservation(
 
     if (!admission) return null;
 
-    const hold = {
-      settle: (actualCredits: bigint, providerCostUsdMicros?: bigint) =>
+    const hold: NonNullable<Awaited<ReturnType<Reserve>>> = {
+      settle: ({ status, actualCredits, providerCostUsdMicros }) =>
         withRequestDatabase(async () => {
           const validCost = typeof providerCostUsdMicros === 'bigint' && providerCostUsdMicros >= 0n;
           await record('reconciliation_required', {
+            providerOutcome: status,
             measuredCredits: actualCredits.toString(),
             ...(validCost ? { providerCostUsdMicros: providerCostUsdMicros.toString() } : {}),
           });
@@ -222,11 +248,7 @@ export function createSharedJobCreditReservation(
           await releaseAiCommercialRequest({ admission, reason: 'shared_job_not_dispatched' });
           await record('released');
         }),
-      reconcile: (outcome?: {
-        status: 'completed' | 'failed';
-        actualCredits: bigint;
-        providerCostUsdMicros?: bigint;
-      }) =>
+      reconcile: (outcome) =>
         withRequestDatabase(async () => {
           await record(
             'reconciliation_required',
