@@ -10,6 +10,8 @@ import {
   mapCeramicResponse,
   mapFoundryImageRequest,
   mapFoundryImageResponse,
+  mapFoundryLanguageRequest,
+  mapFoundryLanguageResponse,
   mapSpeechSynthesisRequest,
   mapSpeechTranscriptionDefinition,
   mapSpeechTranscriptionResponse,
@@ -20,6 +22,43 @@ import {
 type SearchCredentials =
   | { provider: 'web-iq'; apiKey: string }
   | { provider: 'ceramic'; accountId: string; apiToken: string; gatewayId: string };
+
+/** One Responses request with an explicit ceiling on built-in tool calls. */
+export function createFoundryLanguageCapability(
+  route: CapabilityRoute,
+  config: { resource: string; apiKey: string; maxSearchRequests?: number },
+  fetcher: typeof fetch = fetch,
+): SharedCapabilityAdapter {
+  const { resource, apiKey, maxSearchRequests } = config;
+  if (route.capability !== 'language' || route.provider !== 'azure-openai' || route.billingClass !== 'azure-direct' ||
+    !/^[a-z0-9][a-z0-9-]{1,62}$/.test(resource) || !apiKey ||
+    (route.nativeSearch && (!Number.isInteger(maxSearchRequests) || maxSearchRequests! < 1 || maxSearchRequests! > 10))) {
+    throw new Error('Invalid Foundry language configuration.');
+  }
+  return {
+    route,
+    async execute(request, signal) {
+      if (request.capability !== 'language' || (request.search === 'native' && !route.nativeSearch)) {
+        throw new Error('Foundry language request is not supported.');
+      }
+      const native = request.search === 'native';
+      const response = await post(`https://${resource}.openai.azure.com/openai/v1/responses`, {
+        'Content-Type': 'application/json', 'api-key': apiKey,
+      }, JSON.stringify({
+        ...mapFoundryLanguageRequest(request, route.deployment),
+        ...(native ? { max_tool_calls: maxSearchRequests } : {}),
+      }), signal, fetcher);
+      const { text, citations, usage, providerRequestId } = mapFoundryLanguageResponse(
+        JSON.parse(new TextDecoder().decode(await readBounded(response, 2_000_000))), native,
+      );
+      return {
+        output: { capability: 'language', text, citations },
+        receipt: { routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,
+          providerRequestId, usage },
+      };
+    },
+  };
+}
 
 async function post(url: string, headers: HeadersInit, body: BodyInit, signal: AbortSignal, fetcher: typeof fetch) {
   signal.throwIfAborted();

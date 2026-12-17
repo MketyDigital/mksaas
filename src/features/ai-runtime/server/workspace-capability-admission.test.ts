@@ -1,0 +1,82 @@
+/** @jest-environment node */
+import { eq } from 'drizzle-orm';
+
+import type { Database } from '@/shared/db';
+import { aiRequests, projects } from '@/shared/db/schema';
+import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
+
+import { admitAiCommercialRequest, settleAiCommercialRequest } from './commercial-admission';
+import { createWorkspaceCapabilityAdmission } from './workspace-capability-admission';
+import { executeScopedCapability } from '../providers/capability-runtime';
+import { createFoundryLanguageCapability } from '../providers/capability-transports';
+
+let mockDatabase: Database;
+jest.mock('@/shared/db/cloudflare', () => ({ get db() { return mockDatabase; } }));
+jest.mock('@/shared/db/request', () => ({ withRequestDatabase: (run: () => unknown) => run() }));
+jest.mock('@/features/entitlements/server/resolver', () => ({ hasEntitlement: jest.fn().mockResolvedValue(true) }));
+jest.mock('./commercial-admission', () => ({
+  AI_COMMERCIAL_ADMISSION_ERROR_CODES: { budgetDenied: 'AI_COMMERCIAL_ADMISSION_BUDGET_DENIED' },
+  admitAiCommercialRequest: jest.fn(), settleAiCommercialRequest: jest.fn(), releaseAiCommercialRequest: jest.fn(),
+}));
+
+it('admits the exact scoped route, charges measured native-search requests, and retains unknown evidence', async () => {
+  const fixture = await enterprisePostgres([projects]);
+  try {
+    mockDatabase = fixture.database;
+    const tenantId = crypto.randomUUID();
+    const [project] = await mockDatabase.insert(projects).values({ tenantId, slug: 'fixture', name: 'Fixture' }).returning();
+    const scope = { tenantId, projectId: project.id, product: 'ai-workspace' as const };
+    const route = {
+      id: 'route', deployment: 'model', version: 'v1', provider: 'azure-openai', capability: 'language' as const,
+      enabled: true, allowedProducts: [scope.product], billingClass: 'azure-direct' as const, nativeSearch: true,
+    };
+    jest.mocked(admitAiCommercialRequest).mockResolvedValue({
+      creditReservation: { id: 'credit' }, budgetReservations: [],
+    } as never);
+    const response = (search: object) => new Response(JSON.stringify({
+      id: 'response', status: 'completed',
+      output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Answer' }] }],
+      usage: { input_tokens: 4, input_tokens_details: { cached_tokens: 2 }, output_tokens: 2 },
+      ...search,
+    }));
+    const fetcher = jest.fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(response({ tool_usage: { web_search: { num_requests: 3 } } }))
+      .mockResolvedValueOnce(response({}));
+    const adapter = createFoundryLanguageCapability(route, { resource: 'mkety-fixture', apiKey: 'fixture', maxSearchRequests: 3 }, fetcher);
+    const meter = { credits: '0.1', usdMicros: '0.01' };
+    const admit = createWorkspaceCapabilityAdmission({ tenantId, projectId: project.id, routeId: route.id,
+      dailyProviderLimitUsdMicros: 1000n, tariff: { rateVersion: 'r1', input: meter, cachedInput: meter, output: meter,
+        nativeSearch: { maxRequests: 3, credits: '2', usdMicros: '0.5' } },
+    });
+    const run = (key: string) => executeScopedCapability({
+      scope, routeId: route.id, billingMode: 'managed', signal: new AbortController().signal,
+      resolve: async () => adapter, admit,
+      request: { scope: { ...scope, idempotencyKey: key }, capability: 'language', search: 'native',
+        messages: [{ role: 'user', content: 'Fixture query' }], maxOutputTokens: 10 },
+    });
+    await expect(run('first')).resolves.toMatchObject({ output: { text: 'Answer' } });
+    expect(jest.mocked(admitAiCommercialRequest).mock.invocationCallOrder[0]).toBeLessThan(fetcher.mock.invocationCallOrder[0]);
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
+      max_tool_calls: 3, store: false, tools: [{ type: 'web_search' }],
+    });
+    expect(settleAiCommercialRequest).toHaveBeenCalledWith(expect.objectContaining({ actualCredits: 7n }));
+    await expect(run('first')).rejects.toThrow('already claimed');
+    await expect(run('second')).rejects.toThrow('reconciliation');
+    jest.mocked(admitAiCommercialRequest).mockRejectedValueOnce(Object.assign(new Error('Insufficient credit'), {
+      code: 'AI_CREDIT_RESERVATION_INSUFFICIENT_CREDITS',
+    }));
+    await expect(run('unfunded')).rejects.toThrow('Insufficient credit');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(settleAiCommercialRequest).toHaveBeenCalledTimes(1);
+    const rows = await mockDatabase.select().from(aiRequests).where(eq(aiRequests.tenantId, tenantId));
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'completed', settledCredits: 7n,
+        providerCostMetadata: expect.objectContaining({ providerCostUsdMicros: '2' }) }),
+      expect.objectContaining({ status: 'reconciliation_required',
+        providerCostMetadata: expect.objectContaining({ receipt: expect.objectContaining({ usage: { status: 'unknown' } }) }) }),
+      expect.objectContaining({ status: 'admission_denied' }),
+    ]));
+  } finally {
+    await fixture.client.close();
+  }
+});
