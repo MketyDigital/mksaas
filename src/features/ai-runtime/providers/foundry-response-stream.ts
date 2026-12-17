@@ -19,7 +19,7 @@ export async function readFoundryResponseStream(
   let dataSize = 0;
   let responseId: string | undefined;
   let textSize = 0;
-  function consume(line: string) {
+  function consume(line: string): ReturnType<typeof mapFoundryLanguageResponse> | undefined {
     if (line.endsWith('\r')) line = line.slice(0, -1);
     if (line.startsWith('data:')) {
       const value = line.slice(5).replace(/^ /, '');
