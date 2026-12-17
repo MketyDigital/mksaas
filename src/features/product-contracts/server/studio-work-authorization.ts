@@ -7,6 +7,7 @@ import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 import { getSessionByToken } from '@/shared/lib/auth/repository';
 
 import type { ContractScope } from './service';
+import { createStudioArtifactRightsService } from './studio-artifact-rights';
 import { studioCookie, studioOrigin } from './studio-identity';
 import { productTerms, studioContractRole } from './terms';
 
@@ -21,13 +22,14 @@ export type StudioWorkAuthorization = {
 export type StudioWorkAuthorizer = (input: StudioWorkAuthorization) => Promise<void>;
 
 /** Server-only boundary; never derive artifact rights from customer claims.
- * The caller must supply a trusted revision/rights/retention verifier for media.
- * No verifier means no media access. Historical unbound agreements cannot run work.
+ * Media defaults to the persisted, Ops-reviewed revision/rights/retention verifier.
+ * Historical unbound agreements cannot run work.
  */
 export function createStudioWorkAuthorizer(input: {
   database: Database;
   request: NextRequest;
-  authorizeArtifact?: (scope: ArtifactScope, artifactId: string, userId: string, contractId: string) => Promise<boolean>;
+  authorizeArtifact?: (scope: ArtifactScope, artifactId: string, userId: string, contractId: string,
+    capability: string, termsSha256: string) => Promise<boolean>;
 }): StudioWorkAuthorizer {
   return async ({ contract, contractId, scope, capability, rateVersion, artifactIds }) => {
     const unavailable = () => new Error('Studio work authorization unavailable.');
@@ -58,9 +60,12 @@ export function createStudioWorkAuthorizer(input: {
       !terms.data.studioProjectIds?.includes(scope.projectId) ||
       !terms.data.capabilities.includes(capability) || terms.data.rateVersion !== rateVersion) throw unavailable();
     for (const artifactId of new Set(artifactIds)) {
-      if (!input.authorizeArtifact || !await input.authorizeArtifact(scope, artifactId, session.user.id, contractId)) {
-        throw unavailable();
-      }
+      const allowed = input.authorizeArtifact
+        ? await input.authorizeArtifact(scope, artifactId, session.user.id, contractId, capability, row.contract.termsSha256)
+        : await createStudioArtifactRightsService(database).canUse({
+          scope, artifactId, contractId, capability, termsSha256: row.contract.termsSha256,
+        });
+      if (!allowed) throw unavailable();
     }
   };
 }

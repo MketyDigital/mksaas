@@ -4,6 +4,7 @@ import { requirePlatformControlAccess } from '@/features/platform-content/server
 import { withRequestDatabase } from '@/shared/db/request';
 
 import { type ContractScope, createProductContractService } from './service';
+import { createStudioArtifactRightsService } from './studio-artifact-rights';
 
 export async function createProductContract(opsTenant: string, tenantId: string, product: ContractScope['productKey'], key: string, terms: unknown) {
   return withRequestDatabase(async (database) => {
@@ -34,5 +35,20 @@ export async function approveProductProviderCostPolicy(opsTenant: string, scope:
   return withRequestDatabase(async (database) => {
     const actor = await requirePlatformControlAccess(opsTenant);
     await createProductContractService(database).approveProviderCostPolicy(scope, contractId, actor.userId, limitUsdMicros);
+  });
+}
+
+/** Ops reviews source rights/retention evidence before granting exact revision access. */
+export async function approveStudioArtifactRights(opsTenant: string, scope: ContractScope, input: unknown) {
+  return withRequestDatabase(async (database) => {
+    const actor = await requirePlatformControlAccess(opsTenant);
+    await createStudioArtifactRightsService(database).approve(scope, actor.userId, input);
+  });
+}
+
+export async function revokeStudioArtifactRights(opsTenant: string, scope: ContractScope, input: unknown) {
+  return withRequestDatabase(async (database) => {
+    const actor = await requirePlatformControlAccess(opsTenant);
+    await createStudioArtifactRightsService(database).revoke(scope, actor.userId, input);
   });
 }

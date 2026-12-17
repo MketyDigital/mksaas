@@ -35,7 +35,9 @@ export async function reuseStudioMedia(input: {
   const authorization = { contract, contractId, scope, capability, rateVersion: tariff.rateVersion };
   await input.authorize({ ...authorization, artifactIds: [input.sourceId] });
   signal.throwIfAborted();
-  const result = await input.lookup(scope, input.sourceId, input.profile, signal);
+  const result = await input.lookup(scope, input.sourceId, input.profile, signal, async (artifact) => {
+    await input.authorize({ ...authorization, artifactIds: [input.sourceId, artifact.revision.artifactId] });
+  });
   if (result.status !== 'reused') return result;
   await input.authorize({ ...authorization, artifactIds: [input.sourceId, result.artifact.revision.artifactId] });
   signal.throwIfAborted();

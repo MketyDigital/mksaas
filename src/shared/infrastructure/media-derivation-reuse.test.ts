@@ -59,3 +59,11 @@ it('fails closed for missing, corrupt or cross-project results', async () => {
   f.verify.mockRejectedValueOnce(new Error('checksum mismatch'));
   await expect(f.lookup(scope, source.revision.artifactId, profile, signal)).rejects.toThrow('checksum');
 });
+
+it('checks result rights before reading or verifying its private bytes', async () => {
+  const f = await fixture();
+  const authorize = jest.fn().mockRejectedValue(new Error('Result rights unavailable'));
+  await expect(f.lookup(scope, source.revision.artifactId, profile, signal, authorize)).rejects.toThrow('Result rights');
+  expect(authorize).toHaveBeenCalledWith(result);
+  expect(f.verify).not.toHaveBeenCalled();
+});

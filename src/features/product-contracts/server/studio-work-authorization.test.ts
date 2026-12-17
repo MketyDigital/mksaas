@@ -23,7 +23,7 @@ const terms = {
   fundingMode: 'full_period', engagementType: 'fixed_project', capabilities: ['transcription'], rateVersion: 'r1',
   rightsAndData: 'Fixture rights', serviceAndCancellation: 'Fixture service',
 };
-const row = { subject: 'seat', contract: { terms, status: 'active', startsAt: new Date(terms.startsAt),
+const row = { subject: 'seat', contract: { terms, termsSha256: 'a'.repeat(64), status: 'active', startsAt: new Date(terms.startsAt),
   endsAt: new Date(terms.endsAt), acceptedAt: new Date(), provisionedAt: new Date() } };
 const previous = process.env.MKETY_STUDIO_AUTH_ENABLED;
 
@@ -51,7 +51,7 @@ it('authorizes only a Studio session, named seat, project and accepted rate with
   const f = fixture();
   await expect(f.authorize(work)).resolves.toBeUndefined();
   expect(mockSession).toHaveBeenCalledWith('fixture', f.database, 'studio');
-  expect(f.authorizeArtifact).toHaveBeenCalledWith(scope, 'source', 'user', 'contract');
+  expect(f.authorizeArtifact).toHaveBeenCalledWith(scope, 'source', 'user', 'contract', 'transcription', 'a'.repeat(64));
   f.authorizeArtifact.mockResolvedValueOnce(false);
   await expect(f.authorize(work)).rejects.toThrow('authorization unavailable');
   await expect(createStudioWorkAuthorizer(f)(work)).resolves.toBeUndefined();
