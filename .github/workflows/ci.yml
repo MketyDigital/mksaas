@@ -45,6 +45,11 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Build and load isolated Azure shared-job Functions
+        run: |
+          node scripts/build-shared-job-functions.mjs
+          MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false node dist/shared-job-functions/index.js
+
   type-check:
     name: Type-check
     runs-on: ubuntu-latest
