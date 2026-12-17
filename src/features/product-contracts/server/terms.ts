@@ -9,6 +9,7 @@ export const productTerms = z.strictObject({
   parties: text,
   signatorySubject: z.string().min(1).max(255),
   memberSubjects: z.array(z.string().min(1).max(255)).max(250).optional(),
+  studioProjectIds: z.array(z.uuid()).min(1).max(100).optional(),
   startsAt: z.iso.datetime(),
   endsAt: z.iso.datetime(),
   currency: z.enum(['USD', 'NGN']),
@@ -45,6 +46,7 @@ export function normalizeProductTerms(input: unknown) {
   if (terms.providerCostLimitUsdMicros !== undefined) throw new Error('Internal cost policy must be configured separately.');
   terms.capabilities = [...new Set(terms.capabilities)].sort();
   if (terms.memberSubjects) terms.memberSubjects = [...new Set(terms.memberSubjects)].sort();
+  if (terms.studioProjectIds) terms.studioProjectIds = [...new Set(terms.studioProjectIds.map((id) => id.toLowerCase()))].sort();
   return { terms, hash: createHash('sha256').update(JSON.stringify(terms)).digest('hex') };
 }
 
@@ -58,7 +60,8 @@ export function studioContractRole(terms: z.infer<typeof productTerms>, subject:
 export function customerProductTerms(terms: z.infer<typeof productTerms>) {
   return {
     legalVersion: terms.legalVersion, parties: terms.parties, signatorySubject: terms.signatorySubject,
-    memberSubjects: terms.memberSubjects, startsAt: terms.startsAt, endsAt: terms.endsAt,
+    memberSubjects: terms.memberSubjects, studioProjectIds: terms.studioProjectIds,
+    startsAt: terms.startsAt, endsAt: terms.endsAt,
     currency: terms.currency, commitmentMinor: terms.commitmentMinor, minimumFundingMinor: terms.minimumFundingMinor,
     serviceFeeMinor: terms.serviceFeeMinor, spendingLimitMinor: terms.spendingLimitMinor,
     fundingMode: terms.fundingMode, engagementType: terms.engagementType, capabilities: terms.capabilities,

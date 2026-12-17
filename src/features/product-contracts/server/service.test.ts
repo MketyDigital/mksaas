@@ -35,6 +35,13 @@ it('grants agreement rights only to named subjects and preserves older terms has
   expect(studioContractRole(members.terms, 'seat-a')).toBe('member');
   expect(studioContractRole(members.terms, 'subject')).toBe('signatory');
   expect(studioContractRole(members.terms, 'other-tenant-member')).toBeNull();
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+  const projects = normalizeProductTerms({ ...terms, studioProjectIds: [b, a, b] });
+  expect(projects.hash).toBe(normalizeProductTerms({ ...terms, studioProjectIds: [a, b] }).hash);
+  expect(projects.hash).not.toBe(original.hash);
+  expect(original.terms.studioProjectIds).toBeUndefined();
+  expect(() => normalizeProductTerms({ ...terms, studioProjectIds: [] })).toThrow();
 });
 
 it('isolates product contracts and applies paid allowances exactly once under concurrency', async () => {

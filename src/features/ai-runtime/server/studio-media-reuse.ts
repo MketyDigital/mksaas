@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { ContractScope, createProductContractService } from '@/features/product-contracts/server/service';
+import type { StudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import type { createMediaDerivationReuse, MediaDerivationProfile } from '@/shared/infrastructure/media-derivation-reuse';
 import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 
@@ -9,9 +10,10 @@ type Tariff =
   | { kind: 'included'; rateVersion: string }
   | { kind: 'per-service'; rateVersion: string; amountMinor: bigint };
 
-/** Call after authorizing the Studio seat, project, source rights and retention. */
+/** Authorize both the source and any derived result before customer service charging. */
 export async function reuseStudioMedia(input: {
   ledger: Ledger;
+  authorize: StudioWorkAuthorizer;
   lookup: ReturnType<typeof createMediaDerivationReuse>;
   contract: ContractScope;
   contractId: string;
@@ -30,8 +32,12 @@ export async function reuseStudioMedia(input: {
   if (!entitlement?.capabilities.includes(capability) || entitlement.rateVersion !== tariff.rateVersion) {
     throw new Error('Studio reuse entitlement or tariff unavailable.');
   }
+  const authorization = { contract, contractId, scope, capability, rateVersion: tariff.rateVersion };
+  await input.authorize({ ...authorization, artifactIds: [input.sourceId] });
+  signal.throwIfAborted();
   const result = await input.lookup(scope, input.sourceId, input.profile, signal);
   if (result.status !== 'reused') return result;
+  await input.authorize({ ...authorization, artifactIds: [input.sourceId, result.artifact.revision.artifactId] });
   signal.throwIfAborted();
   if (tariff.kind === 'included') {
     const current = await input.ledger.access(contract, contractId);

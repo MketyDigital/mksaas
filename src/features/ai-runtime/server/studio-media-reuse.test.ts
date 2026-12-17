@@ -16,7 +16,8 @@ it('applies only the approved customer tariff after verified reuse', async () =>
     .mockResolvedValue({ status: 'reused', artifact, jobId: 'job', plan });
   const ledger = { access: jest.fn().mockResolvedValue({ capabilities: ['analysis'], rateVersion: 'r1' }),
     chargeReusedService: jest.fn().mockResolvedValue({ charged: true }) };
-  const input = { lookup, ledger, scope, contract, contractId: 'contract', sourceId: 'source', profile,
+  const authorize = jest.fn().mockResolvedValue(undefined);
+  const input = { lookup, ledger, authorize, scope, contract, contractId: 'contract', sourceId: 'source', profile,
     capability: 'analysis', operationKey: 'customer-analysis', signal: new AbortController().signal };
   await reuseStudioMedia({ ...input, tariff: { kind: 'included', rateVersion: 'r1' } });
   expect(ledger.chargeReusedService).not.toHaveBeenCalled();
@@ -33,4 +34,11 @@ it('applies only the approved customer tariff after verified reuse', async () =>
   expect(ledger.chargeReusedService).toHaveBeenCalledTimes(1);
   await expect(reuseStudioMedia({ ...input, tariff: { ...tariff, rateVersion: 'other' } })).rejects.toThrow('tariff');
   expect(lookup).toHaveBeenCalledTimes(3);
+  authorize.mockRejectedValueOnce(new Error('Source rights unavailable'));
+  await expect(reuseStudioMedia({ ...input, tariff })).rejects.toThrow('Source rights');
+  expect(lookup).toHaveBeenCalledTimes(3);
+  authorize.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Result rights unavailable'));
+  await expect(reuseStudioMedia({ ...input, tariff })).rejects.toThrow('Result rights');
+  expect(ledger.chargeReusedService).toHaveBeenCalledTimes(1);
+  expect(authorize).toHaveBeenLastCalledWith(expect.objectContaining({ artifactIds: ['source', 'result'] }));
 });

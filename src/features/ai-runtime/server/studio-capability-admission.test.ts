@@ -28,10 +28,11 @@ function fixture(usage: SharedCapabilityResult['receipt']['usage']) {
   const price = jest.fn().mockResolvedValue({
     ...receipt, rateVersion: 'r1', meters: [{ meter: 'requests', maxQuantity: 2n, minorPerUnit: 3n, providerUsdMicrosPerUnit: 20n }],
   });
-  const admit = createStudioCapabilityAdmission({ ledger, contract, contractId: 'contract-a', projectId: scope.projectId, price });
+  const authorize = jest.fn().mockResolvedValue(undefined);
+  const admit = createStudioCapabilityAdmission({ ledger, contract, contractId: 'contract-a', projectId: scope.projectId, price, authorize });
   const input = { request, scope, routeId: route.id, billingMode: 'sponsored' as const,
     signal: new AbortController().signal, resolve: async () => adapter, admit };
-  return { ledger, execute, price, input };
+  return { ledger, execute, price, input, authorize };
 }
 it('reserves the pinned contract rate before dispatch and settles measured usage', async () => {
   const f = fixture({ status: 'reported', units: [{ meter: 'requests', quantity: '1' }] });
@@ -85,4 +86,22 @@ it('refuses an unpriced provider before a reservation or dispatch', async () => 
   await expect(executeScopedCapability(f.input)).rejects.toThrow('Invalid Studio meter price');
   expect(f.ledger.reserve).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
+});
+
+it('requires authorization before a hold and rechecks before dispatch', async () => {
+  const denied = fixture({ status: 'unknown' });
+  denied.authorize.mockRejectedValueOnce(new Error('Seat unavailable'));
+  await expect(executeScopedCapability(denied.input)).rejects.toThrow('Seat unavailable');
+  expect(denied.ledger.reserve).not.toHaveBeenCalled();
+  expect(denied.execute).not.toHaveBeenCalled();
+
+  const revoked = fixture({ status: 'unknown' });
+  revoked.authorize.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Seat revoked'));
+  await expect(executeScopedCapability(revoked.input)).rejects.toThrow('Seat revoked');
+  expect(revoked.authorize).toHaveBeenCalledWith(expect.objectContaining({
+    contract, contractId: 'contract-a', scope, capability: 'web-search', rateVersion: 'r1', artifactIds: [],
+  }));
+  expect(revoked.ledger.reserve).toHaveBeenCalledTimes(1);
+  expect(revoked.ledger.settleUsage).toHaveBeenCalledWith(contract, 'contract-a', expect.any(String), { status: 'not-dispatched' });
+  expect(revoked.execute).not.toHaveBeenCalled();
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { normalizeCapabilityPrice } from '@/features/product-contracts/server/capability-accounting';
 import type { ContractScope, createProductContractService } from '@/features/product-contracts/server/service';
+import type { StudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 
 import type { CapabilityRoute, SharedCapabilityRequest } from '../providers/capability-contracts';
 import type { executeScopedCapability } from '../providers/capability-runtime';
@@ -28,15 +29,16 @@ function priceDecimal(value: unknown): string {
   throw new Error('Invalid Studio meter price.');
 }
 
-/** Internal bridge only. Caller must authorize named seat, project, agreement
- * and artifact rights, resolve a priced route and enforce any platform-wide provider limits.
- * No customer endpoint or provider is enabled by this factory.
+/** Internal bridge only. The trusted authorizer checks seat, project, agreement
+ * and artifact rights before reserving and again before dispatch. Caller must
+ * also enforce platform-wide provider limits. No customer endpoint is enabled.
  */
 export function createStudioCapabilityAdmission(input: {
   ledger: Ledger;
   contract: ContractScope;
   contractId: string;
   projectId: string;
+  authorize: StudioWorkAuthorizer;
   price(request: SharedCapabilityRequest, route: CapabilityRoute): Promise<StudioCapabilityPrice | null>;
 }): Admit {
   return async (request, adapter) => {
@@ -67,6 +69,11 @@ export function createStudioCapabilityAdmission(input: {
       meters,
     });
     if (providerReserved === null) throw new Error('Invalid Studio meter price.');
+    const artifactIds = request.capability === 'image' ? request.referenceArtifactIds
+      : request.capability === 'transcription' || request.capability === 'video-analysis' ? [request.artifactId] : [];
+    const authorization = { contract: input.contract, contractId: input.contractId, scope,
+      capability: request.capability, rateVersion: selected.rateVersion, artifactIds };
+    await input.authorize(authorization);
     // Deliberately exclude route and request body: changing either must not
     // permit a second dispatch for the same scoped operation key.
     const key = 'capability:' + createHash('sha256').update(JSON.stringify([
@@ -78,6 +85,9 @@ export function createStudioCapabilityAdmission(input: {
     );
     if (!hold.created) throw new Error('Studio capability was already claimed.');
     return {
+      async beginDispatch() {
+        await input.authorize(authorization);
+      },
       async complete(result) {
         const { receipt } = result;
         if (hold.rateVersion !== selected.rateVersion ||
