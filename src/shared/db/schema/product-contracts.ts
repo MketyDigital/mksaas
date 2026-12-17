@@ -13,6 +13,7 @@ export const productContracts = appSchema.table('product_contracts', {
   planVersionId: uuid('plan_version_id').notNull().references(() => billingPlanVersions.id, { onDelete: 'restrict' }),
   version: integer('version').notNull(),
   terms: jsonb('terms').notNull(),
+  internalCostPolicy: jsonb('internal_cost_policy'),
   termsSha256: varchar('terms_sha256', { length: 64 }).notNull(),
   startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
   endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),

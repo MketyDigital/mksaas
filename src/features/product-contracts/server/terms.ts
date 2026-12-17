@@ -38,8 +38,11 @@ export const productTerms = z.strictObject({
   }
 });
 
+/** Legacy parser remains readable for historical agreement hashes. New offers
+ * must not carry internal provider ceilings in the accepted customer terms. */
 export function normalizeProductTerms(input: unknown) {
   const terms = productTerms.parse(input);
+  if (terms.providerCostLimitUsdMicros !== undefined) throw new Error('Internal cost policy must be configured separately.');
   terms.capabilities = [...new Set(terms.capabilities)].sort();
   if (terms.memberSubjects) terms.memberSubjects = [...new Set(terms.memberSubjects)].sort();
   return { terms, hash: createHash('sha256').update(JSON.stringify(terms)).digest('hex') };
@@ -49,3 +52,23 @@ export function studioContractRole(terms: z.infer<typeof productTerms>, subject:
   if (subject === terms.signatorySubject) return 'signatory';
   return terms.memberSubjects?.includes(subject) ? 'member' : null;
 }
+
+/** Explicit public projection, including only customer agreement fields.
+ * Never spread a database row or an internal policy into a customer response. */
+export function customerProductTerms(terms: z.infer<typeof productTerms>) {
+  return {
+    legalVersion: terms.legalVersion, parties: terms.parties, signatorySubject: terms.signatorySubject,
+    memberSubjects: terms.memberSubjects, startsAt: terms.startsAt, endsAt: terms.endsAt,
+    currency: terms.currency, commitmentMinor: terms.commitmentMinor, minimumFundingMinor: terms.minimumFundingMinor,
+    serviceFeeMinor: terms.serviceFeeMinor, spendingLimitMinor: terms.spendingLimitMinor,
+    fundingMode: terms.fundingMode, engagementType: terms.engagementType, capabilities: terms.capabilities,
+    rateVersion: terms.rateVersion, rightsAndData: terms.rightsAndData, serviceAndCancellation: terms.serviceAndCancellation,
+  };
+}
+
+export const internalProviderCostPolicy = z.strictObject({
+  limitUsdMicros: minor.refine((value) => value !== '0'),
+  approvedBy: z.string().min(1).max(255),
+  approvedAt: z.iso.datetime(),
+  termsSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});

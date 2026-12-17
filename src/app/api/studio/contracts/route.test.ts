@@ -80,3 +80,19 @@ it('rejects unrelated subjects and permits the named signatory to see and accept
   expect((await POST(request({ operation: 'accept', hash }))).status).toBe(200);
   expect(mockRespond).toHaveBeenCalledWith(expect.objectContaining({ productKey: 'studio' }), contractId, 'signer', hash, true);
 });
+
+it('never serializes internal policy or legacy cost fields to the signatory', async () => {
+  const historical = { ...contract, internalCostPolicy: { limitUsdMicros: '987654', approvedBy: 'ops' },
+    terms: { ...contract.terms, providerCostLimitUsdMicros: '123456' } };
+  mockRead.mockResolvedValue([{ subject: 'signer', contract: historical, engagement: { id: engagementId, tenantId: 'tenant' } }]);
+  const response = await GET(request());
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.termsHash).toBe(hash);
+  expect(body.terms).toMatchObject({ commitmentMinor: '100', spendingLimitMinor: '100', rateVersion: 'r1' });
+  expect(JSON.stringify(body)).not.toMatch(/providerCostLimitUsdMicros|internalCostPolicy|987654|123456|approvedBy/);
+  mockRead.mockResolvedValue([{ subject: 'signer', contract: { ...historical, status: 'offered' }, engagement: { id: engagementId, tenantId: 'tenant' } }]);
+  expect((await GET(request())).status).toBe(404);
+  expect((await POST(request({ operation: 'accept', hash }))).status).toBe(404);
+  expect(mockRespond).not.toHaveBeenCalled();
+});

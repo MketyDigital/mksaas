@@ -13,7 +13,7 @@ import {
   normalizeCapabilityPrice,
   normalizeCapabilityReceipt,
 } from './capability-accounting';
-import { normalizeProductTerms, productTerms } from './terms';
+import { internalProviderCostPolicy, normalizeProductTerms, productTerms } from './terms';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Product = typeof productEngagements.$inferSelect.productKey;
@@ -79,10 +79,34 @@ export function createProductContractService(database: Pick<Database, 'transacti
         return draft;
       });
     },
+    /** Ops-only, one approval per immutable agreement version. No automatic
+     * migration of historical customer terms into an approved internal ceiling. */
+    approveProviderCostPolicy(scope: ContractScope, contractId: string, actor: string, limitUsdMicros: string, now = new Date()) {
+      return database.transaction(async (tx) => {
+        const row = await read(tx, scope, contractId);
+        const terms = productTerms.parse(row.terms);
+        const policy = internalProviderCostPolicy.parse({
+          limitUsdMicros, approvedBy: actor, approvedAt: now.toISOString(), termsSha256: row.termsSha256,
+        });
+        if (scope.productKey !== 'studio' || terms.currency !== 'USD' ||
+            !['draft', 'offered', 'accepted', 'active'].includes(row.status) || row.endsAt <= now ||
+            BigInt(policy.limitUsdMicros) > (BigInt(terms.commitmentMinor) - BigInt(terms.serviceFeeMinor)) * 10_000n) {
+          throw new Error('Provider cost policy unavailable.');
+        }
+        if (row.internalCostPolicy !== null) {
+          const previous = internalProviderCostPolicy.parse(row.internalCostPolicy);
+          if (previous.termsSha256 !== row.termsSha256 || previous.limitUsdMicros !== policy.limitUsdMicros) {
+            throw new Error('Provider cost policy already approved; review a new agreement version.');
+          }
+          return;
+        }
+        await tx.update(productContracts).set({ internalCostPolicy: policy }).where(eq(productContracts.id, row.id));
+      });
+    },
     offer(scope: ContractScope, contractId: string, actor: string, now = new Date()) {
       return database.transaction(async (tx) => {
         const row = await read(tx, scope, contractId);
-        if (row.status !== 'draft' || row.endsAt <= now) throw new Error('Draft is unavailable.');
+        if (row.status !== 'draft' || row.endsAt <= now || productTerms.parse(row.terms).providerCostLimitUsdMicros !== undefined) throw new Error('Draft is unavailable; issue clean customer terms.');
         const [newer] = await tx.select({ id: productContracts.id }).from(productContracts).where(and(
           eq(productContracts.engagementId, scope.engagementId), sql`${productContracts.version} > ${row.version}`,
           inArray(productContracts.status, ['offered', 'accepted', 'active', 'suspended']),
@@ -98,7 +122,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
       return database.transaction(async (tx) => {
         const row = await read(tx, scope, contractId);
         const terms = productTerms.parse(row.terms);
-        if (row.status !== 'offered' || row.endsAt <= now || row.termsSha256 !== hash || terms.signatorySubject !== subject) {
+        if (row.status !== 'offered' || row.endsAt <= now || row.termsSha256 !== hash || terms.signatorySubject !== subject ||
+            (accept && terms.providerCostLimitUsdMicros !== undefined)) {
           throw new Error('Offer, version or signatory is unavailable.');
         }
         await tx.update(productContracts).set(accept ? { status: 'accepted', acceptedBy: subject, acceptedAt: now }
@@ -228,7 +253,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
           throw new Error('Contract allowance exhausted.');
         }
         if (pricing) {
-          if (terms.currency !== 'USD' || !terms.providerCostLimitUsdMicros || pricing.providerReserved === null) {
+          const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
+          if (terms.currency !== 'USD' || !policy.success || policy.data.termsSha256 !== row.termsSha256 || pricing.providerReserved === null) {
             throw new Error('Approved provider cost envelope is unavailable.');
           }
           // The engagement lock held by read() serializes both allowance and cost claims.
@@ -241,7 +267,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
                 (${productContractUsage.status} = 'settled' and ${productContractUsage.actualProviderCostUsdMicros} is null)))::text`,
           }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
           const nextCost = BigInt(cost.spent) + pricing.providerReserved;
-          if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(terms.providerCostLimitUsdMicros) ||
+          if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(policy.data.limitUsdMicros) ||
               nextCost > availableFunding * 10_000n) throw new Error('Studio provider cost envelope exhausted or requires review.');
         }
         await tx.insert(productContractUsage).values({

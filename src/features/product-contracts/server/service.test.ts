@@ -44,12 +44,14 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0055_product_contracts.sql', 'utf8'));
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0056_product_capability_evidence.sql', 'utf8'));
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0057_product_provider_cost.sql', 'utf8'));
+    await fixture.client.exec(readFileSync('src/shared/db/migrations/0058_internal_contract_cost_policy.sql', 'utf8'));
     const service = createProductContractService(database);
     const tenant = crypto.randomUUID();
     const studio = await service.openEngagement(tenant, 'studio', 'project');
     const enterprise = await service.openEngagement(tenant, 'enterprise-ai', 'project');
     await expect(service.openEngagement(tenant, 'studio', 'project')).resolves.toEqual(studio);
-    const first = await service.draft(studio, 'operator', { ...terms, providerCostLimitUsdMicros: '60' });
+    await expect(service.draft(studio, 'operator', { ...terms, providerCostLimitUsdMicros: '60' })).rejects.toThrow('separately');
+    const first = await service.draft(studio, 'operator', terms);
     const second = await service.draft(enterprise, 'operator', terms);
     expect(first.planVersionId).not.toBe(second.planVersionId);
     await service.offer(studio, first.id, 'operator', now);
@@ -95,6 +97,14 @@ it('isolates product contracts and applies paid allowances exactly once under co
     const price = { ...identity, projectId: 'project-a', rateVersion: 'r1',
       meters: [{ meter: 'requests', maxQuantity: '2', minorPerUnit: '10', providerUsdMicrosPerUnit: '20' }] };
     const evidence = { ...identity, usage: { status: 'reported', units: [{ meter: 'requests', quantity: '1' }] } };
+    await expect(service.reserve(studio, first.id, 'priced', 'render', 20n, now, 'r1', price)).rejects.toThrow('cost envelope');
+    await expect(service.approveProviderCostPolicy(enterprise, first.id, 'ops', '60', now)).rejects.toThrow('unavailable');
+    await service.approveProviderCostPolicy(studio, first.id, 'ops', '60', now);
+    await service.approveProviderCostPolicy(studio, first.id, 'other-ops', '60', now);
+    await expect(service.approveProviderCostPolicy(studio, first.id, 'ops', '61', now)).rejects.toThrow('already approved');
+    const approved = await database.query.productContracts.findFirst({ where: eq(schema.productContracts.id, first.id) });
+    expect(approved).toMatchObject({ termsSha256: first.termsSha256, terms: first.terms,
+      internalCostPolicy: { limitUsdMicros: '60', approvedBy: 'ops', termsSha256: first.termsSha256 } });
     await service.reserve(studio, first.id, 'priced', 'render', 20n, now, 'r1', price);
     await expect(service.settleUsage(studio, first.id, 'priced', { status: 'measured', actualMinor: 10n })).rejects.toThrow('recorded evidence');
     await service.recordCapabilityReceipt(studio, first.id, 'priced', evidence);

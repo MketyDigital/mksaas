@@ -28,3 +28,11 @@ export async function updateProductContract(opsTenant: string, scope: ContractSc
     }
   });
 }
+
+/** Internal approval is a separate privileged action, not part of the quote. */
+export async function approveProductProviderCostPolicy(opsTenant: string, scope: ContractScope, contractId: string, limitUsdMicros: string) {
+  return withRequestDatabase(async (database) => {
+    const actor = await requirePlatformControlAccess(opsTenant);
+    await createProductContractService(database).approveProviderCostPolicy(scope, contractId, actor.userId, limitUsdMicros);
+  });
+}
