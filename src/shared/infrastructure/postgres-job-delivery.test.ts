@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 
 import type { Database } from '@/shared/db';
 
+import { createArtifactVerificationHandlers, createArtifactVerificationRequest } from './artifact-verification-job';
 import { createAzureJobDelivery } from './azure-job-delivery';
 import { createJobConsumer } from './job-consumer';
 import { type JobInputs, jobInputsDigest } from './job-inputs';
@@ -115,6 +116,37 @@ it('durably relays lookup keys, rejects duplicate claims and recovers expired le
     });
     await expect(consume({ version: 1, jobId: mismatched.id }, signal)).resolves.toBe('reconcile');
     expect(execute).toHaveBeenCalledTimes(1);
+
+    const verify = jest.fn().mockResolvedValue(undefined);
+    const verificationHandlers = createArtifactVerificationHandlers({ verify });
+    const routes = new Set(verificationHandlers.keys());
+    const unrouted = await repository.submit({ ...request, idempotencyKey: 'unrouted' });
+    for (const product of ['ai-workspace', 'studio', 'factsport-tv'] as const) {
+      const scope = { ...request.scope, product };
+      const artifact = {
+        revision: { ...scope, artifactId: tenantId, revisionId: projectId },
+        storage: 'azure-blob' as const,
+        contentType: 'audio/wav',
+        byteLength: 5,
+        sha256: manifest.artifacts[0].sha256,
+      };
+      const input = await createArtifactVerificationRequest(scope, artifact, 'verify');
+      const submitted = await repository.submit(input);
+      expect((await repository.submit(input)).id).toBe(submitted.id);
+      expect(await repository.claim({ version: 1, jobId: submitted.id }, new Set(['studio:unrelated']))).toBeNull();
+      const enqueue = jest.fn().mockResolvedValue(undefined);
+      expect(await repository.relay({ enqueue }, 20, routes)).toEqual({ attempted: 1, sent: 1 });
+      const verificationWorker = createJobConsumer({
+        ...repository, claim: (message) => repository.claim(message, routes),
+      }, verificationHandlers, { findReady: jest.fn().mockResolvedValue(artifact) });
+      const delivery = enqueue.mock.calls[0][0];
+      await expect(verificationWorker(delivery, signal)).resolves.toBe('completed');
+      await expect(verificationWorker(delivery, signal)).resolves.toBe('already-handled');
+      expect(verify).toHaveBeenLastCalledWith(artifact, expect.any(AbortSignal));
+    }
+    expect(verify).toHaveBeenCalledTimes(3);
+    expect((await repository.submit({ ...request, idempotencyKey: 'unrouted' })).state.status).toBe('queued');
+    expect(await repository.claim({ version: 1, jobId: unrouted.id }, routes)).toBeNull();
   } finally {
     await pg.close();
   }

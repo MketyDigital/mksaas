@@ -78,6 +78,8 @@ it('uses a conditional R2 put and cancels an oversized read', async () => {
   await expect(store.read(key, 4, signal)).rejects.toThrow('read limit');
   expect(send.mock.calls[1][0]).toBeInstanceOf(GetObjectCommand);
   expect(cancel).toHaveBeenCalledTimes(1);
+  send.mockResolvedValueOnce({ Body: { transformToWebStream: () => new Response(bytes).body } });
+  await expect(store.verify!(key, artifact, signal)).resolves.toBeUndefined();
 });
 
 it('uses the configured Azure container, conditional writes and bounded reads', async () => {
@@ -104,4 +106,14 @@ it('uses the configured Azure container, conditional writes and bounded reads', 
   await expect(store.read(key, 5, signal)).resolves.toEqual(bytes.buffer);
   await expect(store.read('../other-container', 5, signal)).rejects.toThrow('key');
   expect(fetcher).toHaveBeenCalledTimes(2);
+  fetcher.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 2));
+      controller.enqueue(bytes.slice(2));
+      controller.close();
+    },
+  })));
+  await expect(store.verify!(key, artifact, signal)).resolves.toBeUndefined();
+  fetcher.mockResolvedValueOnce(new Response(new TextEncoder().encode('hallo')));
+  await expect(store.verify!(key, artifact, signal)).rejects.toThrow('checksum');
 });

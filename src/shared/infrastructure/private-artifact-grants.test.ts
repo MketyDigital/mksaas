@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { S3Client } from '@aws-sdk/client-s3';
 
-import { createAzureBlobReadSigner } from './azure-blob-artifact-grants';
+import { createAzureBlobDelegationKeySource, createAzureBlobReadSigner } from './azure-blob-artifact-grants';
 import { grantPrivateArtifactRead } from './private-artifact-grants';
 import type { PrivateArtifact } from './private-artifacts';
 import { createR2ArtifactReadSigner, createR2ArtifactUploadSigner } from './r2-artifact-grants';
@@ -101,6 +101,33 @@ it('signs Azure read-only SAS parameters and rejects an expired delegation windo
   expect(url.searchParams.has('value')).toBe(false);
   getDelegationKey.mockResolvedValueOnce({ ...key, expiresAt: new Date(now + 10_000).toISOString() });
   await expect(grantPrivateArtifactRead(input)).rejects.toThrow('lifetime');
+});
+
+it('requests a managed Azure delegation key and rejects malformed responses', async () => {
+  const expiry = new Date(Date.now() + 900_000).toISOString();
+  const start = new Date(Date.now() - 60_000).toISOString();
+  const fetcher = jest.fn<Promise<Response>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(new Response(
+      `<UserDelegationKey><SignedOid>${artifactId}</SignedOid><SignedTid>${artifactId}</SignedTid>` +
+      `<SignedStart>${start}</SignedStart><SignedExpiry>${expiry}</SignedExpiry><SignedService>b</SignedService>` +
+      '<SignedVersion>2023-11-03</SignedVersion><Value>fixture</Value></UserDelegationKey>',
+    ))
+    .mockResolvedValueOnce(new Response('<UserDelegationKey/>'));
+  const getDelegationKey = createAzureBlobDelegationKeySource({
+    account: 'mketyfixture', getStorageToken: async () => 'fixture-token', fetcher,
+  });
+  await expect(getDelegationKey(signal)).resolves.toMatchObject({
+    objectId: artifactId, expiresAt: expiry, service: 'b',
+  });
+  expect(fetcher).toHaveBeenCalledWith(
+    'https://mketyfixture.blob.core.windows.net/?restype=service&comp=userdelegationkey',
+    expect.objectContaining({
+      method: 'POST', redirect: 'error',
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture-token' }),
+      body: expect.stringMatching(/^<KeyInfo><Start>.+<\/Start><Expiry>.+<\/Expiry><\/KeyInfo>$/),
+    }),
+  );
+  await expect(getDelegationKey(signal)).rejects.toThrow('Invalid Azure delegation key response.');
 });
 
 it('binds the R2 upload signature to an exact size, media type and create-only condition', async () => {

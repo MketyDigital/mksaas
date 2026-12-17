@@ -1,5 +1,5 @@
 import type { PrivateObjectContent } from './private-artifact-content';
-import { readPrivateObject } from './read-private-object';
+import { readPrivateObject, verifyPrivateObjectStream } from './read-private-object';
 
 /** Use a server identity scoped to the configured Azure Storage container. */
 export function createAzureBlobArtifactContent(config: {
@@ -34,16 +34,24 @@ export function createAzureBlobArtifactContent(config: {
       redirect: 'error',
     });
   }
+  async function open(key: string, signal: AbortSignal) {
+    const response = await request(key, { method: 'GET' }, signal);
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('Azure private object is unavailable.');
+    }
+    const length = response.headers.get('Content-Length');
+    return { body: response.body, length: length === null ? undefined : Number(length) };
+  }
   return {
     provider: 'azure-blob',
     async read(key, maxBytes, signal) {
-      const response = await request(key, { method: 'GET' }, signal);
-      if (!response.ok || !response.body) {
-        await response.body?.cancel().catch(() => {});
-        throw new Error('Azure private object is unavailable.');
-      }
-      const length = response.headers.get('Content-Length');
-      return readPrivateObject(response.body, length === null ? undefined : Number(length), maxBytes, signal);
+      const { body, length } = await open(key, signal);
+      return readPrivateObject(body, length, maxBytes, signal);
+    },
+    async verify(key, expected, signal) {
+      const { body, length } = await open(key, signal);
+      return verifyPrivateObjectStream(body, length, expected, signal);
     },
     async putIfAbsent(key, bytes, contentType, signal) {
       const response = await request(

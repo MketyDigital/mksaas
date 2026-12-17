@@ -1,10 +1,17 @@
+import { S3Client } from '@aws-sdk/client-s3';
 import { app } from '@azure/functions';
 import { ManagedIdentityCredential } from '@azure/identity';
 
 import { createSharedJobWorker } from '@/features/ai-runtime/server/shared-job-worker';
+import { db } from '@/shared/db/cloudflare';
+import { createArtifactVerificationHandlers } from '@/shared/infrastructure/artifact-verification-job';
+import { createAzureBlobArtifactContent } from '@/shared/infrastructure/azure-blob-artifact-content';
 import { createAzureJobDelivery } from '@/shared/infrastructure/azure-job-delivery';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import type { JobProviderStatusLookup } from '@/shared/infrastructure/job-provider-status';
+import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
+import { createPrivateArtifactContent, type PrivateObjectContent } from '@/shared/infrastructure/private-artifact-content';
+import { createR2ArtifactContent } from '@/shared/infrastructure/r2-artifact-content';
 
 import { registerSharedJobTriggers } from './triggers';
 
@@ -15,29 +22,57 @@ export function startSharedJobFunctions(
   const account = process.env.MKETY_SHARED_JOB_STORAGE_ACCOUNT ?? '';
   const queueName = process.env.MKETY_SHARED_JOB_QUEUE ?? '';
   if (!process.env.DATABASE_URL) throw new Error('Shared jobs require a database connection.');
-  if (handlers.size && process.env.MKETY_SHARED_JOB_STORAGE__queueServiceUri !== `https://${account}.queue.core.windows.net`) {
+  const blobAccount = process.env.MKETY_SHARED_JOB_BLOB_ACCOUNT;
+  const blobContainer = process.env.MKETY_SHARED_JOB_BLOB_CONTAINER;
+  if (Boolean(blobAccount) !== Boolean(blobContainer)) throw new Error('Shared job Blob configuration is incomplete.');
+  const r2Account = process.env.MKETY_SHARED_JOB_R2_ACCOUNT;
+  const r2Bucket = process.env.MKETY_SHARED_JOB_R2_BUCKET;
+  const accessKeyId = process.env.MKETY_SHARED_JOB_R2_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.MKETY_SHARED_JOB_R2_SECRET_ACCESS_KEY;
+  const hasR2 = Boolean(r2Account || r2Bucket || accessKeyId || secretAccessKey);
+  if (hasR2 && (!r2Account || !/^[a-f0-9]{32}$/.test(r2Account) || !r2Bucket || !accessKeyId || !secretAccessKey || !blobAccount)) {
+    throw new Error('Shared job standby R2 configuration is incomplete.');
+  }
+  const consumesJobs = handlers.size > 0 || Boolean(blobAccount);
+  if (consumesJobs && process.env.MKETY_SHARED_JOB_STORAGE__queueServiceUri !== `https://${account}.queue.core.windows.net`) {
     throw new Error('The shared job sender and trigger must use the same Azure Storage account.');
   }
   const identity = process.env.MKETY_SHARED_JOB_STORAGE__clientId;
-  if (handlers.size && identity && process.env.MKETY_SHARED_JOB_STORAGE__credential !== 'managedidentity') {
+  if (consumesJobs && identity && process.env.MKETY_SHARED_JOB_STORAGE__credential !== 'managedidentity') {
     throw new Error('A user-assigned queue identity requires the managedidentity binding credential.');
   }
   const credential = identity ? new ManagedIdentityCredential({ clientId: identity }) : new ManagedIdentityCredential();
-  const queue = createAzureJobDelivery({
-    account,
-    queue: queueName,
-    async getStorageToken(signal) {
-      const token = await credential.getToken('https://storage.azure.com/.default', { abortSignal: signal });
-      if (!token?.token) throw new Error('Azure Storage managed identity returned no token.');
-      return token.token;
-    },
-  });
+  async function getStorageToken(signal: AbortSignal) {
+    const token = await credential.getToken('https://storage.azure.com/.default', { abortSignal: signal });
+    if (!token?.token) throw new Error('Azure Storage managed identity returned no token.');
+    return token.token;
+  }
+  const queue = createAzureJobDelivery({ account, queue: queueName, getStorageToken });
+  const activeHandlers = new Map(handlers);
+  if (blobAccount && blobContainer) {
+    const blob = createAzureBlobArtifactContent({ account: blobAccount, container: blobContainer, getStorageToken });
+    const stores = new Map<PrivateObjectContent['provider'], PrivateObjectContent>([[blob.provider, blob]]);
+    if (r2Account && r2Bucket && accessKeyId && secretAccessKey) {
+      const client = new S3Client({
+        endpoint: `https://${r2Account}.r2.cloudflarestorage.com`,
+        region: 'auto',
+        credentials: { accessKeyId, secretAccessKey },
+      });
+      const r2 = createR2ArtifactContent(client, r2Bucket);
+      stores.set(r2.provider, r2);
+    }
+    const content = createPrivateArtifactContent({ index: createPostgresArtifactIndex(db), stores, active: blob.provider });
+    for (const [route, handler] of createArtifactVerificationHandlers(content)) {
+      if (activeHandlers.has(route)) throw new Error('Shared job handler was registered twice.');
+      activeHandlers.set(route, handler);
+    }
+  }
   const worker = createSharedJobWorker({
     lease: { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 60_000 },
     queue,
-    handlers,
+    handlers: activeHandlers,
     statusLookups,
     allowT4: process.env.MKETY_SHARED_JOB_ALLOW_T4 === 'true',
   });
-  registerSharedJobTriggers(app, worker, queueName, handlers.size > 0);
+  registerSharedJobTriggers(app, worker, queueName, consumesJobs);
 }

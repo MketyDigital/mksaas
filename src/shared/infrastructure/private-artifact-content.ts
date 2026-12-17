@@ -13,6 +13,7 @@ export const MAX_PRIVATE_MEDIA_BYTES = 24_000_000;
 export interface PrivateObjectContent {
   readonly provider: PrivateArtifact['storage'];
   read(key: string, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer>;
+  verify?(key: string, expected: Pick<PrivateArtifact, 'byteLength' | 'sha256'>, signal: AbortSignal): Promise<void>;
   /** Atomically create the object or report that the key already exists. */
   putIfAbsent(
     key: string,
@@ -66,6 +67,14 @@ export function createPrivateArtifactContent(input: {
     return bytes;
   }
 
+  async function verify(artifact: PrivateArtifact, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const store = storeFor(artifact);
+    if (store.verify) await store.verify(privateArtifactKey(artifact.revision), artifact, signal);
+    else await read(artifact, MAX_PRIVATE_MEDIA_BYTES, signal);
+    signal.throwIfAborted();
+  }
+
   return {
     async resolve(scope: ArtifactScope, artifactId: string, signal: AbortSignal): Promise<PrivateArtifact> {
       signal.throwIfAborted();
@@ -77,6 +86,7 @@ export function createPrivateArtifactContent(input: {
 
     read,
 
+    verify,
     async store(
       scope: WriteScope,
       output: { bytes: Uint8Array; mimeType: string },
@@ -116,7 +126,7 @@ export function createPrivateArtifactContent(input: {
       const key = privateArtifactKey(artifact.revision);
       signal.throwIfAborted();
       await storeFor(artifact).putIfAbsent(key, bytes, artifact.contentType, signal);
-      await read(artifact, bytes.byteLength, signal);
+      await verify(artifact, signal);
       await input.index.markReady(artifact, signal);
       return artifact.revision.artifactId;
     },

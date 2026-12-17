@@ -20,11 +20,16 @@ export function createSharedJobWorker(config: {
   allowT4?: boolean;
 }) {
   const repository = createPostgresJobDelivery(db, config.lease, { allowT4: config.allowT4 ?? false });
-  const consume = createJobConsumer(repository, new Map(config.handlers), createPostgresArtifactIndex(db));
+  const handlers = new Map(config.handlers);
+  const routes = new Set(handlers.keys());
+  const consume = createJobConsumer({
+    ...repository,
+    claim: (message) => repository.claim(message, routes),
+  }, handlers, createPostgresArtifactIndex(db));
   const statusLookups = new Map(config.statusLookups);
   return {
     consume: (message: unknown, signal: AbortSignal) => withRequestDatabase(() => consume(message, signal)),
-    relay: (batchSize = 20) => withRequestDatabase(() => repository.relay(config.queue, batchSize)),
+    relay: (batchSize = 20) => withRequestDatabase(() => repository.relay(config.queue, batchSize, routes)),
     recover: (batchSize = 20) => recoverSharedJobAccounting(config.lease, batchSize, statusLookups),
   };
 }

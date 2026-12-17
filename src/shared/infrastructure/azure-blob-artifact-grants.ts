@@ -1,4 +1,5 @@
 import type { PrivateArtifactReadSigner } from './private-artifact-grants';
+import { readPrivateObject } from './read-private-object';
 
 interface DelegationKey {
   objectId: string;
@@ -12,6 +13,54 @@ interface DelegationKey {
 
 const SAS_VERSION = '2023-11-03';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Fetch the Azure account's short-lived delegation key using its server identity. */
+export function createAzureBlobDelegationKeySource(config: {
+  account: string;
+  getStorageToken(signal: AbortSignal): Promise<string>;
+  fetcher?: typeof fetch;
+}) {
+  if (!/^[a-z0-9]{3,24}$/.test(config.account)) throw new Error('Invalid Azure storage account.');
+  return async (signal: AbortSignal): Promise<DelegationKey> => {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    deadline.throwIfAborted();
+    const token = await config.getStorageToken(deadline);
+    deadline.throwIfAborted();
+    if (!token) throw new Error('Azure storage identity is unavailable.');
+    const now = Date.now();
+    const start = new Date(now - 5 * 60_000).toISOString();
+    const expiry = new Date(now + 30 * 60_000).toISOString();
+    const result = await (config.fetcher ?? fetch)(
+      `https://${config.account}.blob.core.windows.net/?restype=service&comp=userdelegationkey`,
+      {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/xml',
+          'x-ms-version': SAS_VERSION,
+          'x-ms-date': new Date(now).toUTCString(),
+        },
+        body: `<KeyInfo><Start>${start}</Start><Expiry>${expiry}</Expiry></KeyInfo>`,
+        signal: deadline,
+      },
+    );
+    if (!result.ok || !result.body) {
+      await result.body?.cancel().catch(() => {});
+      throw new Error('Azure delegation key is unavailable.');
+    }
+    const length = result.headers.get('Content-Length');
+    const bytes = await readPrivateObject(result.body, length === null ? undefined : Number(length), 4_096, deadline);
+    const xml = new TextDecoder().decode(bytes);
+    const fields = (['SignedOid', 'SignedTid', 'SignedStart', 'SignedExpiry', 'SignedService', 'SignedVersion', 'Value'])
+      .map((tag) => xml.match(new RegExp(`<${tag}>([^<]+)</${tag}>`))?.[1]);
+    const [objectId, tenantId, startsAt, expiresAt, service, version, value] = fields;
+    if (!objectId || !tenantId || !startsAt || !expiresAt || service !== 'b' || !version || !value) {
+      throw new Error('Invalid Azure delegation key response.');
+    }
+    return { objectId, tenantId, startsAt, expiresAt, service, version, value };
+  };
+}
 
 /** The server obtains a user delegation key for this account using its Azure identity. */
 export function createAzureBlobReadSigner(config: {

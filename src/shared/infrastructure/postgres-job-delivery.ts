@@ -1,4 +1,4 @@
-import { and, eq, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
 import { sharedGpuSlots as slots } from '@/shared/db/schema/shared-gpu-slots';
@@ -112,14 +112,17 @@ export function createPostgresJobDelivery(
       return existing;
     },
 
-    async relay(delivery: JobDelivery, batchSize = 20) {
+    async relay(delivery: JobDelivery, batchSize = 20, routes?: ReadonlySet<string>) {
       if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100)
         throw new Error('Invalid job delivery batch size.');
       const batch = await db.transaction(async (tx) => {
         const due = await tx
           .select({ id: jobs.id })
           .from(jobs)
-          .where(lte(jobs.deliveryAt, sql`clock_timestamp()`))
+          .where(and(
+            lte(jobs.deliveryAt, sql`clock_timestamp()`),
+            routes && inArray(sql<string>`${jobs.product} || ':' || ${jobs.operation}`, [...routes]),
+          ))
           .orderBy(jobs.deliveryAt)
           .limit(batchSize)
           .for('update', { skipLocked: true });
@@ -136,10 +139,13 @@ export function createPostgresJobDelivery(
       return { sent: sent.filter(({ status }) => status === 'fulfilled').length, attempted: batch.length };
     },
 
-    async claim(message: unknown) {
+    async claim(message: unknown, routes?: ReadonlySet<string>) {
       const { jobId } = parseJobMessage(message);
       const token = crypto.randomUUID();
-      const job = await transition(jobId, (state, now) => claimJob(state, policy, now, token));
+      const job = await transition(jobId, (state, now, row) => {
+        if (routes && !routes.has(`${row.product}:${row.operation}`)) return null;
+        return claimJob(state, policy, now, token);
+      });
       return job?.state.status === 'leased' ? { ...job, state: job.state } : null;
     },
 

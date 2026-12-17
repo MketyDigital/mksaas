@@ -115,7 +115,7 @@ export function createPrivateArtifactUploads(input: {
         artifact.contentType,
         signal,
       );
-      await content.read(artifact, artifact.byteLength, signal);
+      await content.verify(artifact, signal);
       await index.markReady(artifact, signal);
       return { artifactId: artifact.revision.artifactId };
     },
@@ -150,7 +150,7 @@ export function createPrivateArtifactUploads(input: {
       const artifact = await index.findUpload(scope, artifactId, signal);
       if (!artifact || artifact.revision.artifactId !== artifactId) throw new Error('Private upload is unavailable.');
       assertArtifactGrant(scope, artifact.storage, { artifact, expiresInSeconds: 60 });
-      await content.read(artifact, MAX_PRIVATE_MEDIA_BYTES, signal);
+      await content.verify(artifact, signal);
       await index.markReady(artifact, signal);
       return { artifactId };
     },
