@@ -128,6 +128,18 @@ export function recoverWorkspaceCapabilityAccounting(batchSize = 20) {
             eq(aiCreditReservations.reservedCredits, reserved),
           ));
           if (!credit || credit.id !== metadata.creditReservationId) throw new Error('Workspace credit hold is unavailable.');
+          const budgets = await tx.select({
+            id: aiBudgetReservations.id, requestId: aiBudgetReservations.requestId,
+            creditId: aiBudgetReservations.creditReservationId,
+          }).from(aiBudgetReservations).where(and(
+            eq(aiBudgetReservations.tenantId, request.tenantId),
+            eq(aiBudgetReservations.idempotencyKey, request.idempotencyKey),
+          ));
+          const budgetIds = metadata.budgetReservationIds;
+          if (!Array.isArray(budgetIds) || budgets.length !== budgetIds.length ||
+            budgets.some((budget) => budget.requestId !== request.id || budget.creditId !== credit.id || !budgetIds.includes(budget.id))) {
+            throw new Error('Workspace budget holds do not match the recorded claim.');
+          }
           const { inputTokens, cachedInputTokens, outputTokens, actualCredits, providerCostUsdMicros } =
             measureWorkspaceCapability(price, receipt, BigInt(metadata.inputBound));
           if ((metadata.actualCredits !== undefined && metadata.actualCredits !== actualCredits.toString()) ||

@@ -96,6 +96,11 @@ it('admits the exact scoped route, charges measured native-search requests, and 
       ...receiptOnly!.providerCostMetadata, creditReservationId: crypto.randomUUID(),
     } }).where(eq(aiRequests.id, receiptOnly!.id));
     await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 1, workspaceReleased: 0, workspaceFlagged: 0 });
+    await mockDatabase.update(aiRequests).set({ providerCostMetadata: {
+      ...receiptOnly!.providerCostMetadata, budgetReservationIds: [crypto.randomUUID()],
+    } }).where(eq(aiRequests.id, receiptOnly!.id));
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 1, workspaceReleased: 0, workspaceFlagged: 0 });
+    expect(settleAiCommercialRequest).toHaveBeenCalledTimes(2);
     await mockDatabase.update(aiRequests).set({ providerCostMetadata: receiptOnly!.providerCostMetadata })
       .where(eq(aiRequests.id, receiptOnly!.id));
     await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 1, workspaceHeld: 0, workspaceReleased: 0, workspaceFlagged: 0 });
