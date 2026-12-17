@@ -43,12 +43,13 @@ it('isolates product contracts and applies paid allowances exactly once under co
     const { database } = fixture;
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0055_product_contracts.sql', 'utf8'));
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0056_product_capability_evidence.sql', 'utf8'));
+    await fixture.client.exec(readFileSync('src/shared/db/migrations/0057_product_provider_cost.sql', 'utf8'));
     const service = createProductContractService(database);
     const tenant = crypto.randomUUID();
     const studio = await service.openEngagement(tenant, 'studio', 'project');
     const enterprise = await service.openEngagement(tenant, 'enterprise-ai', 'project');
     await expect(service.openEngagement(tenant, 'studio', 'project')).resolves.toEqual(studio);
-    const first = await service.draft(studio, 'operator', terms);
+    const first = await service.draft(studio, 'operator', { ...terms, providerCostLimitUsdMicros: '60' });
     const second = await service.draft(enterprise, 'operator', terms);
     expect(first.planVersionId).not.toBe(second.planVersionId);
     await service.offer(studio, first.id, 'operator', now);
@@ -92,7 +93,7 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await expect(service.reserve(studio, first.id, 'three', 'render', 200n, now)).resolves.toEqual({ created: true, rateVersion: 'r1' });
     const identity = { routeId: 'route-a', provider: 'test', deployment: 'model-a', version: 'v1' };
     const price = { ...identity, projectId: 'project-a', rateVersion: 'r1',
-      meters: [{ meter: 'requests', maxQuantity: '2', minorPerUnit: '10' }] };
+      meters: [{ meter: 'requests', maxQuantity: '2', minorPerUnit: '10', providerUsdMicrosPerUnit: '20' }] };
     const evidence = { ...identity, usage: { status: 'reported', units: [{ meter: 'requests', quantity: '1' }] } };
     await service.reserve(studio, first.id, 'priced', 'render', 20n, now, 'r1', price);
     await expect(service.settleUsage(studio, first.id, 'priced', { status: 'measured', actualMinor: 10n })).rejects.toThrow('recorded evidence');
@@ -105,7 +106,17 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await recovered.settleRecordedCapability(studio, first.id, 'priced');
     await recovered.settleRecordedCapability(studio, first.id, 'priced');
     const stored = await database.query.productContractUsage.findFirst({ where: eq(schema.productContractUsage.requestKey, 'priced') });
-    expect(stored).toMatchObject({ status: 'settled', actualMinor: 10n, pricingSnapshot: price, providerReceipt: evidence });
+    expect(stored).toMatchObject({ status: 'settled', actualMinor: 10n, pricingSnapshot: price, providerReceipt: evidence,
+      reservedProviderCostUsdMicros: 40n, actualProviderCostUsdMicros: 20n });
+    const competing = await Promise.allSettled(['cost-one', 'cost-two'].map((key) =>
+      service.reserve(studio, first.id, key, 'render', 20n, now, 'r1', price)));
+    expect(competing.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    const costKey = competing[0].status === 'fulfilled' ? 'cost-one' : 'cost-two';
+    await service.settleUsage(studio, first.id, costKey, { status: 'unknown' });
+    await expect(service.reserve(studio, first.id, 'cost-three', 'render', 20n, now, 'r1', price)).rejects.toThrow('provider cost envelope');
+    await service.settleUsage(studio, first.id, costKey, { status: 'not-dispatched' });
+    await expect(service.reserve(studio, first.id, 'cost-three', 'render', 20n, now, 'r1', price)).resolves.toMatchObject({ created: true });
+    await service.settleUsage(studio, first.id, 'cost-three', { status: 'not-dispatched' });
     const amendment = await service.draft(studio, 'operator', { ...terms, rateVersion: 'r2' });
     await service.offer(studio, amendment.id, 'operator', now);
     await expect(service.provision(studio, amendment.id, 'operator', now)).rejects.toThrow('funded');

@@ -52,6 +52,8 @@ export const productContractUsage = appSchema.table('product_contract_usage', {
   actualMinor: bigint('actual_minor', { mode: 'bigint' }),
   pricingSnapshot: jsonb('pricing_snapshot'),
   providerReceipt: jsonb('provider_receipt'),
+  reservedProviderCostUsdMicros: bigint('reserved_provider_cost_usd_micros', { mode: 'bigint' }),
+  actualProviderCostUsdMicros: bigint('actual_provider_cost_usd_micros', { mode: 'bigint' }),
   status: varchar('status', { length: 16 }).notNull().default('held'),
 }, (table) => [
   uniqueIndex('product_contract_usage_request_idx').on(table.contractId, table.requestKey),

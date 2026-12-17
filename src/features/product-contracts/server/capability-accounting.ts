@@ -15,7 +15,7 @@ export const capabilityPriceSnapshot = z.strictObject({
   ...identity,
   projectId: identifier,
   rateVersion: identifier,
-  meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: positive })).min(1).max(32),
+  meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: positive, providerUsdMicrosPerUnit: positive.optional() })).min(1).max(32),
 });
 export const capabilityReceiptSnapshot = z.strictObject({
   ...identity,
@@ -36,7 +36,14 @@ export function normalizeCapabilityPrice(value: unknown) {
   }
   const reserved = price.meters.reduce((total, item) => total + BigInt(item.maxQuantity) * BigInt(item.minorPerUnit), 0n);
   if (reserved <= 0n || reserved > 9_999_999_999_999_999n) throw new Error('Invalid capability price total.');
-  return { price, reserved };
+  const metered = price.meters.filter((item) => item.providerUsdMicrosPerUnit !== undefined);
+  if (metered.length !== 0 && metered.length !== price.meters.length) throw new Error('Incomplete provider pricing.');
+  const providerReserved = metered.length ? metered.reduce((total, item) =>
+    total + BigInt(item.maxQuantity) * BigInt(item.providerUsdMicrosPerUnit!), 0n) : null;
+  if (providerReserved !== null && (providerReserved <= 0n || providerReserved > 9_999_999_999_999_999n)) {
+    throw new Error('Invalid provider reservation.');
+  }
+  return { price, reserved, providerReserved };
 }
 
 export function normalizeCapabilityReceipt(value: unknown) {
@@ -54,12 +61,13 @@ export function assertCapabilityReceiptIdentity(price: CapabilityPriceSnapshot, 
 
 /** Recompute only from stored, bounded, complete measurements and the original price. */
 export function calculateCapabilityCharge(priceValue: unknown, receiptValue: unknown) {
-  const { price, reserved } = normalizeCapabilityPrice(priceValue);
+  const { price, reserved, providerReserved } = normalizeCapabilityPrice(priceValue);
   const receipt = normalizeCapabilityReceipt(receiptValue);
   assertCapabilityReceiptIdentity(price, receipt);
   if (receipt.usage.status !== 'reported') throw new Error('Capability usage requires reconciliation.');
   const meters = new Map(price.meters.map((item) => [item.meter, item]));
   let actual = 0n;
+  let providerActual = 0n;
   const seen = new Set<string>();
   for (const unit of receipt.usage.units) {
     const rate = meters.get(unit.meter);
@@ -68,7 +76,8 @@ export function calculateCapabilityCharge(priceValue: unknown, receiptValue: unk
     }
     seen.add(unit.meter);
     actual += BigInt(unit.quantity) * BigInt(rate.minorPerUnit);
+    if (rate.providerUsdMicrosPerUnit !== undefined) providerActual += BigInt(unit.quantity) * BigInt(rate.providerUsdMicrosPerUnit);
   }
   if (seen.size !== meters.size || actual > reserved) throw new Error('Capability usage is incomplete.');
-  return { actual, reserved };
+  return { actual, reserved, providerReserved, providerActual: providerReserved === null ? null : providerActual };
 }

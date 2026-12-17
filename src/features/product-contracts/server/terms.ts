@@ -16,6 +16,7 @@ export const productTerms = z.strictObject({
   minimumFundingMinor: minor,
   serviceFeeMinor: minor,
   spendingLimitMinor: minor,
+  providerCostLimitUsdMicros: minor.refine((value) => value !== '0').optional(),
   fundingMode: z.enum(['full_period', 'prepaid_partial']),
   engagementType: z.enum(['recurring_access', 'managed_production', 'hybrid', 'enterprise_api', 'fixed_project']),
   capabilities: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)).max(32),
@@ -26,6 +27,11 @@ export const productTerms = z.strictObject({
   const amounts = [terms.commitmentMinor, terms.minimumFundingMinor, terms.serviceFeeMinor, terms.spendingLimitMinor];
   if (amounts.some((amount) => !/^(0|[1-9][0-9]{0,15})$/.test(amount))) return;
   const [commitment, minimum, fee, spend] = amounts.map(BigInt);
+  const providerLimit = terms.providerCostLimitUsdMicros;
+  if (providerLimit !== undefined && /^(0|[1-9][0-9]{0,15})$/.test(providerLimit) &&
+      (terms.currency !== 'USD' || BigInt(providerLimit) > (commitment - fee) * 10_000n)) {
+    context.addIssue({ code: 'custom', message: 'Invalid USD provider cost ceiling.' });
+  }
   if (!(Date.parse(terms.startsAt) < Date.parse(terms.endsAt)) || minimum <= fee || minimum > commitment ||
     spend > commitment - fee || (terms.fundingMode === 'full_period' && minimum !== commitment)) {
     context.addIssue({ code: 'custom', message: 'Invalid term or funding limits.' });

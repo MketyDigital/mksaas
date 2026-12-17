@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import type { JobAdmission } from './job-delivery';
-import { jobInputsDigest, type JobInputs } from './job-inputs';
+import { type JobInputs, jobInputsDigest } from './job-inputs';
 import type { createPostgresArtifactIndex } from './postgres-artifact-index';
 import type { createPostgresJobDelivery } from './postgres-job-delivery';
 import { type ArtifactScope, assertArtifactGrant, type PrivateArtifact } from './private-artifacts';

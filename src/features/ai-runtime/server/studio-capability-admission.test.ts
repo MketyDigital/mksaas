@@ -26,7 +26,7 @@ function fixture(usage: SharedCapabilityResult['receipt']['usage']) {
   const execute = jest.fn().mockResolvedValue({ output: { capability: 'web-search', results: [] }, receipt: { ...receipt, usage } });
   const adapter: SharedCapabilityAdapter = { route, execute };
   const price = jest.fn().mockResolvedValue({
-    ...receipt, rateVersion: 'r1', meters: [{ meter: 'requests', maxQuantity: 2n, minorPerUnit: 3n }],
+    ...receipt, rateVersion: 'r1', meters: [{ meter: 'requests', maxQuantity: 2n, minorPerUnit: 3n, providerUsdMicrosPerUnit: 20n }],
   });
   const admit = createStudioCapabilityAdmission({ ledger, contract, contractId: 'contract-a', projectId: scope.projectId, price });
   const input = { request, scope, routeId: route.id, billingMode: 'sponsored' as const,
@@ -77,4 +77,12 @@ it('keeps a verified receipt when settlement fails without dispatching again', a
   f.ledger.reserve.mockResolvedValueOnce({ created: false, rateVersion: 'r1' });
   await expect(executeScopedCapability(f.input)).rejects.toThrow('already claimed');
   expect(f.execute).toHaveBeenCalledTimes(1);
+});
+
+it('refuses an unpriced provider before a reservation or dispatch', async () => {
+  const f = fixture({ status: 'unknown' });
+  f.price.mockResolvedValueOnce({ ...receipt, rateVersion: 'r1', meters: [{ meter: 'requests', maxQuantity: 2n, minorPerUnit: 3n }] });
+  await expect(executeScopedCapability(f.input)).rejects.toThrow('Invalid Studio meter price');
+  expect(f.ledger.reserve).not.toHaveBeenCalled();
+  expect(f.execute).not.toHaveBeenCalled();
 });

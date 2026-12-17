@@ -16,11 +16,11 @@ export type StudioCapabilityPrice = {
   provider: string;
   deployment: string;
   version: string;
-  meters: ReadonlyArray<{ meter: string; maxQuantity: bigint; minorPerUnit: bigint }>;
+  meters: ReadonlyArray<{ meter: string; maxQuantity: bigint; minorPerUnit: bigint; providerUsdMicrosPerUnit: bigint }>;
 };
 
 /** Internal bridge only. Caller must authorize named seat, project, agreement
- * and artifact rights, resolve a priced route and enforce provider cost limits.
+ * and artifact rights, resolve a priced route and enforce any platform-wide provider limits.
  * No customer endpoint or provider is enabled by this factory.
  */
 export function createStudioCapabilityAdmission(input: {
@@ -45,14 +45,15 @@ export function createStudioCapabilityAdmission(input: {
     if (!selected || !selected.rateVersion || selected.routeId !== route.id ||
       selected.provider !== route.provider || selected.deployment !== route.deployment ||
       selected.version !== route.version) throw new Error('Studio capability has no approved price.');
-    const meters = new Map<string, { maxQuantity: bigint; minorPerUnit: bigint }>();
+    const meters = new Map<string, { maxQuantity: bigint; minorPerUnit: bigint; providerUsdMicrosPerUnit: bigint }>();
     let reserved = 0n;
     const maxMinor = 9_999_999_999_999_999n;
-    for (const { meter, maxQuantity, minorPerUnit } of selected.meters) {
+    for (const { meter, maxQuantity, minorPerUnit, providerUsdMicrosPerUnit } of selected.meters) {
       if (!/^[a-z][a-z0-9-]{0,79}$/.test(meter) || meters.has(meter) ||
         typeof maxQuantity !== 'bigint' || maxQuantity < 0n ||
-        typeof minorPerUnit !== 'bigint' || minorPerUnit <= 0n) throw new Error('Invalid Studio meter price.');
-      meters.set(meter, { maxQuantity, minorPerUnit });
+        typeof minorPerUnit !== 'bigint' || minorPerUnit <= 0n ||
+        typeof providerUsdMicrosPerUnit !== 'bigint' || providerUsdMicrosPerUnit <= 0n) throw new Error('Invalid Studio meter price.');
+      meters.set(meter, { maxQuantity, minorPerUnit, providerUsdMicrosPerUnit });
       reserved += maxQuantity * minorPerUnit;
     }
     if (reserved <= 0n || reserved > maxMinor || meters.size > 32) throw new Error('Invalid Studio reservation.');
@@ -67,7 +68,7 @@ export function createStudioCapabilityAdmission(input: {
         projectId: scope.projectId, rateVersion: selected.rateVersion,
         routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,
         meters: [...meters].map(([meter, rate]) => ({
-          meter, maxQuantity: rate.maxQuantity.toString(), minorPerUnit: rate.minorPerUnit.toString(),
+          meter, maxQuantity: rate.maxQuantity.toString(), minorPerUnit: rate.minorPerUnit.toString(), providerUsdMicrosPerUnit: rate.providerUsdMicrosPerUnit.toString(),
         })),
       },
     );

@@ -223,10 +223,31 @@ export function createProductContractService(database: Pick<Database, 'transacti
           then ${productContractUsage.reservedMinor} else ${productContractUsage.actualMinor} end), 0)::text` })
           .from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
         const next = BigInt(usage.total) + reservedMinor;
-        if (next > BigInt(terms.spendingLimitMinor) || next > await funded(tx, contractId) - BigInt(terms.serviceFeeMinor)) {
+        const availableFunding = await funded(tx, contractId) - BigInt(terms.serviceFeeMinor);
+        if (next > BigInt(terms.spendingLimitMinor) || next > availableFunding) {
           throw new Error('Contract allowance exhausted.');
         }
-        await tx.insert(productContractUsage).values({ contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null });
+        if (pricing) {
+          if (terms.currency !== 'USD' || !terms.providerCostLimitUsdMicros || pricing.providerReserved === null) {
+            throw new Error('Approved provider cost envelope is unavailable.');
+          }
+          // The engagement lock held by read() serializes both allowance and cost claims.
+          const [cost] = await tx.select({
+            spent: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
+              then ${productContractUsage.reservedProviderCostUsdMicros} else ${productContractUsage.actualProviderCostUsdMicros} end), 0)::text`,
+            unresolved: sql<string>`count(*) filter (where ${productContractUsage.pricingSnapshot} is not null
+              and ${productContractUsage.status} <> 'released' and
+              (${productContractUsage.reservedProviderCostUsdMicros} is null or
+                (${productContractUsage.status} = 'settled' and ${productContractUsage.actualProviderCostUsdMicros} is null)))::text`,
+          }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+          const nextCost = BigInt(cost.spent) + pricing.providerReserved;
+          if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(terms.providerCostLimitUsdMicros) ||
+              nextCost > availableFunding * 10_000n) throw new Error('Studio provider cost envelope exhausted or requires review.');
+        }
+        await tx.insert(productContractUsage).values({
+          contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null,
+          reservedProviderCostUsdMicros: pricing?.providerReserved ?? null,
+        });
         return { created: true, rateVersion: terms.rateVersion };
       });
     },
@@ -257,11 +278,11 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const where = and(eq(productContractUsage.contractId, row.id), eq(productContractUsage.requestKey, requestKey));
         const [hold] = await tx.select().from(productContractUsage).where(where);
         if (!hold || !hold.pricingSnapshot || !hold.providerReceipt) throw new Error('Capability evidence unavailable.');
-        const { actual, reserved } = calculateCapabilityCharge(hold.pricingSnapshot, hold.providerReceipt);
-        if (reserved !== hold.reservedMinor) throw new Error('Capability reservation mismatch.');
-        if (hold.status === 'settled' && hold.actualMinor === actual) return;
+        const { actual, reserved, providerReserved, providerActual } = calculateCapabilityCharge(hold.pricingSnapshot, hold.providerReceipt);
+        if (reserved !== hold.reservedMinor || providerReserved !== hold.reservedProviderCostUsdMicros) throw new Error('Capability reservation mismatch.');
+        if (hold.status === 'settled' && hold.actualMinor === actual && hold.actualProviderCostUsdMicros === providerActual) return;
         if (hold.status !== 'held') throw new Error('Capability hold requires review.');
-        await tx.update(productContractUsage).set({ status: 'settled', actualMinor: actual }).where(where);
+        await tx.update(productContractUsage).set({ status: 'settled', actualMinor: actual, actualProviderCostUsdMicros: providerActual }).where(where);
       });
     },
     settleUsage(scope: ContractScope, contractId: string, requestKey: string,
@@ -279,7 +300,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const status = outcome.status === 'measured' ? 'settled' : 'released';
         if (hold.status === status && hold.actualMinor === actualMinor) return;
         if (hold.status !== 'held' || actualMinor < 0n || actualMinor > hold.reservedMinor) throw new Error('Contract usage requires review.');
-        await tx.update(productContractUsage).set({ status, actualMinor }).where(where);
+        await tx.update(productContractUsage).set({ status, actualMinor, ...(status === 'released' && hold.reservedProviderCostUsdMicros !== null ? { actualProviderCostUsdMicros: 0n } : {}) }).where(where);
       });
     },
   };
