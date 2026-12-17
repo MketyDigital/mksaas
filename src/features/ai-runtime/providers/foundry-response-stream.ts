@@ -56,6 +56,7 @@ export async function readFoundryResponseStream(
     } else if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) {
       throw new Error('Foundry stream did not complete.');
     }
+    return undefined;
   }
   try {
     while (true) {
