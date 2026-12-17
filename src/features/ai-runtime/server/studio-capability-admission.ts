@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { normalizeCapabilityPrice } from '@/features/product-contracts/server/capability-accounting';
 import type { ContractScope, createProductContractService } from '@/features/product-contracts/server/service';
 
 import type { CapabilityRoute, SharedCapabilityRequest } from '../providers/capability-contracts';
@@ -9,15 +10,23 @@ type Admit = Parameters<typeof executeScopedCapability>[0]['admit'];
 type Ledger = Pick<ReturnType<typeof createProductContractService>, 'reserve' | 'settleUsage' | 'recordCapabilityReceipt' | 'settleRecordedCapability'>;
 
 // Rates must come from a trusted, approved server-side policy, never a request.
-// All amounts are in the contract currency's minor units. Each meter is bounded.
+// Customer rates use contract minor units. Provider rates use USD micros.
+// Decimal strings preserve fractional quantities and rates.
 export type StudioCapabilityPrice = {
+  arithmetic?: 'decimal-v1';
   rateVersion: string;
   routeId: string;
   provider: string;
   deployment: string;
   version: string;
-  meters: ReadonlyArray<{ meter: string; maxQuantity: bigint; minorPerUnit: bigint; providerUsdMicrosPerUnit: bigint }>;
+  meters: ReadonlyArray<{ meter: string; maxQuantity: bigint | string; minorPerUnit: bigint | string; providerUsdMicrosPerUnit: bigint | string }>;
 };
+
+function priceDecimal(value: unknown): string {
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'string') return value;
+  throw new Error('Invalid Studio meter price.');
+}
 
 /** Internal bridge only. Caller must authorize named seat, project, agreement
  * and artifact rights, resolve a priced route and enforce any platform-wide provider limits.
@@ -45,18 +54,19 @@ export function createStudioCapabilityAdmission(input: {
     if (!selected || !selected.rateVersion || selected.routeId !== route.id ||
       selected.provider !== route.provider || selected.deployment !== route.deployment ||
       selected.version !== route.version) throw new Error('Studio capability has no approved price.');
-    const meters = new Map<string, { maxQuantity: bigint; minorPerUnit: bigint; providerUsdMicrosPerUnit: bigint }>();
-    let reserved = 0n;
-    const maxMinor = 9_999_999_999_999_999n;
-    for (const { meter, maxQuantity, minorPerUnit, providerUsdMicrosPerUnit } of selected.meters) {
-      if (!/^[a-z][a-z0-9-]{0,79}$/.test(meter) || meters.has(meter) ||
-        typeof maxQuantity !== 'bigint' || maxQuantity < 0n ||
-        typeof minorPerUnit !== 'bigint' || minorPerUnit <= 0n ||
-        typeof providerUsdMicrosPerUnit !== 'bigint' || providerUsdMicrosPerUnit <= 0n) throw new Error('Invalid Studio meter price.');
-      meters.set(meter, { maxQuantity, minorPerUnit, providerUsdMicrosPerUnit });
-      reserved += maxQuantity * minorPerUnit;
-    }
-    if (reserved <= 0n || reserved > maxMinor || meters.size > 32) throw new Error('Invalid Studio reservation.');
+    const meters = selected.meters.map(({ meter, maxQuantity, minorPerUnit, providerUsdMicrosPerUnit }) => ({
+      meter, maxQuantity: priceDecimal(maxQuantity), minorPerUnit: priceDecimal(minorPerUnit),
+      providerUsdMicrosPerUnit: priceDecimal(providerUsdMicrosPerUnit),
+    }));
+    const fractional = meters.some(({ maxQuantity, minorPerUnit, providerUsdMicrosPerUnit }) =>
+      [maxQuantity, minorPerUnit, providerUsdMicrosPerUnit].some((value) => value.includes('.')));
+    const { price, reserved, providerReserved } = normalizeCapabilityPrice({
+      arithmetic: fractional ? 'decimal-v1' : selected.arithmetic,
+      projectId: scope.projectId, rateVersion: selected.rateVersion,
+      routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,
+      meters,
+    });
+    if (providerReserved === null) throw new Error('Invalid Studio meter price.');
     // Deliberately exclude route and request body: changing either must not
     // permit a second dispatch for the same scoped operation key.
     const key = 'capability:' + createHash('sha256').update(JSON.stringify([
@@ -64,13 +74,7 @@ export function createStudioCapabilityAdmission(input: {
     ])).digest('hex');
     const hold = await input.ledger.reserve(
       input.contract, input.contractId, key, request.capability, reserved, new Date(), selected.rateVersion,
-      {
-        projectId: scope.projectId, rateVersion: selected.rateVersion,
-        routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,
-        meters: [...meters].map(([meter, rate]) => ({
-          meter, maxQuantity: rate.maxQuantity.toString(), minorPerUnit: rate.minorPerUnit.toString(), providerUsdMicrosPerUnit: rate.providerUsdMicrosPerUnit.toString(),
-        })),
-      },
+      price,
     );
     if (!hold.created) throw new Error('Studio capability was already claimed.');
     return {

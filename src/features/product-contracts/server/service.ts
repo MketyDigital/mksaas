@@ -43,6 +43,17 @@ export function createProductContractService(database: Pick<Database, 'transacti
       .where(and(eq(productContractFunding.contractId, contractId), eq(billingCheckouts.status, 'completed')));
     return BigInt(row.amount);
   }
+  async function assertAllowance(tx: Tx, contractId: string, terms: ReturnType<typeof productTerms.parse>, amount: bigint) {
+    const [usage] = await tx.select({ total: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
+      then ${productContractUsage.reservedMinor} else ${productContractUsage.actualMinor} end), 0)::text` })
+      .from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+    const next = BigInt(usage.total) + amount;
+    const availableFunding = await funded(tx, contractId) - BigInt(terms.serviceFeeMinor);
+    if (next > BigInt(terms.spendingLimitMinor) || next > availableFunding) {
+      throw new Error('Contract allowance exhausted.');
+    }
+    return availableFunding;
+  }
   return {
     async openEngagement(tenantId: string, productKey: Product, engagementKey: string): Promise<ContractScope> {
       if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(engagementKey)) throw new Error('Invalid engagement key.');
@@ -228,7 +239,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const row = await read(tx, scope, contractId);
         const terms = productTerms.parse(row.terms);
         if (row.status !== 'active' || row.startsAt > now || row.endsAt <= now || !terms.capabilities.includes(capability) ||
-          !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestKey) || reservedMinor <= 0n) throw new Error('Contract work unavailable.');
+          !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestKey) || requestKey.startsWith('reuse:') ||
+          reservedMinor <= 0n) throw new Error('Contract work unavailable.');
         if (expectedRateVersion !== undefined && terms.rateVersion !== expectedRateVersion) throw new Error('Contract rate version mismatch.');
         const pricing = pricingSnapshot === undefined ? null : normalizeCapabilityPrice(pricingSnapshot);
         if (pricing && (scope.productKey !== 'studio' || pricing.price.rateVersion !== terms.rateVersion ||
@@ -244,14 +256,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
           }
           return { created: false, rateVersion: terms.rateVersion };
         }
-        const [usage] = await tx.select({ total: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
-          then ${productContractUsage.reservedMinor} else ${productContractUsage.actualMinor} end), 0)::text` })
-          .from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
-        const next = BigInt(usage.total) + reservedMinor;
-        const availableFunding = await funded(tx, contractId) - BigInt(terms.serviceFeeMinor);
-        if (next > BigInt(terms.spendingLimitMinor) || next > availableFunding) {
-          throw new Error('Contract allowance exhausted.');
-        }
+        const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor);
         if (pricing) {
           const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
           if (terms.currency !== 'USD' || !policy.success || policy.data.termsSha256 !== row.termsSha256 || pricing.providerReserved === null) {
@@ -275,6 +280,39 @@ export function createProductContractService(database: Pick<Database, 'transacti
           reservedProviderCostUsdMicros: pricing?.providerReserved ?? null,
         });
         return { created: true, rateVersion: terms.rateVersion };
+      });
+    },
+    /** Trusted service boundary. Call after verifying the private reused result and approved tariff. */
+    chargeReusedService(scope: ContractScope, contractId: string, input: {
+      requestKey: string; capability: string; rateVersion: string; resultFingerprint: string; amountMinor: bigint;
+    }, now = new Date()) {
+      return database.transaction(async (tx) => {
+        const row = await read(tx, scope, contractId);
+        const terms = productTerms.parse(row.terms);
+        if (scope.productKey !== 'studio' || row.status !== 'active' || row.startsAt > now || row.endsAt <= now ||
+          !terms.capabilities.includes(input.capability) || terms.rateVersion !== input.rateVersion ||
+          !/^reuse:[a-f0-9]{64}$/.test(input.requestKey) || !/^[a-f0-9]{64}$/.test(input.resultFingerprint) ||
+          input.amountMinor <= 0n || input.amountMinor > 9_999_999_999_999_999n) throw new Error('Contract reuse service unavailable.');
+        const evidence = { kind: 'reused-service', fingerprint: input.resultFingerprint, rateVersion: input.rateVersion };
+        const [existing] = await tx.select().from(productContractUsage).where(and(
+          eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, input.requestKey),
+        ));
+        if (existing) {
+          const prior = existing.providerReceipt as Partial<typeof evidence> | null;
+          if (existing.status !== 'settled' || existing.actualMinor !== input.amountMinor ||
+            existing.capability !== input.capability || prior?.kind !== evidence.kind ||
+            prior.fingerprint !== evidence.fingerprint || prior.rateVersion !== evidence.rateVersion) {
+            throw new Error('Reuse service reservation conflict.');
+          }
+          return { charged: false };
+        }
+        await assertAllowance(tx, contractId, terms, input.amountMinor);
+        await tx.insert(productContractUsage).values({
+          contractId, requestKey: input.requestKey, capability: input.capability, status: 'settled',
+          reservedMinor: input.amountMinor, actualMinor: input.amountMinor,
+          providerReceipt: evidence,
+        });
+        return { charged: true };
       });
     },
     /** Save sanitized provider evidence before attempting settlement. A conflicting receipt cannot overwrite it. */

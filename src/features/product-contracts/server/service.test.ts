@@ -127,6 +127,32 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await service.settleUsage(studio, first.id, costKey, { status: 'not-dispatched' });
     await expect(service.reserve(studio, first.id, 'cost-three', 'render', 20n, now, 'r1', price)).resolves.toMatchObject({ created: true });
     await service.settleUsage(studio, first.id, 'cost-three', { status: 'not-dispatched' });
+    const fractional = { ...price, arithmetic: 'decimal-v1', meters: [
+      { meter: 'gpu-seconds', maxQuantity: '1.500', minorPerUnit: '0.4', providerUsdMicrosPerUnit: '0.225' },
+      { meter: 'tokens', maxQuantity: '5000', minorPerUnit: '0.00008', providerUsdMicrosPerUnit: '0.00005' },
+    ] };
+    await service.reserve(studio, first.id, 'fractional', 'render', 1n, now, 'r1', fractional);
+    await expect(service.reserve(studio, first.id, 'fractional', 'render', 1n, now, 'r1', fractional))
+      .resolves.toMatchObject({ created: false });
+    await service.recordCapabilityReceipt(studio, first.id, 'fractional', {
+      ...identity, usage: { status: 'reported', units: [
+        { meter: 'gpu-seconds', quantity: '0.25' }, { meter: 'tokens', quantity: '2500' },
+      ] },
+    });
+    await recovered.settleRecordedCapability(studio, first.id, 'fractional');
+    await recovered.settleRecordedCapability(studio, first.id, 'fractional');
+    expect(await database.query.productContractUsage.findFirst({ where: eq(schema.productContractUsage.requestKey, 'fractional') }))
+      .toMatchObject({ status: 'settled', reservedMinor: 1n, actualMinor: 1n,
+        reservedProviderCostUsdMicros: 1n, actualProviderCostUsdMicros: 1n });
+    const reuse = { requestKey: 'reuse:' + 'a'.repeat(64), capability: 'render', rateVersion: 'r1',
+      resultFingerprint: 'b'.repeat(64), amountMinor: 5n };
+    const replays = await Promise.all([service, recovered].map((ledger) => ledger.chargeReusedService(studio, first.id, reuse, now)));
+    expect(replays.filter(({ charged }) => charged)).toHaveLength(1);
+    await expect(service.chargeReusedService(studio, first.id, { ...reuse, resultFingerprint: 'c'.repeat(64) }, now))
+      .rejects.toThrow('conflict');
+    expect(await database.query.productContractUsage.findFirst({ where: eq(schema.productContractUsage.requestKey, reuse.requestKey) }))
+      .toMatchObject({ status: 'settled', actualMinor: 5n, pricingSnapshot: null,
+        reservedProviderCostUsdMicros: null, actualProviderCostUsdMicros: null });
     const amendment = await service.draft(studio, 'operator', { ...terms, rateVersion: 'r2' });
     await service.offer(studio, amendment.id, 'operator', now);
     await expect(service.provision(studio, amendment.id, 'operator', now)).rejects.toThrow('funded');
