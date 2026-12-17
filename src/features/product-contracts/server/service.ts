@@ -4,15 +4,17 @@ import { createMketyPaymentReference } from '@/features/payments/reference';
 import type { Database } from '@/shared/db';
 import {
   billingCheckouts, billingPeriods, billingPlans, billingPlanVersions, billingSettlements, billingSubscriptions,
-  productContractFunding, productContracts, productContractUsage, productEngagements,
+  privateArtifactRevisions, productContractFunding, productContracts, productContractUsage, productEngagements,
 } from '@/shared/db/schema';
 
 import {
   assertCapabilityReceiptIdentity,
   calculateCapabilityCharge,
+  generatedArtifactEvidence,
   normalizeCapabilityPrice,
   normalizeCapabilityReceipt,
 } from './capability-accounting';
+import { isStudioGeneratedCapability, studioGeneratedOutputKey } from './studio-capability-keys';
 import { internalProviderCostPolicy, normalizeProductTerms, productTerms } from './terms';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -316,7 +318,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
       });
     },
     /** Save sanitized provider evidence before attempting settlement. A conflicting receipt cannot overwrite it. */
-    recordCapabilityReceipt(scope: ContractScope, contractId: string, requestKey: string, value: unknown) {
+    recordCapabilityReceipt(scope: ContractScope, contractId: string, requestKey: string, value: unknown, artifactIds?: readonly string[]) {
       return database.transaction(async (tx) => {
         const row = await read(tx, scope, contractId);
         const where = and(eq(productContractUsage.contractId, row.id), eq(productContractUsage.requestKey, requestKey));
@@ -325,6 +327,24 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const { price } = normalizeCapabilityPrice(hold.pricingSnapshot);
         const receipt = normalizeCapabilityReceipt(value);
         assertCapabilityReceiptIdentity(price, receipt);
+        // Never trust a transport-supplied revision descriptor. Bind the
+        // server-recorded ready artifact to the exact contract and operation.
+        if (receipt.outputArtifact) throw new Error('Capability output evidence must be resolved locally.');
+        if (isStudioGeneratedCapability(hold.capability)) {
+          if (scope.productKey !== 'studio' || artifactIds?.length !== 1) throw new Error('Generated capability output unavailable.');
+          const outputKey = studioGeneratedOutputKey(row.id, requestKey);
+          const [artifact] = await tx.select().from(privateArtifactRevisions).where(and(
+            eq(privateArtifactRevisions.tenantId, scope.tenantId), eq(privateArtifactRevisions.projectId, price.projectId),
+            eq(privateArtifactRevisions.product, 'studio'), eq(privateArtifactRevisions.artifactId, artifactIds[0]),
+            eq(privateArtifactRevisions.idempotencyKey, outputKey), isNotNull(privateArtifactRevisions.readyAt),
+          )).for('update');
+          if (!artifact || (hold.capability === 'image' ? artifact.contentType !== 'image/png' :
+            !['audio/wav', 'audio/mpeg'].includes(artifact.contentType))) throw new Error('Generated capability output unavailable.');
+          receipt.outputArtifact = generatedArtifactEvidence.parse({
+            artifactId: artifact.artifactId, revisionId: artifact.revisionId, sha256: artifact.sha256,
+            byteLength: artifact.byteLength, contentType: artifact.contentType,
+          });
+        } else if (artifactIds?.length) throw new Error('Unexpected generated capability output.');
         if (hold.providerReceipt !== null) {
           if (JSON.stringify(normalizeCapabilityReceipt(hold.providerReceipt)) !== JSON.stringify(receipt)) {
             throw new Error('Conflicting capability receipt requires review.');

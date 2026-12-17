@@ -2,12 +2,14 @@ import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions, productContracts, productEngagements, sharedJobs, studioArtifactRights } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioArtifactRights } from '@/shared/db/schema';
 import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
 import { derivedResultKey, type MediaDerivationProfile, planMediaDerivation } from '@/shared/infrastructure/media-derivation-reuse';
 import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 
+import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from './capability-accounting';
 import type { ContractScope } from './service';
+import { isStudioGeneratedCapability, STUDIO_GENERATED_OUTPUT_PREFIX, studioGeneratedRequestKey } from './studio-capability-keys';
 import { productTerms } from './terms';
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -67,6 +69,33 @@ export function createStudioArtifactRightsService(database: Database) {
           .where(artifactScope(scope, input.artifactId)).for('update');
         if (!artifact || artifact.revisionId !== input.revisionId || artifact.sha256 !== input.sha256) {
           throw new Error('Studio artifact revision unavailable.');
+        }
+        // Generation does not itself confer rights. New generated artifacts
+        // require a matching settled output receipt before any Ops grant.
+        if (artifact.idempotencyKey.startsWith(STUDIO_GENERATED_OUTPUT_PREFIX)) {
+          const requestKey = studioGeneratedRequestKey(row.contract.id, artifact.idempotencyKey);
+          if (!requestKey) throw new Error('Generated artifact agreement unavailable.');
+          const [usage] = await tx.select().from(productContractUsage).where(and(
+            eq(productContractUsage.contractId, row.contract.id), eq(productContractUsage.requestKey, requestKey),
+            eq(productContractUsage.status, 'settled'),
+          ));
+          if (!usage || !isStudioGeneratedCapability(usage.capability) || !usage.pricingSnapshot || !usage.providerReceipt) {
+            throw new Error('Generated artifact settlement unavailable.');
+          }
+          const { price } = normalizeCapabilityPrice(usage.pricingSnapshot);
+          const receipt = normalizeCapabilityReceipt(usage.providerReceipt);
+          const output = receipt.outputArtifact;
+          const measured = calculateCapabilityCharge(price, receipt);
+          if (price.projectId !== scope.projectId || price.rateVersion !== terms.rateVersion ||
+            measured.reserved !== usage.reservedMinor || measured.actual !== usage.actualMinor ||
+            measured.providerReserved === null || measured.providerReserved !== usage.reservedProviderCostUsdMicros ||
+            measured.providerActual !== usage.actualProviderCostUsdMicros || !output ||
+            output.artifactId !== artifact.artifactId || output.revisionId !== artifact.revisionId ||
+            output.sha256 !== artifact.sha256 || output.byteLength !== artifact.byteLength ||
+            output.contentType !== artifact.contentType ||
+            (usage.capability === 'image' ? output.contentType !== 'image/png' : !['audio/wav', 'audio/mpeg'].includes(output.contentType))) {
+            throw new Error('Generated artifact settlement evidence mismatch.');
+          }
         }
         const [grant] = await tx.insert(studioArtifactRights).values({
           artifactId: artifact.artifactId, contractId: row.contract.id, revisionId: artifact.revisionId,

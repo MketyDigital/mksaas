@@ -36,9 +36,15 @@ export const capabilityPriceSnapshot = z.strictObject({
   arithmetic: z.literal('decimal-v1').optional(),
   meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: positive, providerUsdMicrosPerUnit: positive.optional() })).min(1).max(32),
 });
+export const generatedArtifactEvidence = z.strictObject({
+  artifactId: z.uuid(), revisionId: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  byteLength: z.number().int().min(1).max(24_000_000),
+  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg']),
+});
 export const capabilityReceiptSnapshot = z.strictObject({
   ...identity,
   providerRequestId: identifier.optional(),
+  outputArtifact: generatedArtifactEvidence.optional(),
   usage: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('unknown') }),
     z.strictObject({ status: z.literal('reported'), units: z.array(z.strictObject({ meter, quantity })).max(32) }),

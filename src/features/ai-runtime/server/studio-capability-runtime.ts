@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 
 import { createProductContractService } from '@/features/product-contracts/server/service';
+import { isStudioGeneratedCapability, studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
 import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import type { Database } from '@/shared/db';
 
@@ -38,8 +39,17 @@ export function createStudioCapabilityRuntime(input: {
     const selected = await input.selectRoute(request.capability, scope, request, entitlement.rateVersion);
     if (!selected || selected.price.rateVersion !== entitlement.rateVersion) throw new Error('Studio approved route unavailable.');
     const { adapter, price } = selected;
+    // Only the transport sees the contract-bound output key. Admission still
+    // uses the original operation identity and cannot be bypassed by changing it.
+    const boundAdapter: SharedCapabilityAdapter = isStudioGeneratedCapability(request.capability) ? {
+      route: adapter.route,
+      execute: (work, stop, progress) => adapter.execute({
+        ...work, scope: { ...work.scope, idempotencyKey: studioGeneratedOutputKey(contractId,
+          studioCapabilityRequestKey(work.scope.projectId, work.scope.idempotencyKey)) },
+      }, stop, progress),
+    } : adapter;
     return executeScopedCapability({
-      request, scope, routeId: adapter.route.id, billingMode: 'managed', signal, resolve: async () => adapter,
+      request, scope, routeId: adapter.route.id, billingMode: 'managed', signal, resolve: async () => boundAdapter,
       admit: createStudioCapabilityAdmission({ ledger, contract, contractId, projectId: scope.projectId,
         authorize, price: async () => price, beforeDispatch: selected.beforeDispatch }),
     });

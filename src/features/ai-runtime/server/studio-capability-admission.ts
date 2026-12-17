@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
-
 import { normalizeCapabilityPrice } from '@/features/product-contracts/server/capability-accounting';
 import type { ContractScope, createProductContractService } from '@/features/product-contracts/server/service';
+import { studioCapabilityRequestKey } from '@/features/product-contracts/server/studio-capability-keys';
 import type { StudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 
 import type { CapabilityRoute, SharedCapabilityRequest } from '../providers/capability-contracts';
@@ -79,9 +78,7 @@ export function createStudioCapabilityAdmission(input: {
     await input.authorize(authorization);
     // Deliberately exclude route and request body: changing either must not
     // permit a second dispatch for the same scoped operation key.
-    const key = 'capability:' + createHash('sha256').update(JSON.stringify([
-      scope.projectId, scope.idempotencyKey,
-    ])).digest('hex');
+    const key = studioCapabilityRequestKey(scope.projectId, scope.idempotencyKey);
     const hold = await input.ledger.reserve(
       input.contract, input.contractId, key, request.capability, reserved, new Date(), selected.rateVersion,
       price,
@@ -98,7 +95,11 @@ export function createStudioCapabilityAdmission(input: {
           receipt.routeId !== route.id || receipt.provider !== route.provider ||
           receipt.deployment !== route.deployment || receipt.version !== route.version ||
           result.output.capability !== request.capability) throw new Error('Studio capability receipt requires reconciliation.');
-        await input.ledger.recordCapabilityReceipt(input.contract, input.contractId, key, receipt);
+        if (result.output.capability === 'image' || result.output.capability === 'speech-synthesis') {
+          await input.ledger.recordCapabilityReceipt(input.contract, input.contractId, key, receipt, result.output.artifactIds);
+        } else {
+          await input.ledger.recordCapabilityReceipt(input.contract, input.contractId, key, receipt);
+        }
         await input.ledger.settleRecordedCapability(input.contract, input.contractId, key);
       },
       async reconcile({ dispatched }) {
