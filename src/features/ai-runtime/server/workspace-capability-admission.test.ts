@@ -2,11 +2,12 @@
 import { eq } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
-import { aiRequests, projects } from '@/shared/db/schema';
+import { aiCreditReservations, aiRequests, projects } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { admitAiCommercialRequest, settleAiCommercialRequest } from './commercial-admission';
 import { createWorkspaceCapabilityAdmission } from './workspace-capability-admission';
+import { recoverWorkspaceCapabilityAccounting } from './workspace-capability-recovery';
 import { executeScopedCapability } from '../providers/capability-runtime';
 import { createFoundryLanguageCapability } from '../providers/capability-transports';
 
@@ -20,7 +21,7 @@ jest.mock('./commercial-admission', () => ({
 }));
 
 it('admits the exact scoped route, charges measured native-search requests, and retains unknown evidence', async () => {
-  const fixture = await enterprisePostgres([projects]);
+  const fixture = await enterprisePostgres([projects, aiCreditReservations]);
   try {
     mockDatabase = fixture.database;
     const tenantId = crypto.randomUUID();
@@ -30,9 +31,15 @@ it('admits the exact scoped route, charges measured native-search requests, and 
       id: 'route', deployment: 'model', version: 'v1', provider: 'azure-openai', capability: 'language' as const,
       enabled: true, allowedProducts: [scope.product], billingClass: 'azure-direct' as const, nativeSearch: true,
     };
-    jest.mocked(admitAiCommercialRequest).mockResolvedValue({
-      creditReservation: { id: 'credit' }, budgetReservations: [],
-    } as never);
+    jest.mocked(admitAiCommercialRequest).mockImplementation(async (input) => {
+      const [creditReservation] = await mockDatabase.insert(aiCreditReservations).values({
+        tenantId, projectId: project.id, requestId: input.requestId, idempotencyKey: input.idempotencyKey,
+        reservedCredits: input.reservedCredits, fingerprint: 'a'.repeat(64),
+        expiresAt: new Date(Date.now() + 60_000),
+      }).returning();
+      return { tenantId, idempotencyKey: input.idempotencyKey, reservedCredits: input.reservedCredits,
+        creditReservation: { ...creditReservation, status: 'held' }, budgetReservations: [] };
+    });
     const response = (search: object) => new Response(JSON.stringify({
       id: 'response', status: 'completed',
       output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Answer' }] }],
@@ -76,6 +83,24 @@ it('admits the exact scoped route, charges measured native-search requests, and 
         providerCostMetadata: expect.objectContaining({ receipt: expect.objectContaining({ usage: { status: 'unknown' } }) }) }),
       expect.objectContaining({ status: 'admission_denied' }),
     ]));
+
+    fetcher.mockResolvedValueOnce(response({ tool_usage: { web_search: { num_requests: 3 } } }));
+    jest.mocked(settleAiCommercialRequest).mockRejectedValueOnce(new Error('Interrupted settlement'));
+    await expect(run('interrupted')).rejects.toThrow('Interrupted settlement');
+    const interrupted = await mockDatabase.select().from(aiRequests).where(eq(aiRequests.status, 'reconciliation_required'));
+    const receiptOnly = interrupted.find((row) => row.providerCostMetadata.actualCredits === undefined &&
+      (row.providerCostMetadata.receipt as { usage?: { status: string } })?.usage?.status === 'reported');
+    expect(receiptOnly).toBeDefined();
+    await mockDatabase.update(aiRequests).set({ providerCostMetadata: {
+      ...receiptOnly!.providerCostMetadata, creditReservationId: crypto.randomUUID(),
+    } }).where(eq(aiRequests.id, receiptOnly!.id));
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 1 });
+    await mockDatabase.update(aiRequests).set({ providerCostMetadata: receiptOnly!.providerCostMetadata })
+      .where(eq(aiRequests.id, receiptOnly!.id));
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 1, workspaceHeld: 0 });
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toEqual({ workspaceSettled: 0, workspaceHeld: 0 });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(settleAiCommercialRequest).toHaveBeenCalledTimes(3);
   } finally {
     await fixture.client.close();
   }

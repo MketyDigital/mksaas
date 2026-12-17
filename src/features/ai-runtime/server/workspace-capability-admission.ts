@@ -3,17 +3,19 @@ import { createHash } from 'node:crypto';
 
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import {
-  assertCapabilityReceiptIdentity, calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt,
+  assertCapabilityReceiptIdentity, normalizeCapabilityPrice, normalizeCapabilityReceipt,
 } from '@/features/product-contracts/server/capability-accounting';
 import { AI_CREDIT_RESERVATION_ERROR_CODES } from '@/features/usage-credits/server/ai-reservation-engine';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
+import { runWithRequestDatabaseContext } from '@/shared/db/request-context';
 import { aiRequests, projects } from '@/shared/db/schema';
 
 import {
   admitAiCommercialRequest, AI_COMMERCIAL_ADMISSION_ERROR_CODES, releaseAiCommercialRequest, settleAiCommercialRequest,
 } from './commercial-admission';
 import { conservativeInputTokenUpperBound } from './commercial-estimation';
+import { measureWorkspaceCapability } from './workspace-capability-measurement';
 import type { SharedCapabilityRequest } from '../providers/capability-contracts';
 import type { executeScopedCapability } from '../providers/capability-runtime';
 
@@ -142,24 +144,21 @@ export function createWorkspaceCapabilityAdmission(config: {
         const receipt = normalizeCapabilityReceipt(value);
         assertCapabilityReceiptIdentity(price, receipt);
         await db.update(aiRequests).set({ status: 'reconciliation_required', providerCostMetadata: metadata({ receipt }) }).where(where);
-        if (receipt.usage.status !== 'reported') throw new Error('Workspace usage requires reconciliation.');
-        const units = new Map(receipt.usage.units.map(({ meter, quantity }) => [meter, quantity]));
-        const count = (meter: string) => {
-          const quantity = units.get(meter);
-          if (!quantity || !/^\d+$/.test(quantity)) throw new Error('Workspace usage requires whole token and search counts.');
-          return BigInt(quantity);
-        };
-        const cachedInputTokens = count('cached-input-tokens');
-        const inputTokens = count('input-tokens') + cachedInputTokens;
-        const outputTokens = count('output-tokens');
-        if (request.search === 'native') count('web-search-requests');
-        const measured = calculateCapabilityCharge(price, receipt);
-        if (inputTokens > inputBound || measured.providerActual === null) throw new Error('Workspace usage exceeds its admitted bounds.');
-        await db.update(aiRequests).set({ inputTokens, cachedInputTokens, outputTokens, providerCostMetadata: metadata({
-          providerCostUsdMicros: measured.providerActual.toString(), actualCredits: measured.actual.toString(),
-        }) }).where(where);
-        await settleAiCommercialRequest({ admission: held, actualCredits: measured.actual });
-        await db.update(aiRequests).set({ status: 'completed', settledCredits: measured.actual, completedAt: new Date() }).where(where);
+        const { inputTokens, cachedInputTokens, outputTokens, actualCredits, providerCostUsdMicros } =
+          measureWorkspaceCapability(price, receipt, inputBound);
+        await db.transaction(async (tx) => {
+          const [claim] = await tx.select({ status: aiRequests.status, settledCredits: aiRequests.settledCredits })
+            .from(aiRequests).where(where).for('update');
+          if (claim?.status === 'completed' && claim.settledCredits === actualCredits) return;
+          if (claim?.status !== 'reconciliation_required') throw new Error('Workspace settlement claim is unavailable.');
+          await runWithRequestDatabaseContext(tx, () => settleAiCommercialRequest({ admission: held, actualCredits }));
+          await tx.update(aiRequests).set({
+            inputTokens, cachedInputTokens, outputTokens, status: 'completed', settledCredits: actualCredits,
+            completedAt: new Date(), errorCode: null, providerCostMetadata: metadata({
+              providerCostUsdMicros: providerCostUsdMicros.toString(), actualCredits: actualCredits.toString(),
+            }),
+          }).where(where);
+        });
       }),
       reconcile: ({ dispatched }) => withRequestDatabase(async () => {
         if (!dispatched) {

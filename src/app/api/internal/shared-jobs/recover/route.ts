@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import { recoverSharedJobAccounting } from '@/features/ai-runtime/server/shared-job-admission';
+import { recoverWorkspaceCapabilityAccounting } from '@/features/ai-runtime/server/workspace-capability-recovery';
 import { env } from '@/shared/runtime/worker-bindings';
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -23,7 +24,8 @@ export async function POST(request: Request) {
 
   try {
     const counts = await recoverSharedJobAccounting(leasePolicy, batchSize);
-    return Response.json({ ok: true, ...counts }, { headers });
+    const workspace = await recoverWorkspaceCapabilityAccounting(batchSize);
+    return Response.json({ ok: true, ...counts, ...workspace }, { headers });
   } catch {
     return Response.json({ ok: false }, { status: 503, headers });
   }
