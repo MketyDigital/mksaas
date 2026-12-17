@@ -364,6 +364,27 @@ export async function resolveWorkspaceFoundryConnection() {
   return { id: row.id, resource, deployment: row.metadata.deployment, apiKey: nonEmpty(secret.apiKey ?? '', 'Azure OpenAI API key') };
 }
 
+/** Studio explicitly pins a platform connection by ID. Never use Workspace's
+ * default resolution or a tenant/BYOK credential as an implicit fallback.
+ */
+export async function resolveStudioFoundryConnection(connectionId: string) {
+  const row = await db.query.aiProviderConnections.findFirst({
+    where: and(eq(aiProviderConnections.id, connectionId), isNull(aiProviderConnections.tenantId),
+      isNull(aiProviderConnections.projectId), eq(aiProviderConnections.providerKey, 'azure-openai'),
+      eq(aiProviderConnections.mode, 'platform'), eq(aiProviderConnections.status, 'active')),
+  });
+  if (!row?.secretRef || !row.endpointUrl || typeof row.metadata.deployment !== 'string') {
+    throw new Error('Studio Foundry connection is unavailable.');
+  }
+  const endpoint = new URL(row.endpointUrl);
+  const resource = /^([a-z0-9][a-z0-9-]{1,62})\.openai\.azure\.com$/.exec(endpoint.hostname)?.[1];
+  if (!resource || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.port) {
+    throw new Error('Studio Foundry connection has an unsupported endpoint.');
+  }
+  const secret = await decryptAiProviderSecret(row.secretRef, encryptionKey());
+  return { id: row.id, resource, deployment: row.metadata.deployment, apiKey: nonEmpty(secret.apiKey ?? '', 'Azure OpenAI API key') };
+}
+
 export async function disableSystemAiProviderConnection(input: {
   mode: SystemAiProviderMode;
   providerKey: CentralAiProviderId;

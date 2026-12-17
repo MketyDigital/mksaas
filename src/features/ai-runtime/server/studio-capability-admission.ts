@@ -41,6 +41,7 @@ export function createStudioCapabilityAdmission(input: {
   contractId: string;
   projectId: string;
   authorize: StudioWorkAuthorizer;
+  beforeDispatch?(): Promise<void>;
   price(request: SharedCapabilityRequest, route: CapabilityRoute): Promise<StudioCapabilityPrice | null>;
 }): Admit {
   return async (request, adapter) => {
@@ -89,6 +90,7 @@ export function createStudioCapabilityAdmission(input: {
     return {
       async beginDispatch() {
         await input.authorize(authorization);
+        await input.beforeDispatch?.();
       },
       async complete(result) {
         const { receipt } = result;

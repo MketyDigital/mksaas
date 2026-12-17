@@ -8,10 +8,10 @@ import { createStudioCapabilityAdmission, type StudioCapabilityPrice } from './s
 import { capabilityRequestSchema, type SharedCapabilityAdapter, type SharedCapabilityRequest } from '../providers/capability-contracts';
 import { executeScopedCapability } from '../providers/capability-runtime';
 
-type RouteSelection = { adapter: SharedCapabilityAdapter; price: StudioCapabilityPrice };
+type RouteSelection = { adapter: SharedCapabilityAdapter; price: StudioCapabilityPrice; beforeDispatch?(): Promise<void> };
 type Scope = Omit<SharedCapabilityRequest['scope'], 'idempotencyKey'>;
 
-/** Server-owned composition, not an HTTP endpoint or provider selection from
+/** Server-owned composition; never select a provider from
  * customer input. Resolver must use approved configuration and exact tariffs.
  * Return the internal result only to a trusted caller; customer projections
  * and generated-output publication remain separate authorization boundaries.
@@ -19,7 +19,7 @@ type Scope = Omit<SharedCapabilityRequest['scope'], 'idempotencyKey'>;
 export function createStudioCapabilityRuntime(input: {
   database: Database;
   request: NextRequest;
-  selectRoute(capability: SharedCapabilityRequest['capability'], scope: Scope): Promise<RouteSelection | null>;
+  selectRoute(capability: SharedCapabilityRequest['capability'], scope: Scope, request: SharedCapabilityRequest, rateVersion: string): Promise<RouteSelection | null>;
 }) {
   const ledger = createProductContractService(input.database);
   const authorize = createStudioWorkAuthorizer({ database: input.database, request: input.request });
@@ -35,13 +35,13 @@ export function createStudioCapabilityRuntime(input: {
     const artifactIds = request.capability === 'image' ? request.referenceArtifactIds
       : request.capability === 'transcription' || request.capability === 'video-analysis' ? [request.artifactId] : [];
     await authorize({ contract, contractId, scope, capability: request.capability, rateVersion: entitlement.rateVersion, artifactIds });
-    const selected = await input.selectRoute(request.capability, scope);
+    const selected = await input.selectRoute(request.capability, scope, request, entitlement.rateVersion);
     if (!selected || selected.price.rateVersion !== entitlement.rateVersion) throw new Error('Studio approved route unavailable.');
     const { adapter, price } = selected;
     return executeScopedCapability({
       request, scope, routeId: adapter.route.id, billingMode: 'managed', signal, resolve: async () => adapter,
       admit: createStudioCapabilityAdmission({ ledger, contract, contractId, projectId: scope.projectId,
-        authorize, price: async () => price }),
+        authorize, price: async () => price, beforeDispatch: selected.beforeDispatch }),
     });
   };
 }

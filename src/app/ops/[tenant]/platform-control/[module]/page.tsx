@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
+import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
 import { ENTERPRISE_AI_CONTRACT_ENTITLEMENTS } from '@/features/ai-runtime/server/enterprise-contract-entitlements';
 import {
   createEnterpriseAiContractVersion,
@@ -35,6 +36,7 @@ import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
+import { studioLanguageRoutes } from '@/shared/db/schema';
 import { formatProviderUsdMicros, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -140,6 +142,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let aiCommercialOverview = null;
   let sharedCapabilityCosts = null;
   let studioRetention = null;
+  let studioRoutes = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -178,12 +181,13 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
       withAdminTimeout(readSharedCapabilityCostOverview(db), null),
       withAdminTimeout(readStudioRetentionOverview(db), null),
+      withAdminTimeout(db.select().from(studioLanguageRoutes).orderBy(studioLanguageRoutes.rateVersion), null),
     ]);
   }
 
@@ -347,6 +351,37 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
             <p className="mt-4 text-sm text-muted-foreground">
               Review all agreement grants, legal retention, job references and storage lifecycle before approving deletion.
             </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Studio language routes and tariffs</CardTitle>
+            <CardDescription>Immutable rate versions; new approvals are paused. Activation is separate from the Studio runtime flag. No global spending stop.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {studioRoutes === null ? <p>Route registry unavailable.</p> : studioRoutes.length === 0 ? <p>No approved Studio routes.</p> : studioRoutes.map((route) => (
+              <div key={route.id} className="space-y-2 rounded-xl border p-4">
+                <p className="font-semibold">{route.rateVersion} · {route.deployment} · {route.modelVersion}</p>
+                <p className="text-sm">{route.resource} · Connection {route.connectionId} · {route.enabled ? 'Enabled' : 'Paused'}</p>
+                <pre className="overflow-auto text-xs">{JSON.stringify(route.tariff, null, 2)}</pre>
+                <form action={setStudioLanguageRouteEnabled.bind(null, tenant, route.id, !route.enabled)}>
+                  <ConfirmSubmitButton confirmMessage={route.enabled ? 'Pause this Studio route?' : 'Enable this approved route? Live execution still requires separate runtime authorization.'}>
+                    {route.enabled ? 'Pause' : 'Enable'}
+                  </ConfirmSubmitButton>
+                </form>
+              </div>
+            ))}
+            <form action={approveStudioLanguageRoute.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
+              <label className="block text-sm font-medium">Approved tariff policy JSON
+                <textarea name="policy" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={8} maxLength={12000} required
+                  placeholder={'{"connectionId":"<UUID>","resource":"<resource>","deployment":"<deployment>","modelVersion":"<version>","rateVersion":"<rate-version>","tariff":{"input":{"minorPerUnit":"<rate>","providerUsdMicrosPerUnit":"<rate>"},"cachedInput":{},"output":{}}}'} />
+              </label>
+              <p className="text-sm text-muted-foreground">Input, cached input and output require separately approved customer minor-unit and provider USD-micro rates; optional nativeSearch adds maxRequests. Do not paste credentials.</p>
+              <ConfirmSubmitButton confirmMessage="Approve this immutable Studio rate version in paused state?">Approve paused route</ConfirmSubmitButton>
+            </form>
           </CardContent>
         </Card>
       ) : null}

@@ -31,6 +31,6 @@ it('authorizes the agreement and request scope before selecting a server-owned r
   await expect(run(command)).rejects.toThrow('approved route');
   expect(executeScopedCapability).not.toHaveBeenCalled();
   await run(command);
-  expect(selectRoute).toHaveBeenCalledWith('web-search', scope);
+  expect(selectRoute).toHaveBeenCalledWith('web-search', scope, command.request, 'r1');
   expect(executeScopedCapability).toHaveBeenCalledWith(expect.objectContaining({ routeId: 'server-route', billingMode: 'managed' }));
 });
