@@ -1,0 +1,91 @@
+/** @jest-environment node */
+import { eq } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
+
+import { createDrizzleBillingRepository } from '@/features/billing/server/drizzle-repository';
+import { applyVerifiedSettlement } from '@/features/billing/server/settlement-service';
+import { createMketyPaymentReference } from '@/features/payments/reference';
+import * as schema from '@/shared/db/schema';
+import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
+
+import { allocateVerifiedContractPayment, startProductContractCheckout } from './payment';
+import { createProductContractService } from './service';
+import { normalizeProductTerms } from './terms';
+
+const now = new Date('2026-09-17T00:00:00Z');
+const terms = {
+  legalVersion: 'v1', parties: 'Fixture parties', signatorySubject: 'subject', startsAt: '2026-09-01T00:00:00Z',
+  endsAt: '2050-10-01T00:00:00Z', currency: 'USD', commitmentMinor: '1000', minimumFundingMinor: '500',
+  serviceFeeMinor: '100', spendingLimitMinor: '900', fundingMode: 'prepaid_partial', engagementType: 'fixed_project',
+  capabilities: ['render', 'analysis'], rateVersion: 'r1', rightsAndData: 'Fixture rights', serviceAndCancellation: 'Fixture support',
+};
+
+it('pins deterministic terms and rejects malformed or inconsistent funding', () => {
+  expect(normalizeProductTerms(terms).hash).toBe(normalizeProductTerms({ ...terms, capabilities: ['analysis', 'render', 'render'] }).hash);
+  expect(() => normalizeProductTerms({ ...terms, commitmentMinor: 'invalid' })).toThrow();
+  expect(() => normalizeProductTerms({ ...terms, fundingMode: 'full_period' })).toThrow();
+});
+
+it('isolates product contracts and applies paid allowances exactly once under concurrency', async () => {
+  const fixture = await enterprisePostgres([schema.productEngagements]);
+  try {
+    const { database } = fixture;
+    await fixture.client.exec(readFileSync('src/shared/db/migrations/0055_product_contracts.sql', 'utf8'));
+    const service = createProductContractService(database);
+    const tenant = crypto.randomUUID();
+    const studio = await service.openEngagement(tenant, 'studio', 'project');
+    const enterprise = await service.openEngagement(tenant, 'enterprise-ai', 'project');
+    await expect(service.openEngagement(tenant, 'studio', 'project')).resolves.toEqual(studio);
+    const first = await service.draft(studio, 'operator', terms);
+    const second = await service.draft(enterprise, 'operator', terms);
+    expect(first.planVersionId).not.toBe(second.planVersionId);
+    await service.offer(studio, first.id, 'operator', now);
+    await expect(service.respond(studio, first.id, 'wrong', first.termsSha256, true, now)).rejects.toThrow('signatory');
+    await expect(service.respond(studio, first.id, 'subject', second.termsSha256 + 'x', true, now)).rejects.toThrow('version');
+    await expect(service.prepareCheckout(studio, first.id, 'nowpayments', 500n, now)).rejects.toThrow('unavailable');
+    await service.respond(studio, first.id, 'subject', first.termsSha256, true, now);
+    await expect(service.provision(studio, first.id, 'operator', now)).rejects.toThrow('funded');
+    const adapter = { provider: 'nowpayments', createCheckout: jest.fn().mockResolvedValue({
+      provider: 'nowpayments', checkoutUrl: 'https://gateway.example/pay',
+    }) } as never;
+    const issued = await startProductContractCheckout(database, studio, first.id, 500n, adapter, 'https://studio.mkety.com');
+    const checkout = await database.query.billingCheckouts.findFirst({ where: eq(schema.billingCheckouts.id, issued.id) });
+    if (!checkout) throw new Error('Fixture checkout unavailable.');
+    const occurredAt = new Date();
+    const repository = createDrizzleBillingRepository(database);
+    const normalized = {
+      provider: 'nowpayments' as const, providerEventId: 'fixture-event', providerPaymentId: 'fixture-payment',
+      subscriptionId: checkout.subscriptionId, billingPeriodId: checkout.billingPeriodId,
+      amountExpectedMinor: 500n, amountPaidMinor: 500n, currencyExpected: 'USD', currencyPaid: 'USD',
+      occurredAt, status: 'verified_success' as const, rawReference: createMketyPaymentReference('saas', checkout.id),
+    };
+    await expect(applyVerifiedSettlement(repository, { ...normalized, currencyPaid: 'NGN' })).rejects.toThrow();
+    const receipt = await applyVerifiedSettlement(repository, normalized);
+    const subscription = await database.query.billingSubscriptions.findFirst({ where: eq(schema.billingSubscriptions.id, checkout.subscriptionId) });
+    expect(subscription?.status).toBe('pending_payment');
+    await database.update(schema.billingCheckouts).set({ status: 'completed' }).where(eq(schema.billingCheckouts.id, checkout.id));
+    await expect(allocateVerifiedContractPayment(database, checkout.id, receipt.settlementId, occurredAt)).resolves.toBe('applied');
+    await expect(allocateVerifiedContractPayment(database, checkout.id, receipt.settlementId, occurredAt)).resolves.toBe('duplicate');
+    await expect(service.access(studio, first.id, now)).resolves.toBeNull();
+    await service.provision(studio, first.id, 'operator', now);
+    await expect(service.access(enterprise, first.id, now)).rejects.toThrow('unavailable');
+    const held = await Promise.allSettled(['one', 'two'].map((key) => service.reserve(studio, first.id, key, 'render', 300n, now)));
+    expect(held.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    const request = held[0].status === 'fulfilled' ? 'one' : 'two';
+    await service.settleUsage(studio, first.id, request, { status: 'unknown' });
+    await expect(service.reserve(studio, first.id, 'three', 'render', 200n, now)).rejects.toThrow('exhausted');
+    await service.settleUsage(studio, first.id, request, { status: 'measured', actualMinor: 100n });
+    await service.settleUsage(studio, first.id, request, { status: 'measured', actualMinor: 100n });
+    await expect(service.reserve(studio, first.id, 'three', 'render', 200n, now)).resolves.toEqual({ created: true, rateVersion: 'r1' });
+    const amendment = await service.draft(studio, 'operator', { ...terms, rateVersion: 'r2' });
+    await service.offer(studio, amendment.id, 'operator', now);
+    await expect(service.provision(studio, amendment.id, 'operator', now)).rejects.toThrow('funded');
+    await expect(service.access(studio, first.id, now)).resolves.toMatchObject({ rateVersion: 'r1' });
+    await service.respond(studio, amendment.id, 'subject', amendment.termsSha256, false, now);
+    await service.suspend(studio, first.id, 'operator', now);
+    await expect(service.reserve(studio, first.id, 'four', 'render', 1n, now)).rejects.toThrow('unavailable');
+    await expect(service.access(studio, first.id, now)).resolves.toBeNull();
+  } finally {
+    await fixture.client.close();
+  }
+});

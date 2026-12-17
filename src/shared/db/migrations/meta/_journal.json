@@ -386,6 +386,13 @@
       "when": 1797438473645,
       "tag": "0054_shared_gpu_slots",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797479399025,
+      "tag": "0055_product_contracts",
+      "breakpoints": true
     }
   ]
 }

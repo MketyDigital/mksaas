@@ -41,6 +41,7 @@ export * from './platform-content';
 export * from './platform-service-connections';
 export * from './platform-enterprise-orders';
 export * from './private-artifact-revisions';
+export * from './product-contracts';
 export * from './product-engagements';
 export * from './projects';
 export * from './public-assistant-memory';
