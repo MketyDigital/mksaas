@@ -192,12 +192,13 @@ export function createProductContractService(database: Pick<Database, 'transacti
           rateVersion: terms.rateVersion, endsAt: row.endsAt };
       });
     },
-    reserve(scope: ContractScope, contractId: string, requestKey: string, capability: string, reservedMinor: bigint, now = new Date()) {
+    reserve(scope: ContractScope, contractId: string, requestKey: string, capability: string, reservedMinor: bigint, now = new Date(), expectedRateVersion?: string) {
       return database.transaction(async (tx) => {
         const row = await read(tx, scope, contractId);
         const terms = productTerms.parse(row.terms);
         if (row.status !== 'active' || row.startsAt > now || row.endsAt <= now || !terms.capabilities.includes(capability) ||
           !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestKey) || reservedMinor <= 0n) throw new Error('Contract work unavailable.');
+        if (expectedRateVersion !== undefined && terms.rateVersion !== expectedRateVersion) throw new Error('Contract rate version mismatch.');
         const [existing] = await tx.select().from(productContractUsage).where(and(
           eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, requestKey),
         ));

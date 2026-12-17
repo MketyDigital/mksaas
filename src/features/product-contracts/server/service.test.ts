@@ -80,6 +80,7 @@ it('isolates product contracts and applies paid allowances exactly once under co
     await expect(service.access(studio, first.id, now)).resolves.toBeNull();
     await service.provision(studio, first.id, 'operator', now);
     await expect(service.access(enterprise, first.id, now)).rejects.toThrow('unavailable');
+    await expect(service.reserve(studio, first.id, 'wrong-rate', 'render', 1n, now, 'r2')).rejects.toThrow('rate version');
     const held = await Promise.allSettled(['one', 'two'].map((key) => service.reserve(studio, first.id, key, 'render', 300n, now)));
     expect(held.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
     const request = held[0].status === 'fulfilled' ? 'one' : 'two';
