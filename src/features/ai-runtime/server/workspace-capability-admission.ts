@@ -10,6 +10,7 @@ import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { runWithRequestDatabaseContext } from '@/shared/db/request-context';
 import { aiRequests, projects } from '@/shared/db/schema';
+import { assertSharedCapabilityProviderBudget } from '@/shared/infrastructure/shared-capability-provider-budget';
 
 import {
   admitAiCommercialRequest, AI_COMMERCIAL_ADMISSION_ERROR_CODES, releaseAiCommercialRequest, settleAiCommercialRequest,
@@ -89,7 +90,8 @@ export function createWorkspaceCapabilityAdmission(config: {
         const [project] = await tx.select({ id: projects.id }).from(projects)
           .where(and(eq(projects.id, projectId), eq(projects.tenantId, tenantId)));
         if (!project) throw new Error('Workspace project is unavailable.');
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext('mkety:workspace-capability-provider-budget'))`);
+        // Both product ledgers serialize new claims under this shared lock.
+        await assertSharedCapabilityProviderBudget(tx, providerReserved);
         const [total] = await tx.select({ amount: sql<string>`coalesce(sum(case
           when ${aiRequests.status} in ('admitting','authorized','reconciliation_required') then
             greatest((${aiRequests.providerCostMetadata}->>'reservedProviderCostUsdMicros')::numeric,

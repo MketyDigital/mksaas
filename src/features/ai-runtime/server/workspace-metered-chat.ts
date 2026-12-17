@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { readSharedCapabilityProviderLimit } from '@/shared/infrastructure/shared-capability-provider-budget';
+
 import { resolveWorkspaceFoundryConnection } from './provider-connections';
 import { createWorkspaceCapabilityAdmission } from './workspace-capability-admission';
 import type { CapabilityRoute } from '../providers/capability-contracts';
@@ -21,7 +23,7 @@ const settingsSchema = z.strictObject({
 
 function readMeteredChatSettings() {
   const raw = process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
-  if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw) return null;
+  if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw || readSharedCapabilityProviderLimit() === null) return null;
   try {
     return settingsSchema.parse(JSON.parse(raw));
   } catch {

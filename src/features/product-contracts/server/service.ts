@@ -6,6 +6,7 @@ import {
   billingCheckouts, billingPeriods, billingPlans, billingPlanVersions, billingSettlements, billingSubscriptions,
   productContractFunding, productContracts, productContractUsage, productEngagements,
 } from '@/shared/db/schema';
+import { assertSharedCapabilityProviderBudget } from '@/shared/infrastructure/shared-capability-provider-budget';
 
 import {
   assertCapabilityReceiptIdentity,
@@ -274,6 +275,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
           const nextCost = BigInt(cost.spent) + pricing.providerReserved;
           if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(policy.data.limitUsdMicros) ||
               nextCost > availableFunding * 10_000n) throw new Error('Studio provider cost envelope exhausted or requires review.');
+          await assertSharedCapabilityProviderBudget(tx, pricing.providerReserved);
         }
         await tx.insert(productContractUsage).values({
           contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null,

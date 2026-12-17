@@ -46,7 +46,9 @@ it('grants agreement rights only to named subjects and preserves older terms has
 
 it('isolates product contracts and applies paid allowances exactly once under concurrency', async () => {
   const fixture = await enterprisePostgres([schema.productEngagements]);
+  const previousLimit = process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
   try {
+    process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS = '10000';
     const { database } = fixture;
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0055_product_contracts.sql', 'utf8'));
     await fixture.client.exec(readFileSync('src/shared/db/migrations/0056_product_capability_evidence.sql', 'utf8'));
@@ -112,6 +114,14 @@ it('isolates product contracts and applies paid allowances exactly once under co
     const approved = await database.query.productContracts.findFirst({ where: eq(schema.productContracts.id, first.id) });
     expect(approved).toMatchObject({ termsSha256: first.termsSha256, terms: first.terms,
       internalCostPolicy: { limitUsdMicros: '60', approvedBy: 'ops', termsSha256: first.termsSha256 } });
+    const [workspaceHold] = await database.insert(schema.aiRequests).values({
+      tenantId: tenant, idempotencyKey: 'workspace-fixture', modelAlias: 'workspace-capability',
+      providerKey: 'azure-openai', nativeModel: 'fixture', status: 'reconciliation_required', reservedCredits: 1n,
+      providerCostMetadata: { meteringProduct: 'ai-workspace', reservedProviderCostUsdMicros: '10000' },
+    }).returning();
+    await expect(service.reserve(studio, first.id, 'priced', 'render', 20n, now, 'r1', price))
+      .rejects.toThrow('Shared capability provider budget');
+    await database.update(schema.aiRequests).set({ status: 'released' }).where(eq(schema.aiRequests.id, workspaceHold.id));
     await service.reserve(studio, first.id, 'priced', 'render', 20n, now, 'r1', price);
     await expect(service.settleUsage(studio, first.id, 'priced', { status: 'measured', actualMinor: 10n })).rejects.toThrow('recorded evidence');
     await service.recordCapabilityReceipt(studio, first.id, 'priced', evidence);
@@ -181,6 +191,8 @@ it('isolates product contracts and applies paid allowances exactly once under co
     expect(await database.query.billingCheckouts.findFirst({ where: eq(schema.billingCheckouts.id, early.id) }))
       .toMatchObject({ status: 'refunded' });
   } finally {
+    if (previousLimit === undefined) delete process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
+    else process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS = previousLimit;
     await fixture.client.close();
   }
 });

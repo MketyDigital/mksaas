@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
 import { getRequestDatabaseContext } from '@/shared/db/request-context';
-import { aiBudgetReservations, aiCreditReservations, aiRequests, projects } from '@/shared/db/schema';
+import { aiBudgetReservations, aiCreditReservations, aiRequests, productContractUsage, projects } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { admitAiCommercialRequest, releaseAiCommercialRequest, settleAiCommercialRequest } from './commercial-admission';
@@ -22,8 +22,10 @@ jest.mock('./commercial-admission', () => ({
 }));
 
 it('admits the exact scoped route, charges measured native-search requests, and retains unknown evidence', async () => {
-  const fixture = await enterprisePostgres([projects, aiCreditReservations, aiBudgetReservations]);
+  const fixture = await enterprisePostgres([projects, aiCreditReservations, aiBudgetReservations, productContractUsage]);
+  const previousLimit = process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
   try {
+    process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS = '10000';
     mockDatabase = fixture.database;
     const tenantId = crypto.randomUUID();
     const [project] = await mockDatabase.insert(projects).values({ tenantId, slug: 'fixture', name: 'Fixture' }).returning();
@@ -62,6 +64,15 @@ it('admits the exact scoped route, charges measured native-search requests, and 
       request: { scope: { ...scope, idempotencyKey: key }, capability: 'language', search: 'native',
         messages: [{ role: 'user', content: 'Fixture query' }], maxOutputTokens: 10 },
     });
+    const [studioHold] = await mockDatabase.insert(productContractUsage).values({
+      contractId: crypto.randomUUID(), requestKey: 'studio-fixture', capability: 'image', reservedMinor: 1n,
+      pricingSnapshot: { fixture: true }, reservedProviderCostUsdMicros: 10000n,
+    }).returning();
+    await expect(run('shared-budget-denied')).rejects.toThrow('Shared capability provider budget');
+    expect(admitAiCommercialRequest).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    await mockDatabase.update(productContractUsage).set({ status: 'released', actualProviderCostUsdMicros: 0n })
+      .where(eq(productContractUsage.id, studioHold.id));
     await expect(run('first')).resolves.toMatchObject({ output: { text: 'Answer' } });
     expect(jest.mocked(admitAiCommercialRequest).mock.invocationCallOrder[0]).toBeLessThan(fetcher.mock.invocationCallOrder[0]);
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
@@ -124,6 +135,8 @@ it('admits the exact scoped route, charges measured native-search requests, and 
     expect(releaseAiCommercialRequest).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledTimes(3);
   } finally {
+    if (previousLimit === undefined) delete process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
+    else process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS = previousLimit;
     await fixture.client.close();
   }
 });

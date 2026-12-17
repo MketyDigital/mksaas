@@ -30,8 +30,9 @@ function priceDecimal(value: unknown): string {
 }
 
 /** Internal bridge only. The trusted authorizer checks seat, project, agreement
- * and artifact rights before reserving and again before dispatch. Caller must
- * also enforce platform-wide provider limits. No customer endpoint is enabled.
+ * and artifact rights before reserving and again before dispatch. The real
+ * product contract ledger enforces both the agreement and shared capability
+ * provider ceilings. No customer endpoint is enabled.
  */
 export function createStudioCapabilityAdmission(input: {
   ledger: Ledger;

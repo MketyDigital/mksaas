@@ -11,6 +11,7 @@ jest.mock('../providers/capability-runtime', () => ({ executeScopedCapability: j
 it('requires a pinned connection and returns only customer-safe output', async () => {
   const flag = process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED;
   const policy = process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
+  const sharedLimit = process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
   const connectionId = crypto.randomUUID();
   const input = { tenantId: 'tenant', projectId: 'project', operationKey: 'operation',
     system: 'Fixture instructions', messages: [{ role: 'user' as const, content: 'Fixture prompt' }],
@@ -25,6 +26,10 @@ it('requires a pinned connection and returns only customer-safe output', async (
       connectionId, deployment: 'model', version: 'v1', rateVersion: 'r1', dailyProviderLimitUsdMicros: '5000',
       input: meter, cachedInput: meter, output: meter, nativeSearch: { ...meter, maxRequests: 3 },
     });
+    delete process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
+    await expect(runWorkspaceMeteredChat(input)).rejects.toThrow('unavailable');
+    expect(resolveWorkspaceFoundryConnection).not.toHaveBeenCalled();
+    process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS = '10000';
     const connection = { id: connectionId, resource: 'mkety-fixture', deployment: 'model', apiKey: 'fixture' };
     jest.mocked(resolveWorkspaceFoundryConnection).mockResolvedValueOnce({ ...connection, deployment: 'unpriced' });
     await expect(runWorkspaceMeteredChat(input)).rejects.toThrow('approved pricing');
@@ -46,5 +51,7 @@ it('requires a pinned connection and returns only customer-safe output', async (
     else process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED = flag;
     if (policy === undefined) delete process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
     else process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY = policy;
+    if (sharedLimit === undefined) delete process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS;
+    else process.env.MKETY_SHARED_CAPABILITY_PROVIDER_LIMIT_USD_MICROS = sharedLimit;
   }
 });
