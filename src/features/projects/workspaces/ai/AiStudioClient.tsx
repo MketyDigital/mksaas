@@ -19,7 +19,7 @@ type StudioMessage = { role: 'user' | 'assistant'; content: string; mode: Studio
 interface AiStudioClientProps {
   canCreateAgents: boolean;
   canPublishStaticSite: boolean;
-  meteredChat?: { nativeSearch: boolean; streaming?: boolean } | null;
+  meteredChat?: { nativeSearch: boolean; streaming?: boolean; tools?: boolean } | null;
   publishedUrl?: string;
   projectName: string;
   projectSlug: string;
@@ -53,6 +53,8 @@ export function AiStudioClient({
   const [searching, setSearching] = useState(false);
   const [useMeteredChat, setUseMeteredChat] = useState(false);
   const [searchWeb, setSearchWeb] = useState(false);
+  const [useProjectTools, setUseProjectTools] = useState(false);
+  const [projectRead, setProjectRead] = useState(false);
   const sending = useRef(false);
   const meteredRetry = useRef<{ payload: string; operationKey: string } | null>(null);
   const [appProposal, setAppProposal] = useState<(StaticAppProposal & { artifact: StaticSiteArtifact }) | null>(null);
@@ -161,13 +163,15 @@ export function AiStudioClient({
     setIsSending(true);
     setStreamPreview('');
     setSearching(false);
+    setProjectRead(false);
 
     try {
       const metered = mode === 'chat' && meteredChat && useMeteredChat;
-      const nativeSearch = Boolean(meteredChat?.nativeSearch && searchWeb);
+      const tools = Boolean(metered && meteredChat.tools && meteredChat.streaming && useProjectTools);
+      const nativeSearch = Boolean(meteredChat?.nativeSearch && searchWeb && !tools);
       const payload = { mode, messages: nextMessages.map(({ role, content }) => ({ role, content })), sources: attachedSources };
       if (metered) {
-        const retryPayload = JSON.stringify({ ...payload, nativeSearch });
+        const retryPayload = JSON.stringify(payload);
         if (meteredRetry.current?.payload !== retryPayload) {
           meteredRetry.current = { payload: retryPayload, operationKey: crypto.randomUUID() };
         }
@@ -179,12 +183,13 @@ export function AiStudioClient({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...payload,
-            ...(metered && meteredRetry.current ? { meteredChat: { operationKey: meteredRetry.current.operationKey, nativeSearch, ...(meteredChat.streaming ? { stream: true } : {}) } } : {}),
+            ...(metered && meteredRetry.current ? { meteredChat: { operationKey: meteredRetry.current.operationKey, nativeSearch, ...(meteredChat.streaming ? { stream: true } : {}), ...(tools ? { tools: true } : {}) } } : {}),
           }),
         },
       );
       const result = (response.ok && metered && meteredChat.streaming && response.headers?.get('content-type')?.includes('application/x-ndjson')
-        ? await readMeteredChatStream(response, (delta) => setStreamPreview((current) => current + delta), setSearching)
+        ? await readMeteredChatStream(response, (delta) => setStreamPreview((current) => current + delta), setSearching,
+          () => { setStreamPreview(''); setProjectRead(true); })
         : await response.json().catch(() => null)) as {
         answer?: string;
         citations?: Citation[];
@@ -208,6 +213,7 @@ export function AiStudioClient({
       sending.current = false;
       setStreamPreview('');
       setSearching(false);
+      setProjectRead(false);
       setIsSending(false);
     }
   }
@@ -383,7 +389,7 @@ export function AiStudioClient({
             {isSending ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
                 <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-                {searching ? 'Searching the web…' : streamPreview ? 'Finishing response…' : 'Thinking through it…'}
+                {searching ? 'Searching the web…' : projectRead && !streamPreview ? 'Project information checked. Preparing answer…' : streamPreview ? 'Finishing response…' : 'Thinking through it…'}
               </div>
             ) : null}
           </div>
@@ -578,8 +584,14 @@ export function AiStudioClient({
           </label>
           {useMeteredChat && meteredChat.nativeSearch ? (
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={searchWeb} onChange={(event) => setSearchWeb(event.target.checked)} />
+              <input type="checkbox" checked={searchWeb} onChange={(event) => { setSearchWeb(event.target.checked); if (event.target.checked) setUseProjectTools(false); }} />
               Search the web
+            </label>
+          ) : null}
+          {useMeteredChat && meteredChat.streaming && meteredChat.tools ? (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={useProjectTools} onChange={(event) => { setUseProjectTools(event.target.checked); if (event.target.checked) setSearchWeb(false); }} />
+              Read project information (may use a second metered step)
             </label>
           ) : null}
         </fieldset>

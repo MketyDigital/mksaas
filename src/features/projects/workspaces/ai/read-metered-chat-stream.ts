@@ -1,6 +1,6 @@
 type Citation = { url: string; title?: string };
 /** Never treat a partial answer as a settled conversation message. */
-export async function readMeteredChatStream(response: Response, onText: (text: string) => void, onSearch: (searching: boolean) => void) {
+export async function readMeteredChatStream(response: Response, onText: (text: string) => void, onSearch: (searching: boolean) => void, onProjectRead?: () => void) {
   if (!response.ok || !response.body) throw new Error('Metered response unavailable.');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -24,6 +24,7 @@ export async function readMeteredChatStream(response: Response, onText: (text: s
         if (event.type === 'error') throw new Error('Metered Workspace chat could not complete.');
         if (event.type === 'text' && typeof event.text === 'string') onText(event.text);
         else if (event.type === 'search' && ['searching', 'completed'].includes(event.status)) onSearch(event.status === 'searching');
+        else if (event.type === 'project-read') onProjectRead?.();
         else if (event.type === 'finished' && typeof event.answer === 'string' && event.answer.trim() && Array.isArray(event.citations)) {
           const citations = event.citations.filter((item: Citation) => item && typeof item.url === 'string' && /^https?:\/\//i.test(item.url))
             .map(({ url, title }: Citation) => ({ url, ...(typeof title === 'string' ? { title } : {}) }));

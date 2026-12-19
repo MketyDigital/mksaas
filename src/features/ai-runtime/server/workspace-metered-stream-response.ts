@@ -1,12 +1,13 @@
 import type { CapabilityProgress, SourceCitation } from '../providers/capability-contracts';
 
 type Result = { answer: string; citations: SourceCitation[] };
+export type WorkspaceStreamProgress = CapabilityProgress | { type: 'project-read' };
 /** Only customer-safe provisional events; the final answer is sent after
  * durable accounting settlement. Cancellation aborts the same provider call.
  */
 export function workspaceMeteredStreamResponse(
   requestSignal: AbortSignal,
-  run: (signal: AbortSignal, progress: (event: CapabilityProgress) => void) => Promise<Result>,
+  run: (signal: AbortSignal, progress: (event: WorkspaceStreamProgress) => void) => Promise<Result>,
 ) {
   const stop = new AbortController();
   const signal = AbortSignal.any([requestSignal, stop.signal, AbortSignal.timeout(24_000)]);
@@ -20,6 +21,7 @@ export function workspaceMeteredStreamResponse(
         const result = await run(signal, (event) => {
           if (event.type === 'text') emit({ type: 'text', text: event.text });
           else if (event.type === 'search') emit({ type: 'search', status: event.status });
+          else if (event.type === 'project-read') emit({ type: 'project-read' });
         });
         signal.throwIfAborted();
         emit({ type: 'finished', answer: result.answer, citations: result.citations.map(({ url, title }) => ({ url, title })) });

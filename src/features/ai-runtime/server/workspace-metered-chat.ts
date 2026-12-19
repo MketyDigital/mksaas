@@ -33,7 +33,8 @@ export function readMeteredChatSettings() {
 export function getWorkspaceMeteredChatOptions() {
   const settings = readMeteredChatSettings();
   return settings ? { nativeSearch: Boolean(settings.nativeSearch),
-    ...(process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED === 'true' ? { streaming: true } : {}) } : null;
+    ...(process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED === 'true' ? { streaming: true,
+      ...(process.env.MKETY_WORKSPACE_METERED_TOOLS_ENABLED === 'true' ? { tools: true } : {}) } : {}) } : null;
 }
 
 export async function runWorkspaceMeteredChat(input: {

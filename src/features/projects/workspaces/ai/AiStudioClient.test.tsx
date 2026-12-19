@@ -46,6 +46,29 @@ describe('AI Studio app builder', () => {
     expect(second).toEqual(first);
   });
 
+  it('selects read-only project tools instead of native search and retains a metered retry identity', async () => {
+    const fetchMock = jest.fn().mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValueOnce({
+      ok: true, json: async () => ({ answer: 'Final answer' }),
+    });
+    global.fetch = fetchMock;
+    render(<AiStudioClient canCreateAgents canPublishStaticSite projectName="Project" projectSlug="project"
+      tenantSlug="mkety" meteredChat={{ nativeSearch: true, streaming: true, tools: true }} />);
+    fireEvent.click(screen.getByLabelText('Use MKredit for this chat'));
+    fireEvent.click(screen.getByLabelText('Search the web'));
+    fireEvent.click(screen.getByLabelText(/Read project information/));
+    expect(screen.getByLabelText('Search the web')).not.toBeChecked();
+    fireEvent.change(screen.getByLabelText('Message Mkety AI'), { target: { value: 'Describe project.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Connection lost');
+    fireEvent.click(screen.getByLabelText('Search the web'));
+    expect(screen.getByLabelText(/Read project information/)).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Final answer')).toBeInTheDocument();
+    const [first, second] = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body).meteredChat);
+    expect(first).toMatchObject({ tools: true, stream: true, nativeSearch: false });
+    expect(second).toMatchObject({ operationKey: first.operationKey, nativeSearch: true });
+  });
+
   it('shows a sandboxed generated app and offers an explicit Deploy production publish', async () => {
     const artifact = {
       files: [

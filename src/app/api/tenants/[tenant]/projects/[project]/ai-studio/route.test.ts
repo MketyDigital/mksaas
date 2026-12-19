@@ -2,6 +2,7 @@
 jest.mock('@/features/ai-runtime/providers/central-stream', () => ({ openCentralByokStep: jest.fn() }));
 
 jest.mock('@/features/ai-runtime/server/workspace-metered-chat', () => ({ runWorkspaceMeteredChat: jest.fn() }));
+jest.mock('@/features/ai-runtime/server/workspace-metered-tools', () => ({ streamMeteredWorkspaceTools: jest.fn() }));
 jest.mock('@/features/ai-runtime/providers/central-runtime', () => ({
   runCentralAi: jest.fn(),
 }));
@@ -29,6 +30,7 @@ jest.mock('@/shared/lib/logger', () => ({
 import { runCentralAi } from '@/features/ai-runtime/providers/central-runtime';
 import { openCentralByokStep } from '@/features/ai-runtime/providers/central-stream';
 import { runWorkspaceMeteredChat } from '@/features/ai-runtime/server/workspace-metered-chat';
+import { streamMeteredWorkspaceTools } from '@/features/ai-runtime/server/workspace-metered-tools';
 import { requireProjectAccess } from '@/features/projects/server/access';
 
 import { POST } from './route';
@@ -127,6 +129,37 @@ describe('project AI Studio route', () => {
     } finally {
       if (previous === undefined) delete process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED;
       else process.env.MKETY_WORKSPACE_METERED_STREAM_ENABLED = previous;
+    }
+  });
+
+  it('gates project tools independently and emits no private tool results or metering fields', async () => {
+    const flags = ['MKETY_WORKSPACE_METERED_CHAT_ENABLED', 'MKETY_WORKSPACE_METERED_STREAM_ENABLED', 'MKETY_WORKSPACE_METERED_TOOLS_ENABLED'];
+    const old = flags.map((flag) => process.env[flag]);
+    try {
+      for (const flag of flags) process.env[flag] = 'true';
+      const run = (selection: object) => POST(makeRequest({ mode: 'chat', messages: [{ role: 'user', content: 'Hello' }],
+        meteredChat: { operationKey: 'operation-1', stream: true, tools: true, ...selection } }),
+        { params: Promise.resolve({ tenant: 'mkety', project: 'support-portal' }) });
+      expect((await run({ nativeSearch: true })).status).toBe(400);
+      expect((await run({ stream: false })).status).toBe(400);
+      delete process.env.MKETY_WORKSPACE_METERED_TOOLS_ENABLED;
+      expect((await run({})).status).toBe(422);
+      expect(streamMeteredWorkspaceTools).not.toHaveBeenCalled();
+      process.env.MKETY_WORKSPACE_METERED_TOOLS_ENABLED = 'true';
+      jest.mocked(streamMeteredWorkspaceTools).mockImplementationOnce(async function* (input) {
+        await input.authorize();
+        yield { type: 'tool-result', id: 'private', name: 'get_project_summary', result: { name: 'private', slug: 'private', type: 'app' } };
+        yield { type: 'text', text: 'Final' };
+        yield { type: 'finished', reason: 'stop', inputTokens: 123, outputTokens: 456 };
+      });
+      const response = await run({});
+      expect((await response.text()).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+        { type: 'project-read' }, { type: 'text', text: 'Final' }, { type: 'finished', answer: 'Final', citations: [] },
+      ]);
+      expect(runWorkspaceMeteredChat).not.toHaveBeenCalled();
+      expect(mockedRunCentralAi).not.toHaveBeenCalled();
+    } finally {
+      flags.forEach((flag, i) => { if (old[i] === undefined) delete process.env[flag]; else process.env[flag] = old[i]; });
     }
   });
 
