@@ -1,3 +1,4 @@
+import { processGrowthEvidenceRetention } from "../src/growth/retention.ts";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "../src/growth/vip-access.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -23,7 +24,7 @@ async function fixture(){
  const migration=async name=>db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  await migration("0037_human_approvals.sql");
  db.exec("ALTER TABLE human_approval_requests ADD COLUMN proposed_response TEXT; ALTER TABLE human_approval_audit ADD COLUMN actor_telegram_user_id TEXT; ALTER TABLE human_approval_audit ADD COLUMN destination_id TEXT;");
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0075_growth_evidence_purge.sql"])await migration(name);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0075_growth_evidence_purge.sql","0077_growth_evidence_retention.sql"])await migration(name);
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,vip_invite_url,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222','https://t.me/+example',1,1);
@@ -132,5 +133,33 @@ test("owner evidence purge hides and retries storage deletion without revoking a
  assert.equal(db.prepare("SELECT status FROM growth_vip_entitlements").get().status,"granted");
  assert.equal(db.prepare("SELECT status FROM human_approval_requests").get().status,"approved");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events").get().n,2);
+ db.close();
+});
+
+test("retention is opt-in and prospective; hold and disabled policy prevent deletion; retry preserves approval",async()=>{
+ const {db,adapter}=await fixture(),owner={customerId:"c",userId:"reviewer",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active"};
+ const policy=days=>handleGrowthVipApi(new Request("https://example.test/retention",{method:"PATCH",body:JSON.stringify({days,confirmed:true})}),adapter,owner,row,["api","growth","campaigns","g","evidence-retention"]);
+ assert.equal((await policy(29)).status,400);
+ assert.equal((await policy(30)).status,200);
+ const app=await apply(db,adapter,[]),key="growth-evidence/c/a/"+app.id+".jpg";
+ db.prepare("UPDATE growth_vip_applications SET evidence_r2_key=? WHERE id=?").run(key,app.id);
+ await decideHumanApproval(adapter,{customerId:"c",assistantId:"a",approvalId:app.approval_id,actorUserId:"reviewer",decision:"approved",decisionText:"Verified",now:1001});
+ const due=1001+30*86400;
+ assert.equal(db.prepare("SELECT evidence_retention_due_at FROM growth_vip_applications").get().evidence_retention_due_at,due);
+ let fail=true,deleted=[];
+ const media={delete:async k=>{deleted.push(k);if(fail)throw Error("temporary R2 failure")}};
+ const hold=value=>handleGrowthVipApi(new Request("https://example.test/hold",{method:"PATCH",body:JSON.stringify({hold:value,confirmed:true})}),adapter,owner,row,["api","growth","campaigns","g","vip-applications",app.id,"evidence-hold"]);
+ await processGrowthEvidenceRetention(adapter,media,due-1);assert.equal(deleted.length,0);
+ assert.equal((await hold(true)).status,200);
+ await processGrowthEvidenceRetention(adapter,media,due);assert.equal(deleted.length,0);
+ assert.equal((await hold(false)).status,200);
+ await processGrowthEvidenceRetention(adapter,media,due);
+ assert.equal(db.prepare("SELECT evidence_text FROM growth_vip_applications").get().evidence_text,null);
+ assert.equal(deleted.length,1);
+ fail=false;await processGrowthEvidenceRetention(adapter,media,due+3600);
+ assert.deepEqual(deleted,[key,key]);
+ assert.equal(db.prepare("SELECT evidence_purged_at FROM growth_vip_applications").get().evidence_purged_at,due+3600);
+ assert.equal(db.prepare("SELECT status FROM growth_vip_entitlements").get().status,"granted");
+ assert.equal((await policy(null)).status,200);
  db.close();
 });

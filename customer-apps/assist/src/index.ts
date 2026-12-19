@@ -1,3 +1,4 @@
+import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -175,6 +176,7 @@ export default {
       processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); }),
       processDueReminders(env),
       processActiveGrowthCron(env).catch(() => { console.error("growth scheduler gate failed"); }),
+      ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthEvidenceRetention(env.DB,env.MEDIA).catch(()=>{console.error("growth evidence retention failed");})]:[]),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),
