@@ -58,3 +58,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## VIP fulfillment tests and action menus
 - 378c8ea8 CI 50496871742 failed because VIP test fixture lacked 0069 columns (not a production error). Updated fixture and added tests for pre-grant pending request, shared link stranger, audited grant and single protected invite. Corrected correlated entitlement alias and same-second membership handling. Added validated nested menus (existing actions only; no cycles). Exact-head CI pending.
+
+## VIP portal checkpoint
+- Added owner/admin qualification method and application views, protected invite generation, authorized screenshot access, approval/rejection through the existing Human Approvals endpoint, sequence/menu/VIP method selection in the action composer. No production activation. Exact-head tests pending.
