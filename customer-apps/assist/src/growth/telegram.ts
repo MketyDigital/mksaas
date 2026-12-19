@@ -1,6 +1,6 @@
 /** Deterministic Telegram growth primitives. No network, AI, billing or storage effects. */
 export type GrowthMode = "reply" | "callback" | "deep_link";
-export type GrowthAction = { key: string; label: string };
+export type GrowthAction = { key: string; label: string; url?: string };
 export type GrowthAudience = "all" | "non_vip" | "vip";
 export type GrowthReachability = "unknown" | "temporary" | "eligible" | "blocked";
 
@@ -11,6 +11,7 @@ function validAction(action: GrowthAction) {
   if (!ACTION_KEY.test(action.key) || !action.label.trim() || action.label.length > 120) {
     throw new Error("invalid_growth_action");
   }
+  if(action.url)normalizeGrowthAdminUrl(action.url);
 }
 
 export function growthStartLink(botUsername: string, actionKey: string): string {
@@ -32,10 +33,10 @@ export function growthActionMarkup(mode: GrowthMode, botUsername: string, action
     return { keyboard: actions.map(({label}) => [{text:label}]), resize_keyboard:true, one_time_keyboard:true };
   }
   if (mode === "callback") {
-    return { inline_keyboard: actions.map(({key,label}) => [{text:label,callback_data:`gr:${key}`}]) };
+    return { inline_keyboard: actions.map(({key,label,url}) => [url?{text:label,url:normalizeGrowthAdminUrl(url)}:{text:label,callback_data:`gr:${key}`}]) };
   }
   if (mode === "deep_link") {
-    return { inline_keyboard: actions.map(({key,label}) => [{text:label,url:growthStartLink(botUsername,key)}]) };
+    return { inline_keyboard: actions.map(({key,label,url}) => [{text:label,url:url?normalizeGrowthAdminUrl(url):growthStartLink(botUsername,key)}]) };
   }
   throw new Error("invalid_growth_mode");
 }

@@ -1,3 +1,5 @@
+import { handleGrowthPrivateAction, handleGrowthCallback, observeGrowthPrivateMessage } from "./growth/actions";
+import { growthCallbackAction } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
 import { handleGrowthCampaignApi } from "./growth/config";
 import { ingestGrowthStudioPost } from "./growth/studio";
@@ -1521,6 +1523,13 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     ).bind(assistant.customer_id, assistantId, "telegram", checkedAt, checkedAt).run();
   }
   if (update.callback_query) {
+    if (growthCallbackAction(String(update.callback_query.data ?? ""))) {
+      const token = await getAssistantSecret(env,assistantId,"telegram_bot_token");
+      if (token && Number(assistant.growth_campaigns_enabled)===1) {
+        await handleGrowthCallback(env.DB,String(assistant.customer_id),assistantId,update.callback_query,updateId,growthActionDeps(env,assistant,token)).catch(()=>undefined);
+      }
+      return json({ok:true,growthCallback:true});
+    }
     await processHumanApprovalTelegramCallback(env, assistantId, update.callback_query).catch(() => undefined);
     return json({ ok: true, callback: true });
   }
@@ -1702,6 +1711,12 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     await telegramSend(token, chatId, "This Mkety Assist recovery-link request has expired. Return to your portal and start again.");
     await markWebhook(env.DB, assistantId, updateId, "processed");
     return json({ ok: true });
+  }
+
+  if (Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private") {
+    if (isFollowUpOptOut(messageText)) await observeGrowthPrivateMessage(env.DB,String(assistant.customer_id),assistantId,message,updateId,true);
+    const handled=await handleGrowthPrivateAction(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
+    if (handled) { await markWebhook(env.DB,assistantId,updateId,"processed"); return json({ok:true,growthAction:true}); }
   }
 
   const conversation = await upsertConversation(env.DB, assistant.customer_id, assistantId, chatId);
@@ -2171,6 +2186,32 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
       ).bind(assistantId,customerId,now,String(error instanceof Error ? error.message : error).slice(0,500)).run();
     }
   }
+}
+
+function growthActionDeps(env:AssistEnv,assistant:any,token:string){
+  const customerId=String(assistant.customer_id),assistantId=String(assistant.id);
+  return {
+    token,
+    canInteract:async(userId:string,chatId:string)=>{
+      const sender=await effectiveSenderControl(env.DB,customerId,assistantId,"telegram",userId);
+      if(sender.state!=="active")return false;
+      const conv=await env.DB.prepare("SELECT id,business_connection_id FROM conversations WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND external_conversation_id=? LIMIT 1").bind(customerId,assistantId,chatId).first<any>();
+      if(conv?.business_connection_id)return false; // never mutate secretary conversation state
+      const automation=await resolveAutomationState(env.DB,customerId,assistantId,String(conv?.id||""));
+      if(automation.paused)return false;
+      if(conv&&await env.DB.prepare("SELECT 1 FROM human_handoffs WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='open' LIMIT 1").bind(customerId,assistantId,conv.id).first())return false;
+      return true;
+    },
+    onHuman:async(chatId:string,userId:string)=>{
+      if(!assistant.human_handoff_enabled)return false;
+      const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
+      await env.DB.prepare("UPDATE conversations SET last_sender_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND business_connection_id IS NULL").bind(userId,unix(),conversation.id,customerId,assistantId).run();
+      await openHandoff(env.DB,customerId,assistantId,conversation.id,"Human assistance requested via Growth action");
+      await notifyLinkedOwners(env,customerId,assistantId,"handoff","Human handoff requested via Growth. Open the Mkety Assist portal to take over.").catch(()=>undefined);
+      await telegramSend(token,chatId,"I’ve handed this conversation to a human team member. They can reply here when available.").catch(()=>undefined);
+      return true;
+    },
+  };
 }
 
 export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {

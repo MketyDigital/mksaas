@@ -81,9 +81,9 @@ async function actionMarkup(db:D1Database,row:any){
  let keys:string[]=[];try{keys=JSON.parse(row.welcome_action_keys_json||"[]")}catch{}
  if(!Array.isArray(keys)||keys.length>8)throw new Error("invalid_growth_actions");
  if(!keys.length)return undefined;
- const rows=await db.prepare(`SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (${keys.map(()=>"?").join(",")})`)
+ const rows=await db.prepare(`SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (${keys.map(()=>"?").join(",")})`)
   .bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
- const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");return {key,label:String(action.label)}});
+ const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");let url: string|undefined; if(action.kind==="url"){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}} return {key,label:String(action.label),url}});
  return growthActionMarkup(row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
 }
 

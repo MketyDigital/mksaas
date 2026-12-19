@@ -98,6 +98,19 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
   return json({campaign:row,content:content.results??[],actions:actions.results??[]});
  }
+ if(path[4]==="contacts"&&path.length===5&&request.method==="GET"){
+  const rows=await db.prepare("SELECT id,telegram_user_id,first_name,general_membership,vip_membership,reachability,consent_state,consent_source,consent_at FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
+  return json({contacts:rows.results??[]});
+ }
+ if(path[4]==="contacts"&&validId(path[5])&&path[6]==="consent"&&path.length===7&&request.method==="PATCH"){
+  const body=await request.json<any>().catch(()=>null),source=str(body?.source,500),state=body?.state;
+  if(!["granted","withdrawn"].includes(state)||!source)return json({error:"growth_consent_evidence_required"},400);
+  if(state==="granted"&&!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
+  const result=await db.prepare("UPDATE growth_contacts SET consent_state=?,consent_source=?,consent_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(state,source,now(),now(),...scope,path[5]).run();
+  if(!Number(result.meta.changes||0))return json({error:"growth_contact_not_found"},404);
+  await audit(db,session,"growth.contact.consent."+state,path[5]);
+  return json({ok:true});
+ }
  if(!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
  if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
  if(path[4]==="verify"&&path.length===5&&request.method==="POST"){
@@ -142,11 +155,12 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(!validId(body?.contentId)||!["reply","callback","deep_link"].includes(mode)||!Array.isArray(keys)||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length)return json({error:"invalid_growth_welcome"},400);
   const content=await db.prepare("SELECT id,kind,text,telegram_file_id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first<any>();
   if(!content)return json({error:"growth_content_not_found"},404);
-  const actions=[];
+  const actions: {key:string;label:string;url?:string}[]=[];
   for(const key of keys){
-   const action=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=?").bind(...scope,key).first<any>();
+   const action=await db.prepare("SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=?").bind(...scope,key).first<any>();
    if(!action)return json({error:"growth_action_not_found"},404);
-   actions.push({key:action.action_key,label:action.label});
+   let url:string|undefined; if(action.kind==="url"){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}}
+   actions.push({key:action.action_key,label:action.label,url});
   }
   const fallback=str(body.fallbackText,4096);
   try{const markup=actions.length?growthActionMarkup(mode,row.verified_bot_username||"ExampleBot",actions):undefined;
