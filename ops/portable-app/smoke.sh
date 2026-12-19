@@ -19,6 +19,7 @@ i=0
 until docker exec "$db" pg_isready -U postgres -d mkety_fixture >/dev/null 2>&1; do
   i=$((i+1)); [ "$i" -lt 30 ] || exit 1; sleep 1
 done
+start_app() {
 docker run -d --name "$app" --network "$network" --cap-drop ALL --security-opt no-new-privileges \
   -e "DATABASE_URL=postgresql://postgres:fixture-password@$db:5432/mkety_fixture" \
   -e MKETY_AUTH_ISSUER=https://identity.example.invalid \
@@ -32,13 +33,29 @@ docker run -d --name "$app" --network "$network" --cap-drop ALL --security-opt n
   -e MKETY_STUDIO_IMAGE_ENABLED=false -e MKETY_STUDIO_SPEECH_ENABLED=false \
   -e MKETY_STUDIO_MEDIA_DELIVERY_ENABLED=false -e MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false \
   "$image" >/dev/null
+}
+start_app
 # No published port and no external network. Health probes execute in container.
+wait_healthy() {
 i=0
 until docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/health").then(async r=>{if(r.status!==200||(await r.json()).status!=="healthy")process.exit(1)}).catch(()=>process.exit(1))' >/dev/null 2>&1; do
   i=$((i+1)); if [ "$i" -ge 60 ]; then docker logs --tail 30 "$app"; exit 1; fi; sleep 1
 done
+}
+wait_healthy
 docker exec "$app" node -e 'if(process.getuid()===0||process.env.SKIP_ENV_VALIDATION)process.exit(1)'
 docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/studio/images",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>{if(r.status!==404)process.exit(1)}).catch(()=>process.exit(1))'
+docker stats --no-stream --format '{{.Name}} CPU={{.CPUPerc}} memory={{.MemUsage}}' "$app" "$db"
+# Fixture persistence across application replacement; never reset the DB.
+docker exec "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 -c "CREATE TABLE rollback_fixture (marker text NOT NULL); INSERT INTO rollback_fixture VALUES ('retained');"
+accepted_image=$(docker image inspect "$image" --format '{{.Id}}')
 docker stop "$db" >/dev/null
 docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/health",{signal:AbortSignal.timeout(30000)}).then(async r=>{if(r.status!==503||(await r.json()).status!=="unhealthy")process.exit(1)}).catch(()=>process.exit(1))'
-echo "Portable app: non-root, fixture DB health, disabled Studio, unhealthy DB detection passed."
+docker start "$db" >/dev/null
+docker rm -f "$app" >/dev/null
+image="$accepted_image"
+start_app
+wait_healthy
+test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT marker FROM rollback_fixture')" = retained
+docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/studio/images",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>{if(r.status!==404)process.exit(1)}).catch(()=>process.exit(1))'
+echo "Portable app: health, isolation, resource sample and immutable image restart with retained fixture passed."

@@ -43,6 +43,7 @@ import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { studioImageRoutes, studioLanguageRoutes, studioSpeechRoutes } from '@/shared/db/schema';
 import { formatProviderUsdMicros, readScopedCostAlerts, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
+import { readSharedJobTelemetry } from '@/shared/infrastructure/shared-job-telemetry';
 import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -155,6 +156,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let runtimeControls = null;
   let runtimeControlHistory = null;
   let scopedCostAlerts = null;
+  let sharedJobTelemetry = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -206,6 +208,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       withAdminTimeout(createSharedRuntimeControls(db).list(), null),
       withAdminTimeout(createSharedRuntimeControls(db).history(), null),
     ]);
+    sharedJobTelemetry = await withAdminTimeout(readSharedJobTelemetry(db), null);
     if (runtimeControls !== null) scopedCostAlerts = await withAdminTimeout(readScopedCostAlerts(db, runtimeControls), null);
   }
 
@@ -361,6 +364,17 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
                 <p>Monitoring threshold: {policy.alertUsdMicros === null ? 'Not set' : formatProviderUsdMicros(policy.alertUsdMicros.toString())}</p>
               </div>
             ))}
+            <div className="space-y-2">
+              <p className="font-medium">Shared job telemetry</p>
+              <p className="text-xs text-muted-foreground">Read-only database state; due deliveries and expired leases are subsets, not additional jobs.</p>
+              {sharedJobTelemetry === null ? <p>Job telemetry unavailable.</p> : sharedJobTelemetry.length === 0 ? <p>No shared jobs recorded.</p> : sharedJobTelemetry.map((job) => (
+                <div key={job.product} className="rounded border p-2 text-sm">
+                  <p>{job.product}</p>
+                  <p>Queued {job.queued} · Due {job.deliveryDue} · Leased {job.leased} · Expired {job.expiredLeases}</p>
+                  <p>Reconcile {job.reconcile} · Completed {job.completed} · Failed {job.failed} · Unknown {job.unknown}</p>
+                </div>
+              ))}
+            </div>
             <div className="space-y-2">
               <p className="font-medium">Cumulative scoped cost alerts</p>
               <p className="text-xs text-muted-foreground">Known settled estimates plus held exposure; not supplier bills. No automatic pause, dispatch denial or customer charge.</p>
