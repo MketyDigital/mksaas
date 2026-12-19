@@ -1,0 +1,56 @@
+# Growth & Campaigns — release acceptance runbook
+
+Status: implementation branch only; no production release authorized by this checklist alone. Use exact PR head, and record results and measured resource usage, not assumed passes. No production customer bot, channel, data or message is used for the disposable acceptance stage.
+
+## Test environment
+
+Use an isolated Assist deployment/test D1 database (same migration chain), separate bot, private general and VIP channels, private content studio, disposable consenting accounts. Do not paste tokens or screenshots containing personal information into issues, logs or handoff. Keep the bot's token in the existing secret facility. Provide synthetic screenshots only. Existing production Worker, queue, database, DO, KV and R2 bindings must not be changed for acceptance. No new production resource is required.
+
+## Automated gate
+
+- Exact-head Mkety Assist CI: type-check, unit/integration tests, local D1 migration chain, security/production acceptance contracts and Wrangler dry-run as configured.
+- Root repository CI: build, test, lint, type-check, dependency audit and required security checks all green. Current known blocker: existing root dependency advisories (Vite and semver on earlier baseline); do not waive or mix dependency upgrades into Growth without review.
+- Record head SHA, workflow IDs, pass/fail, and actual migration list. A previous green commit is not an exact-head pass.
+
+## Live Telegram matrix (all pending until actually exercised)
+
+| Case | Pass criterion |
+| --- | --- |
+| Feature off / no owner opt-in | No welcome, admission or campaign messages; normal existing replies unaffected |
+| General request, Telegram-created link | Authenticated request captured, one welcome attempted before automatic approval; no user forced into a channel |
+| General request, bot-created link | Same behavior; valid recorded upstream consent only if dedicated-link attestation applies |
+| Fresh account, each of reply keyboard / inline callback / deep link | Test Android, iOS and Desktop; capture exact event and actual messaging reachability. Callback alone must not grant durable permission; fallback start link works |
+| No interaction | Welcome can be delivered only under temporary permission; no scheduled promotions on temporary ID |
+| After 10 min, 24h, 48h | Test later delivery for genuine private inbound + recorded consent; record failures without assuming permanence |
+| Text/photo/video and buttons | Native file ID reuse and correct caption/action; no promo R2 upload or AI inference |
+| Failed or ambiguous welcome | General join still reconciles; no duplicate welcome; no indefinite stuck request |
+| Duplicate webhook / 429 / lost admin rights | No duplicate sends/admissions, obey cooldown, safe pause and recover with explicit owner action |
+| Bot-first | Native Start, welcome, request link, one welcome, automatic general approval |
+| Explicit subscribe / stop / block / unblock | Consent and reachability stay independent; opt-out persists while feature revoked, no silent resubscription |
+| Non-VIP audience | Pending review, granted entitlement, actual VIP membership and unknown status handled safely |
+| Deriv signup/funding, retag, verified independent purchase | Each method captures required reference/photo, authorized human verifies authoritative record; screenshot alone does not grant |
+| VIP shared-link stranger | Never auto-approved; no existing entitlement created |
+| VIP grant before/after join request | Single protected invite if needed; only exact approved identity admitted |
+| Existing secretary/business, admin link and human handoff | Original Business transport, recovery, human approval, normal AI messages and existing follow-ups unchanged |
+| Operator/owner disable, same-bot reconnect, replacement | No automatic resume; bot-specific media/access invalidated on replacement; old subscriptions preserved appropriately |
+
+For each case record sanitized update types, timestamps, Telegram HTTP outcome, state transitions, expected vs actual, test client and head SHA. The Telegram API accepting a message is not proof of delivery to device or read. Never present mock tests as live acceptance.
+
+## Resource and delivery budget
+
+Initial code uses four scheduled sends/minute/bot and at most ten processed promotional deliveries per scheduler tick. At four/minute, 1,000 recipients take at least 250 minutes and 10,000 at least 2,500 minutes (before retries/other work). This is a pilot safety cap, NOT acceptable throughput by assumption. Measure and tune before larger Starpips campaigns. Welcome is separate and prioritizes the authenticated join request. No new production DO, KV, queue, cron or media storage; actual verification evidence uses existing R2.
+
+Use synthetic consenting contacts and mocked Telegram transport first at 100, 1,000 and 10,000 contacts; separately exercise real Telegram only with disposable consenting accounts. Compare disabled baseline, welcome bursts, one broadcast, concurrent sequences and ordinary AI replies. Capture D1 rows read/written and query plans, Worker invocations, CPU/wall time, queue backlog/latency, Telegram 429 and retry timings, R2 bytes/operations for evidence only, and ordinary reply latency/errors. Verify idle cron no-op cost (one indexed active-campaign probe). Report cost estimates using the actual account plan/usage, not invented charges. Check fairness across bots; keep limits conservative until observed capacity and reply headroom support changes.
+
+## Retention and operational safety
+
+No automatic deletion of human verification evidence or decision audit is implemented in this checkpoint. Before production, choose documented evidence retention, authorized deletion/export and audit preservation policy; ensure deleted content is not retried, and verify tenant-scoped R2 cleanup. Promotional media binaries remain on Telegram. Avoid deleting delivery idempotency keys while related schedules can run. Treat unknown send outcomes as terminal, not a reason to retry blindly.
+
+## Release and rollback
+
+1. Resolve all failed CI and live acceptance findings. Obtain exact-head results and resource evidence.
+2. Confirm production DB backup/export and migration compatibility. Apply additive migrations using the established deployment process; no destructive migrations. Deploy runtime disabled for everyone by default. Verify existing production health and no unexpected activity.
+3. Operator grants only pilot customer, owner opts in selected assistant and verifies channels and protected links. Owner configures content, actual consent source and qualification methods; confirm Human Operations. Activate only after disposable end-to-end checks.
+4. Start with small pilot audience and monitor. Pause campaign, disable assistant, or revoke Operator entitlement on anomalies. In-flight external requests cannot be recalled. Roll back Worker using existing procedure if required, retain additive tables. No forced broadcast, no production test sends without authorization.
+
+Record exact commit, environment, findings, metrics, CI links, approval/activation state and rollback result in handoff.

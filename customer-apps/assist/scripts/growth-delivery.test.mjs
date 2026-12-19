@@ -116,3 +116,39 @@ test("scheduled buttons preserve scoped actions in both broadcasts and sequence 
  assert.equal(calls.filter(c=>c[0]==="sendMessage")[1][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/ExampleAdmin");
  db.close();
 });
+
+test("broadcast pilot handles 121 known contacts with bounded per-tick sends and no duplicate recipients",async()=>{
+ const {db,adapter}=await fixture();
+ for(let i=0;i<120;i++)db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES (?,'c','a','g',?,?,'eligible','granted',1,1)").run("load"+String(i).padStart(3,"0"),String(10000+i),String(10000+i));
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('load','c','a','g','content','all',1,'scheduled',1)");
+ let at=1200;const sent=new Set();let tickSends=0;
+ const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{
+  assert.equal(m,"sendMessage");assert.equal(sent.has(b.chat_id),false);sent.add(b.chat_id);tickSends++;return {ok:true,result:{message_id:sent.size}};
+ }};
+ for(let tick=0;tick<70;tick++){
+  tickSends=0;await processGrowthDeliveries(adapter,deps);assert.ok(tickSends<=4);at+=60;
+  if(db.prepare("SELECT status FROM growth_broadcasts WHERE id='load'").get().status==="completed")break;
+ }
+ assert.equal(sent.size,121);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries WHERE status='sent'").get().n,121);
+ assert.equal(db.prepare("SELECT status FROM growth_broadcasts WHERE id='load'").get().status,"completed");
+ await processGrowthDeliveries(adapter,deps);assert.equal(sent.size,121);
+ db.close();
+});
+test("429 cooldown is respected and revocation immediately before send suppresses delivery",async()=>{
+ {
+ const {db,adapter}=await fixture();let at=1200,attempts=0;
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('retry','c','a','g','content','all',1,'scheduled',1)");
+ const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async()=>{attempts++;return attempts===1?{ok:false,error_code:429,parameters:{retry_after:120}}:{ok:true,result:{message_id:1}}}};
+ await processGrowthDeliveries(adapter,deps);assert.equal(attempts,1);
+ at+=60;await processGrowthDeliveries(adapter,deps);assert.equal(attempts,1);
+ at+=60;await processGrowthDeliveries(adapter,deps);assert.equal(attempts,2);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"sent");db.close();
+ }
+ {
+ const {db,adapter}=await fixture();let sends=0;
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('race','c','a','g','content','all',1,'scheduled',1)");
+ await processGrowthDeliveries(adapter,{now:()=>1200,getToken:async()=>"token",canDeliver:async()=>{db.exec("UPDATE growth_contacts SET consent_state='withdrawn'");return true},call:async()=>{sends++;return {ok:true,result:{message_id:1}}}});
+ assert.equal(sends,0);assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");db.close();
+ }
+});
