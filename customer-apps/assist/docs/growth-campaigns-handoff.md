@@ -70,3 +70,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Guarded activation API
 - 0072 adds owner activation metadata and explicit pause on entitlement/policy revocation. Activation requires owner attestations, both bot-managed request-only links, verified welcome, fresh bot/channel permission and webhook check, live tenant and assistant gates, and Human Operations settings when VIP methods exist. Atomic status+audit transaction rechecks config after external verification and rejects overlapping channels. Admin/owner pause remains allowed after entitlement revocation. No actual activation or deployment performed. CI and portal controls pending.
+
+## Activation portal and regression tests
+- Bot-first checkpoint b864d805 passed Assist CI 50498287389. Added activation/resume/pause portal, upstream consent acknowledgement, acquisition URL display, and activation tests for owner authority, explicit attestations, identity mismatch, audit and automatic pause on entitlement revocation. New cron wrapper uses one partial-index probe when no active campaign exists; paused pending work recovers on explicit reactivation. Latest CI pending. No actual Telegram sends, activation, merge or deployment.

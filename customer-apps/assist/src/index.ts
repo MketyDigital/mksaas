@@ -172,9 +172,7 @@ export default {
     await Promise.all([
       processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); }),
       processDueReminders(env),
-      processDueGrowthJoins(env).catch(() => { console.error("growth join recovery failed"); }),
-      processDueGrowthDeliveries(env).catch(() => { console.error("growth delivery scheduler failed"); }),
-      processDueGrowthVipReviews(env).catch(() => { console.error("growth VIP review recovery failed"); }),
+      processActiveGrowthCron(env).catch(() => { console.error("growth scheduler gate failed"); }),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),
@@ -188,6 +186,16 @@ export default {
     else await processReplyQueue(batch, env, ctx);
   },
 };
+
+// A disabled/unconfigured installation pays for only one indexed empty probe per tick.
+async function processActiveGrowthCron(env:Env){
+  if(!await env.DB.prepare("SELECT id FROM growth_campaigns WHERE status='active' LIMIT 1").first())return;
+  await Promise.all([
+    processDueGrowthJoins(env).catch(() => { console.error("growth join recovery failed"); }),
+    processDueGrowthDeliveries(env).catch(() => { console.error("growth delivery scheduler failed"); }),
+    processDueGrowthVipReviews(env).catch(() => { console.error("growth VIP review recovery failed"); }),
+  ]);
+}
 
 function requireDeployProbe(request: Request, env: Env) {
   const expected = String(env.MKETY_ASSIST_DEPLOY_PROBE_SECRET || "");

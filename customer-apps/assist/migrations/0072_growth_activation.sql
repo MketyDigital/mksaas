@@ -12,3 +12,5 @@ WHEN NEW.enabled=0
 BEGIN
  UPDATE growth_campaigns SET status='paused',updated_at=unixepoch() WHERE customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND status='active';
 END;
+
+CREATE INDEX IF NOT EXISTS idx_growth_active_campaign_gate ON growth_campaigns(status,id) WHERE status='active';
