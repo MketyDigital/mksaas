@@ -4,7 +4,7 @@ import {
   verifyArtifactBytes,
 } from '@/shared/infrastructure/private-artifacts';
 import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
-import type { CapabilityRoute, SharedCapabilityAdapter } from './capability-contracts';
+import type { CapabilityRoute, CapabilityUsage, SharedCapabilityAdapter } from './capability-contracts';
 import { readFoundryResponseStream } from './foundry-response-stream';
 import {
   mapCeramicRequest,
@@ -192,6 +192,7 @@ export function createMediaCapability(
     async execute(request, signal) {
       let artifact: { bytes: Uint8Array; mimeType: string };
       let response: Response;
+      let usage: CapabilityUsage = { status: 'unknown' };
       if (config.kind === 'image' && request.capability === 'image' && imageUrl) {
         response = await post(
           `${imageUrl.origin}/openai/v1/images/generations`,
@@ -211,6 +212,7 @@ export function createMediaCapability(
           throw new Error('Image provider did not return a PNG.');
         }
         artifact = { bytes, mimeType: mapped.mimeType };
+        usage = mapped.usage;
       } else if (config.kind === 'speech-synthesis' && request.capability === 'speech-synthesis') {
         const mapped = mapSpeechSynthesisRequest(request, config.voices);
         response = await post(
@@ -251,7 +253,7 @@ export function createMediaCapability(
           version: route.version,
           providerRequestId:
             response.headers.get('x-request-id') ?? response.headers.get('x-ms-request-id') ?? undefined,
-          usage: { status: 'unknown' },
+          usage,
         },
       };
     },

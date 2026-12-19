@@ -134,13 +134,48 @@ export function mapFoundryImageRequest(
   if (width * b !== height * a) throw new Error('Approved image size has the wrong aspect ratio.');
   return { model: deployment, prompt: request.prompt, n: 1, size, output_format: 'png' };
 }
+const imageUsageSchema = z.object({
+  input_tokens: nonnegative, output_tokens: nonnegative, total_tokens: nonnegative,
+  input_tokens_details: z.object({
+    text_tokens: nonnegative, image_tokens: nonnegative,
+    cached_tokens: nonnegative,
+    cached_tokens_details: z.object({ cached_text_tokens: nonnegative, cached_image_tokens: nonnegative }),
+  }),
+  output_tokens_details: z.object({ image_tokens: nonnegative, text_tokens: nonnegative }).optional(),
+});
+
+// This is a deliberately strict cache-aware profile. Do not infer a zero
+// cache count from its absence or treat an aggregate as a discounted meter.
+// Other SKU-specific profiles must be separately reviewed before routing.
+export function mapFoundryImageUsage(value: unknown): CapabilityUsage {
+  const parsed = imageUsageSchema.safeParse(value);
+  if (!parsed.success) return { status: 'unknown' };
+  const { input_tokens, output_tokens, total_tokens, input_tokens_details: detail, output_tokens_details: output } = parsed.data;
+  const { text_tokens, image_tokens, cached_tokens, cached_tokens_details: cached } = detail;
+  if (BigInt(text_tokens) + BigInt(image_tokens) !== BigInt(input_tokens) ||
+      BigInt(input_tokens) + BigInt(output_tokens) !== BigInt(total_tokens) ||
+      BigInt(cached.cached_text_tokens) + BigInt(cached.cached_image_tokens) !== BigInt(cached_tokens) ||
+      cached.cached_text_tokens > text_tokens || cached.cached_image_tokens > image_tokens ||
+      (output && (output.text_tokens !== 0 || output.image_tokens !== output_tokens))) {
+    return { status: 'unknown' };
+  }
+  return { status: 'reported', units: [
+    { meter: 'input-text-tokens', quantity: String(text_tokens - cached.cached_text_tokens) },
+    { meter: 'cached-input-text-tokens', quantity: String(cached.cached_text_tokens) },
+    { meter: 'input-image-tokens', quantity: String(image_tokens - cached.cached_image_tokens) },
+    { meter: 'cached-input-image-tokens', quantity: String(cached.cached_image_tokens) },
+    { meter: 'output-image-tokens', quantity: String(output_tokens) },
+  ] };
+}
+
 export function mapFoundryImageResponse(value: unknown) {
   const response = z.object({
     data: z.array(z.object({ b64_json: z.string().min(4).max(64_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/) })).length(1),
     output_format: z.literal('png').optional(),
+    usage: z.unknown().optional(),
   }).parse(value);
   // Intermediate bytes only; transport must decode, validate PNG and persist privately.
-  return { base64: response.data[0].b64_json, mimeType: 'image/png' as const, usage: { status: 'unknown' as const } };
+  return { base64: response.data[0].b64_json, mimeType: 'image/png' as const, usage: mapFoundryImageUsage(response.usage) };
 }
 
 function escapeXml(value: string): string {

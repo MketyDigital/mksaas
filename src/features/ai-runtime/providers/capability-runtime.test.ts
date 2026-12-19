@@ -144,6 +144,27 @@ it('rejects invalid image bytes before writing a private artifact', async () => 
   );
 });
 
+it('preserves reported image usage through private storage without inventing missing cache evidence', async () => {
+  const imageRoute = { ...route, capability: 'image' as const, provider: 'azure-openai' };
+  const store = jest.fn().mockResolvedValue('image-a');
+  const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const usage = { input_tokens: 4, output_tokens: 5, total_tokens: 9,
+    input_tokens_details: { text_tokens: 4, image_tokens: 0, cached_tokens: 1,
+      cached_tokens_details: { cached_text_tokens: 1, cached_image_tokens: 0 } } };
+  const data = [{ b64_json: Buffer.from(bytes).toString('base64') }];
+  const fetcher = jest.fn().mockResolvedValueOnce(Response.json({ data, usage })).mockResolvedValueOnce(Response.json({ data }));
+  const adapter = createMediaCapability(imageRoute, { kind: 'image', endpoint: 'https://test-resource.openai.azure.com',
+    apiKey: 'fixture', sizes: { '1:1': '1024x1024' } }, store, fetcher);
+  const work = { capability: 'image' as const, scope: request.scope, prompt: 'A blue square', aspectRatio: '1:1' as const, referenceArtifactIds: [] };
+  await expect(adapter.execute(work, signal)).resolves.toMatchObject({ output: { artifactIds: ['image-a'] },
+    receipt: { usage: { status: 'reported', units: expect.arrayContaining([
+      { meter: 'input-text-tokens', quantity: '3' }, { meter: 'cached-input-text-tokens', quantity: '1' },
+      { meter: 'output-image-tokens', quantity: '5' },
+    ]) } } });
+  await expect(adapter.execute(work, signal)).resolves.toMatchObject({ receipt: { usage: { status: 'unknown' } } });
+  expect(store).toHaveBeenCalledTimes(2);
+});
+
 describe('Azure Speech transcription', () => {
   const bytes = new TextEncoder().encode('RIFF0000WAVEfixture');
   const spec = {

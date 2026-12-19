@@ -67,6 +67,26 @@ describe('Offline provider wire mappings', () => {
     expect(() => mapFoundryImageResponse({ data: [{ url: 'https://example.org/image.png' }] })).toThrow();
   });
 
+  it('accepts only complete internally consistent cache-aware image usage', () => {
+    const usage = { input_tokens: 10, output_tokens: 20, total_tokens: 30,
+      input_tokens_details: { text_tokens: 8, image_tokens: 2, cached_tokens: 3,
+        cached_tokens_details: { cached_text_tokens: 2, cached_image_tokens: 1 } },
+      output_tokens_details: { text_tokens: 0, image_tokens: 20 } };
+    const data = [{ b64_json: 'YWJj' }];
+    expect(mapFoundryImageResponse({ data, usage }).usage).toEqual({ status: 'reported', units: [
+      { meter: 'input-text-tokens', quantity: '6' }, { meter: 'cached-input-text-tokens', quantity: '2' },
+      { meter: 'input-image-tokens', quantity: '1' }, { meter: 'cached-input-image-tokens', quantity: '1' },
+      { meter: 'output-image-tokens', quantity: '20' },
+    ] });
+    for (const invalid of [undefined, { ...usage, total_tokens: 31 },
+      { ...usage, input_tokens_details: { text_tokens: 8, image_tokens: 2 } },
+      { ...usage, input_tokens_details: { ...usage.input_tokens_details, cached_tokens: 4 } },
+      { ...usage, output_tokens_details: { text_tokens: 1, image_tokens: 19 } },
+      { ...usage, output_tokens: -1 }]) {
+      expect(mapFoundryImageResponse({ data, usage: invalid }).usage).toEqual({ status: 'unknown' });
+    }
+  });
+
   it('escapes SSML, chooses approved voices and normalizes speech timestamps', () => {
     const result = mapSpeechSynthesisRequest(speech, ['en-GB-Voice']);
     expect(result.body).toContain('A &amp; B &lt;goal&gt;');
