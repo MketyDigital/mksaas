@@ -60,7 +60,7 @@ async function audit(db:D1Database,session:Session,action:string,targetId:string
  VALUES (?,'user',?,? ,?,'growth_campaign',?,?)`).bind(crypto.randomUUID(),session.userId,session.customerId,action,targetId,now()).run();
 }
 async function campaign(db:D1Database,customerId:string,id:string){
- return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text
+ return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.vip_link_bot_id,s.general_link_bot_id,s.vip_link_verified_at,s.general_link_verified_at
  FROM growth_campaigns g LEFT JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  WHERE g.customer_id=? AND g.id=? LIMIT 1`).bind(customerId,id).first<any>();
 }
@@ -131,6 +131,24 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    WHERE customer_id=? AND assistant_id=? AND campaign_id=?`).bind(verified.botId,verified.username,now(),now(),...scope).run();
   await audit(db,session,"growth.channels.verified",row.id);
   return json({ok:true,botUsername:verified.username});
+ }
+ if(path[4]==="invites"&&path.length===5&&request.method==="POST"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null),kind=body?.kind;
+  if(!["general","vip"].includes(kind)||!row.verified_at||!row.verified_bot_id)return json({error:"growth_channel_verification_required"},409);
+  const prefix=kind==="general"?"general":"vip",token=await deps.getToken(row.assistant_id);
+  if(!token)return json({error:"growth_bot_unavailable"},409);
+  const me=await growthTelegramCall(token,"getMe");
+  if(!me.ok||String(me.result?.id)!==String(row.verified_bot_id))return json({error:"growth_bot_identity_changed"},409);
+  const created=await growthTelegramCall(token,"createChatInviteLink",{chat_id:row[prefix+"_chat_id"],name:"Assist "+prefix+" requests",creates_join_request:true});
+  if(!created.ok||created.result?.creates_join_request!==true||String(created.result?.creator?.id)!==String(row.verified_bot_id)||!invitePattern.test(String(created.result?.invite_link??"")))return json({error:"growth_invite_creation_failed"},502);
+  const link=String(created.result.invite_link),at=now();
+  await db.batch([
+   db.prepare("UPDATE growth_campaigns SET "+prefix+"_invite_url=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=? AND status IN ('draft','paused')").bind(link,at,...scope),
+   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=?").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
+  ]);
+  await audit(db,session,"growth.invite.created."+prefix,row.id);
+  return json({ok:true,inviteUrl:link});
  }
  if(path[4]==="content"&&path.length===5&&request.method==="POST"){
   const body=await request.json<any>().catch(()=>null),text=str(body?.text,4096);

@@ -1,3 +1,4 @@
+import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
 import { processGrowthDeliveries } from "./growth/delivery";
 import { handleGrowthPrivateAction, handleGrowthCallback, observeGrowthPrivateMessage } from "./growth/actions";
@@ -1560,7 +1561,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   if (update.chat_join_request || update.chat_member || update.my_chat_member) {
     const customerId = String(assistant.customer_id);
     const handled = Number(assistant.growth_campaigns_enabled) === 1 && (update.chat_join_request
-      ? await ingestGrowthJoin(env.DB, customerId, assistantId, update, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") })
+      ? (await ingestGrowthVipJoin(env.DB,customerId,assistantId,update,{getToken:id=>getAssistantSecret(env,id,"telegram_bot_token")}) || await ingestGrowthJoin(env.DB, customerId, assistantId, update, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") }))
       : await ingestGrowthMembership(env.DB, customerId, assistantId, update));
     await markWebhook(env.DB, assistantId, updateId, handled ? "processed" : "ignored");
     return json({ ok: true, growthEvent: handled });
@@ -2234,6 +2235,10 @@ function growthVipDeps(env:AssistEnv){
 }
 export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
   await processGrowthVipReviews(env.DB,growthVipDeps(env));
+  await processGrowthVipAccess(env.DB,{
+    getToken:id=>getAssistantSecret(env,id,"telegram_bot_token"),
+    canDeliver:(customerId,assistantId,userId,chatId)=>growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId),
+  });
 }
 
 export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> {

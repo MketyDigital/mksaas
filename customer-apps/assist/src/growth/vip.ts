@@ -34,9 +34,11 @@ function instructions(row:any){
 }
 export async function beginGrowthVipApplication(db:D1Database,scope:Scope,methodId:string,conversationId:string,userId:string,chatId:string,deps:Deps,token:string):Promise<boolean>{
  if(!validUser(userId)||!validUser(chatId)||!await growthEnabled(db,scope.customerId,scope.assistantId))return false;
- const row=await db.prepare(`SELECT m.*,g.vip_invite_url,ct.vip_membership,ct.id AS contact_id,
+ const row=await db.prepare(`SELECT m.*,g.vip_invite_url,ct.vip_membership,ct.id AS contact_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at,
  EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=ct.customer_id AND v.assistant_id=ct.assistant_id AND v.campaign_id=ct.campaign_id AND v.contact_id=ct.id AND v.status='granted') AS granted
  FROM growth_vip_methods m JOIN growth_campaigns g ON g.id=m.campaign_id AND g.customer_id=m.customer_id AND g.assistant_id=m.assistant_id AND g.status='active'
+ JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
+ JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
  JOIN growth_contacts ct ON ct.customer_id=m.customer_id AND ct.assistant_id=m.assistant_id AND ct.campaign_id=m.campaign_id
  JOIN conversations cv ON cv.id=? AND cv.customer_id=ct.customer_id AND cv.assistant_id=ct.assistant_id AND cv.channel='telegram' AND cv.external_conversation_id=ct.private_chat_id AND cv.business_connection_id IS NULL
  WHERE m.customer_id=? AND m.assistant_id=? AND m.campaign_id=? AND m.id=? AND ct.id=? AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' LIMIT 1`)
@@ -44,7 +46,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
  if(!row)return false;
  if(Number(row.granted)===1){
   if(row.vip_membership==="joined")await sendText(deps,token,chatId,"Your VIP access is already approved and your membership is confirmed.");
-  else if(invitePattern.test(String(row.vip_invite_url??"")))await sendText(deps,token,chatId,"Your VIP access is approved. Request to join with this link.",{inline_keyboard:[[{text:"Join VIP",url:row.vip_invite_url}]]});
+  else if(row.vip_link_verified_at!=null&&row.vip_link_bot_id===row.verified_bot_id&&invitePattern.test(String(row.vip_invite_url??"")))await sendText(deps,token,chatId,"Your VIP access is approved. Request to join with this link.",{inline_keyboard:[[{text:"Join VIP",url:row.vip_invite_url}]]});
   else await sendText(deps,token,chatId,"Your VIP access is approved. Contact the team for the invitation.");
   return true;
  }
