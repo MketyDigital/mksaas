@@ -42,7 +42,7 @@ function studioContentInsert(db:D1Database,scope:StudioScope,message:any,content
  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (?=1 OR NOT EXISTS(SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=? AND source_bot_id IS ?))`)
  .bind(crypto.randomUUID(),scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,at,sourceBot,edited?1:0,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,sourceBot);
 }
-const PHOTO_LIMIT=8*1024*1024,VIDEO_LIMIT=20*1024*1024,FORM_LIMIT=VIDEO_LIMIT+64*1024;
+const PHOTO_LIMIT=8*1024*1024,VIDEO_LIMIT=40*1024*1024,FORM_LIMIT=VIDEO_LIMIT+64*1024;
 type TelegramRead=(token:string,method:string,body?:Record<string,unknown>)=>Promise<{ok:boolean;result?:any;transportUnknown?:boolean;error_code?:number}>;
 type TelegramUpload=(token:string,method:string,form:FormData)=>ReturnType<TelegramRead>;
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"cache-control":"no-store"}});

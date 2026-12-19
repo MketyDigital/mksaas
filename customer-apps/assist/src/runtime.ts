@@ -1,4 +1,6 @@
 import { handleGrowthCampaignStart } from "./growth/bot-first";
+import { loadVipReviewEvidence, vipReviewDetails, isPrivateReviewGroup, sendVipEvidencePhoto, followUpReviewText } from "./review-notifications";
+import { growthTelegramCall } from "./growth/config";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
 import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery";
@@ -224,7 +226,7 @@ export async function handleRuntimeApi(
   if (url.pathname === "/api/human-ops-destinations" && request.method === "GET") {
     const rows = await env.DB.prepare(
       `SELECT d.id,d.name,d.chat_id,d.message_thread_id,d.delivery_assistant_id,d.destination_type,d.status,
-              d.allowed_kinds_json,d.assistant_scope_json,d.created_at,a.name AS delivery_assistant_name
+              d.allowed_kinds_json,d.assistant_scope_json,d.detailed_review_alerts,d.created_at,a.name AS delivery_assistant_name
        FROM human_ops_destinations d JOIN assistants a ON a.id=d.delivery_assistant_id
        WHERE d.customer_id=? AND d.status!='revoked' ORDER BY d.created_at DESC`,
     ).bind(customer.customerId).all<any>();
@@ -312,6 +314,23 @@ export async function handleRuntimeApi(
     return json({ command: `/link ${token}`, expiresAt: now + 600 }, 201);
   }
 
+  if(parts[0]==="api"&&parts[1]==="human-ops-destinations"&&parts[2]&&parts[3]==="details"&&parts.length===4&&request.method==="PATCH"){
+    if(session.role!=="owner")return json({error:"owner_required"},403);
+    const body=await readJson(request);
+    if(typeof body.enabled!=="boolean"||(body.enabled&&body.privateGroupAttested!==true))return json({error:"private_group_attestation_required"},400);
+    const d=await env.DB.prepare("SELECT id,chat_id,delivery_assistant_id,status FROM human_ops_destinations WHERE customer_id=? AND id=? AND status!='revoked'").bind(customer.customerId,parts[2]).first<any>();
+    if(!d)return json({error:"destination_not_found"},404);
+    if(body.enabled){
+      const token=await getAssistantSecret(env,String(d.delivery_assistant_id),"telegram_bot_token");
+      if(!token||!isPrivateReviewGroup(await growthTelegramCall(token,"getChat",{chat_id:d.chat_id}),String(d.chat_id)))return json({error:"private_group_required"},409);
+    }
+    const at=unix();
+    const result=await env.DB.batch([
+      env.DB.prepare("UPDATE human_ops_destinations SET detailed_review_alerts=?,updated_at=? WHERE customer_id=? AND id=? AND status!='revoked' AND delivery_assistant_id=? AND chat_id=?").bind(body.enabled?1:0,at,customer.customerId,d.id,d.delivery_assistant_id,d.chat_id),
+      env.DB.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,'customer_user',?,?,'human_ops_review_details_updated','telegram_destination',?,?,? WHERE changes()>0").bind(id("aud"),session.userId,customer.customerId,d.id,JSON.stringify({enabled:body.enabled}),at)
+    ]);
+    return Number(result[0]?.meta.changes||0)>0?json({ok:true}):json({error:"destination_changed"},409);
+  }
   if (parts[0] === "api" && parts[1] === "human-ops-destinations" && parts[2] && request.method === "PATCH") {
     requireAdmin(session);
     const body = await readJson(request);
@@ -778,9 +797,10 @@ export async function handleRuntimeApi(
     const preferences: Record<string, boolean> = { handoff: true, reminder_failure: true, channel_health: true, follow_up_action: true };
     for (const row of rows.results ?? []) preferences[String(row.kind)] = Boolean(row.enabled);
     const approvalPreference = await env.DB.prepare(
-      "SELECT enabled FROM human_approval_notification_preferences WHERE customer_id=? AND user_id=? LIMIT 1",
+      "SELECT enabled,detailed_vip_evidence FROM human_approval_notification_preferences WHERE customer_id=? AND user_id=? LIMIT 1",
     ).bind(customer.customerId, session.userId).first<any>();
     preferences.human_approval = approvalPreference ? Boolean(approvalPreference.enabled) : true;
+    if(session.role==='owner'||session.role==='admin')preferences.detailed_vip_evidence=Boolean(approvalPreference?.detailed_vip_evidence);
     if (session.role === "owner" || session.role === "admin") {
       const creditPreference = await env.DB.prepare(
         "SELECT enabled FROM owner_credit_alert_preferences WHERE customer_id=? AND user_id=? LIMIT 1",
@@ -808,6 +828,12 @@ export async function handleRuntimeApi(
         `INSERT INTO human_approval_notification_preferences(customer_id,user_id,enabled,updated_at)
          VALUES (?,?,?,?) ON CONFLICT(customer_id,user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at`,
       ).bind(customer.customerId, session.userId, body.human_approval ? 1 : 0, now));
+    }
+    if(typeof body.detailed_vip_evidence==="boolean"){
+      if(session.role!=="owner"&&session.role!=="admin")return json({error:"admin_required"},403);
+      if(body.detailed_vip_evidence&&body.privateEvidenceConfirmed!==true)return json({error:"private_evidence_confirmation_required"},400);
+      statements.push(env.DB.prepare(`INSERT INTO human_approval_notification_preferences(customer_id,user_id,enabled,detailed_vip_evidence,updated_at)
+        VALUES (?,?,1,?,?) ON CONFLICT(customer_id,user_id) DO UPDATE SET detailed_vip_evidence=excluded.detailed_vip_evidence,updated_at=excluded.updated_at`).bind(customer.customerId,session.userId,body.detailed_vip_evidence?1:0,now));
     }
     if (typeof body.credit_low === "boolean") {
       if (session.role !== "owner" && session.role !== "admin") return json({ error: "admin_required" }, 403);
@@ -2942,7 +2968,7 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
        ORDER BY cu.role='owner' DESC,u.id LIMIT 20`,
     ).bind(customerId).all<any>(),
     env.DB.prepare(
-      `SELECT d.id,d.chat_id,d.message_thread_id,d.delivery_assistant_id,d.assistant_scope_json
+      `SELECT d.id,d.chat_id,d.message_thread_id,d.delivery_assistant_id,d.assistant_scope_json,d.detailed_review_alerts
        FROM human_ops_destinations d WHERE d.customer_id=? AND d.status='active'
          AND EXISTS (SELECT 1 FROM json_each(d.assistant_scope_json) scoped WHERE scoped.value=?)
        ORDER BY d.created_at DESC LIMIT 20`,
@@ -2992,17 +3018,11 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
     const deliveryAssistantId=String(destination.delivery_assistant_id||"");
     const token=tokenByAssistant.get(deliveryAssistantId);
     if(!token) return;
-    const groupText=[
-      "MKETY ASSIST · FOLLOW-UP NEEDS OWNER ACTION",
-      `Assistant: ${assistantName}`,
-      `Conversation reference: ${conversationId}`,
-      deliveryStatus,
-      `Why: ${reasonLabel}`,
-      "This internal group alert contains no customer message or private conversation text. Review the conversation in Assist.",
-    ].join("\n");
+    const detailed=Number(destination.detailed_review_alerts)===1&&isPrivateReviewGroup(await growthTelegramCall(token,"getChat",{chat_id:destination.chat_id}),String(destination.chat_id))&&Boolean(await env.DB.prepare("SELECT 1 FROM human_ops_destinations WHERE id=? AND customer_id=? AND delivery_assistant_id=? AND chat_id=? AND status='active' AND detailed_review_alerts=1 AND EXISTS(SELECT 1 FROM json_each(assistant_scope_json) WHERE value=?)").bind(destination.id,customerId,deliveryAssistantId,destination.chat_id,assistantId).first());
+    const groupText=followUpReviewText({assistantName,conversationId,reasonLabel,deliveryStatus,draft,unknown:reason==="delivery_outcome_unknown"},detailed);
     const markup=sendAvailable?{inline_keyboard:[[{text:"Send prepared follow-up",callback_data:`fu:${eventId}`}]]}:null;
     const sent=await telegramSend(token,String(destination.chat_id),groupText,null,null,markup,
-      destination.message_thread_id==null?null:String(destination.message_thread_id)).catch(()=>({ok:false}));
+      destination.message_thread_id==null?null:String(destination.message_thread_id),detailed).catch(()=>({ok:false}));
     if(!sent?.ok) console.error("follow-up group Telegram notification failed",String(sent?.description||"telegram_send_failed").slice(0,180));
   }));
 }
@@ -3049,16 +3069,17 @@ async function notifyHumanApprovalOwners(env: AssistEnv, input: {
   question: string; summary: string; expiresAt: number; now: number;
 }) {
   const recipients = await env.DB.prepare(
-    `SELECT DISTINCT u.id AS user_id,u.telegram_user_id,u.telegram_recovery_assistant_id AS delivery_assistant_id
+    `SELECT DISTINCT u.id AS user_id,u.telegram_user_id,u.telegram_recovery_assistant_id AS delivery_assistant_id,COALESCE(np.detailed_vip_evidence,0) AS detailed_vip_evidence
      FROM customer_users cu JOIN users u ON u.id=cu.user_id
      JOIN assistants da ON da.id=u.telegram_recovery_assistant_id AND da.customer_id=cu.customer_id AND da.status='active'
      JOIN assistant_channels dc ON dc.customer_id=cu.customer_id AND dc.assistant_id=da.id AND dc.channel='telegram' AND dc.status='active'
      LEFT JOIN human_approval_notification_preferences np ON np.customer_id=cu.customer_id AND np.user_id=u.id
-     WHERE cu.customer_id=? AND cu.role IN ('owner','admin')
+     WHERE cu.customer_id=? AND cu.role IN ('owner','admin') AND u.status='active'
        AND u.telegram_user_id IS NOT NULL AND u.telegram_recovery_assistant_id IS NOT NULL
        AND COALESCE(np.enabled,1)=1`,
   ).bind(input.customerId).all<any>();
   const text = `Human review requested (${input.kind})\n${input.question}${input.summary ? `\n\n${input.summary}` : ""}\n\nReview in the Mkety Assist portal for full conversation evidence.`;
+  const evidence=(recipients.results??[]).some((x:any)=>Number(x.detailed_vip_evidence)===1)?await loadVipReviewEvidence(env.DB,input,unix()).catch(()=>null):null;
   await Promise.all((recipients.results ?? []).map(async (recipient: any) => {
     const deliveryAssistantId = String(recipient.delivery_assistant_id || "");
     const token = await getAssistantSecret(env, deliveryAssistantId, "telegram_bot_token");
@@ -3077,12 +3098,16 @@ async function notifyHumanApprovalOwners(env: AssistEnv, input: {
         decision: "rejected", expiresAt: input.expiresAt, now: input.now,
       }),
     ]);
-    const sent = await telegramSend(token, String(recipient.telegram_user_id), text, null, null, {
+    const allowed=async()=>!!evidence&&Number(recipient.detailed_vip_evidence)===1&&Boolean(await env.DB.prepare(`SELECT 1 FROM customer_users cu JOIN users u ON u.id=cu.user_id JOIN human_approval_notification_preferences np ON np.customer_id=cu.customer_id AND np.user_id=cu.user_id WHERE cu.customer_id=? AND cu.user_id=? AND cu.role IN ('owner','admin') AND u.status='active' AND u.telegram_user_id=? AND u.telegram_recovery_assistant_id=? AND np.enabled=1 AND np.detailed_vip_evidence=1`).bind(input.customerId,recipient.user_id,recipient.telegram_user_id,deliveryAssistantId).first());
+    let detailed=await allowed();
+    const photo=detailed&&evidence?await sendVipEvidencePhoto(env.MEDIA,token,String(recipient.telegram_user_id),evidence):false;
+    if(detailed)detailed=await allowed();
+    const sent = await telegramSend(token, String(recipient.telegram_user_id), detailed&&evidence?vipReviewDetails(evidence,photo):text, null, null, {
       inline_keyboard: [[
         { text: "Approve", callback_data: `ha:${approveToken}` },
         { text: "Reject", callback_data: `ha:${rejectToken}` },
       ]],
-    });
+    },null,detailed);
     if (!sent?.ok) console.error("human approval Telegram notification failed", String(sent?.description || "telegram_send_failed").slice(0, 200));
   }));
 }
@@ -3091,9 +3116,10 @@ async function notifyHumanOpsDestinations(env: AssistEnv, input: {
   customerId: string; assistantId: string; approvalId: string; kind: string; question: string; summary: string; expiresAt: number; now: number;
 }) {
   const rows = await env.DB.prepare(
-    `SELECT d.id,d.chat_id,d.message_thread_id,d.delivery_assistant_id,d.allowed_kinds_json,d.assistant_scope_json
+    `SELECT d.id,d.chat_id,d.message_thread_id,d.delivery_assistant_id,d.allowed_kinds_json,d.assistant_scope_json,d.detailed_review_alerts
      FROM human_ops_destinations d WHERE d.customer_id=? AND d.status='active'`,
   ).bind(input.customerId).all<any>();
+  const evidence=(rows.results??[]).some((x:any)=>Number(x.detailed_review_alerts)===1)?await loadVipReviewEvidence(env.DB,input,unix()).catch(()=>null):null;
   await Promise.all((rows.results ?? []).map(async (destination: any) => {
     let kinds: string[] = []; let assistants: string[] = [];
     try { kinds = JSON.parse(String(destination.allowed_kinds_json || "[]")); } catch {}
@@ -3108,7 +3134,12 @@ async function notifyHumanOpsDestinations(env: AssistEnv, input: {
        (SELECT 1 FROM human_approval_requests WHERE id=? AND customer_id=? AND assistant_id=? AND status='pending')`,
     ).bind(await sha256Text(opaque),input.customerId,input.approvalId,input.assistantId,destination.id,destination.delivery_assistant_id,
       action,input.expiresAt,input.now,input.approvalId,input.customerId,input.assistantId).run()));
-    const card = `MKETY HUMAN REVIEW\n${input.kind.replace(/_/g," ")}\nRequest: ${input.approvalId}\n\nOpen the Assist portal to review customer details. This group card contains no conversation text; ordinary group messages remain internal.`;
+    const allowed=async()=>!!evidence&&Number(destination.detailed_review_alerts)===1&&Boolean(await env.DB.prepare("SELECT 1 FROM human_ops_destinations WHERE id=? AND customer_id=? AND delivery_assistant_id=? AND chat_id=? AND status='active' AND detailed_review_alerts=1 AND EXISTS(SELECT 1 FROM json_each(assistant_scope_json) WHERE value=?) AND EXISTS(SELECT 1 FROM json_each(allowed_kinds_json) WHERE value=?)").bind(destination.id,input.customerId,destination.delivery_assistant_id,destination.chat_id,input.assistantId,input.kind).first());
+    let detailed=!!evidence&&Number(destination.detailed_review_alerts)===1&&isPrivateReviewGroup(await growthTelegramCall(token,"getChat",{chat_id:destination.chat_id}),String(destination.chat_id))&&await allowed();
+    const thread=destination.message_thread_id==null?null:String(destination.message_thread_id);
+    const photo=detailed&&evidence?await sendVipEvidencePhoto(env.MEDIA,token,String(destination.chat_id),evidence,thread):false;
+    if(detailed)detailed=await allowed();
+    const card = detailed&&evidence?vipReviewDetails(evidence,photo):`MKETY HUMAN REVIEW\n${input.kind.replace(/_/g," ")}\nRequest: ${input.approvalId}\n\nOpen the Assist portal to review customer details. This group card contains no conversation text; ordinary group messages remain internal.`;
     const sent = await telegramSend(
       token,
       String(destination.chat_id),
@@ -3123,7 +3154,7 @@ async function notifyHumanOpsDestinations(env: AssistEnv, input: {
           ],
           [{ text: "Reply", callback_data: `ho:${actionTokens.reply}` }],
         ],
-      },
+      },thread,detailed,
     ).catch(() => ({ ok: false }));
     if (sent?.ok && sent.result?.message_id) {
       await env.DB.prepare("UPDATE human_approval_requests SET operations_destination_id=? WHERE id=? AND customer_id=? AND assistant_id=?")
@@ -6214,6 +6245,7 @@ async function telegramSend(
   replyToMessageId: string | number | null = null,
   replyMarkup: Record<string, unknown> | null = null,
   messageThreadId: string | number | null = null,
+  protectContent = false,
 ) {
   const chunks = splitTelegram(text);
   let last: any = { ok: true };
@@ -6230,6 +6262,7 @@ async function telegramSend(
         chat_id: chatId,
         text: chunk,
         disable_web_page_preview: true,
+        ...(protectContent ? {protect_content:true}:{}),
         ...(businessConnectionId ? { business_connection_id: businessConnectionId } : {}),
         ...(index === 0 && replyMarkup ? { reply_markup: replyMarkup } : {}),
         ...(index === 0 && messageThreadId != null ? { message_thread_id: Number(messageThreadId) || messageThreadId } : {}),
