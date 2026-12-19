@@ -43,3 +43,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Schedule UI and delivery tests
 - Added multi-step immutable sequence composer, scheduled broadcast and cancellation, recent outcomes and contact consent controls. Added SQLite/mocked Telegram tests for sequence advancement, broadcast cursor, ambiguous outcomes, VIP exclusions and per-bot budget. Exact-head tests pending. No activation yet. The UI is intentionally basic; action editor for sequence selection, contact pagination/backfill and retention still require work.
+
+## VIP data and policy checkpoint
+- 84e7f5d3 schedule/contacts UI and delivery tests passed Assist CI 50495662238. Added 0067 VIP method, application and evidence metadata schema, scoped entitlement-to-approval trigger, existing human audit decision projection, restricted owner/admin evidence retrieval API (existing R2 bucket, only real verification evidence), qualification configuration and action method binding. Existing Human Approval code unchanged. External verified purchase explicitly attested; no in-bot external checkout. Runtime capture, review creation, invite/join fulfillment and tests next. No activation or production changes.

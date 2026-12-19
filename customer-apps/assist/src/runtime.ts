@@ -98,6 +98,7 @@ export async function handleRuntimeApi(
   if (growthPolicyResponse) return growthPolicyResponse;
   if (url.pathname.startsWith("/api/growth/campaigns")) {
     const growthResponse = await handleGrowthCampaignApi(request, env.DB, session, {
+      media: env.MEDIA,
       getToken: assistantId => getAssistantSecret(env, assistantId, "telegram_bot_token"),
       register: async (assistantId, token) => {
         const secret = await getAssistantSecret(env, assistantId, "telegram_webhook_secret");
