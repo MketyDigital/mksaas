@@ -43,6 +43,7 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 - [x] Draft creation/configuration UI, welcome/action records, explicit channel/bot permission verification, opt-in webhook subscription and Telegram studio content intake (0062; activation remains unavailable).
 - [x] General-channel acquisition state machine, bounded approval recovery, membership/block intake (0063; activation remains unavailable).
 - [x] Initial deterministic content/URL/AI/human action routes, private message reachability, callback deep-link fallback, explicit consent record and opt-out intake (0064; still no campaign activation).
+- [x] Bot-scoped media and transport-change invalidation (0065).
 - [ ] Menu/sequence/VIP action fulfillment and campaign activation.
 - [ ] Telegram content studio, action routing, opt-out/activation integration and normal secretary handoff.
 - [ ] Scheduler, broadcast/sequence delivery, resource constraints.

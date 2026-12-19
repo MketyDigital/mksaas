@@ -73,7 +73,7 @@ async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinI
  FROM growth_join_requests j
  JOIN growth_contacts ct ON ct.customer_id=j.customer_id AND ct.assistant_id=j.assistant_id AND ct.campaign_id=j.campaign_id AND ct.id=j.contact_id
  JOIN (${ACTIVE_CAMPAIGN_SQL}) g ON g.id=j.campaign_id AND g.customer_id=j.customer_id AND g.assistant_id=j.assistant_id AND g.general_chat_id=j.chat_id AND g.auto_approve=1
- LEFT JOIN growth_content gc ON gc.id=g.welcome_content_id AND gc.customer_id=j.customer_id AND gc.assistant_id=j.assistant_id AND gc.campaign_id=j.campaign_id
+ LEFT JOIN growth_content gc ON gc.id=g.welcome_content_id AND gc.customer_id=j.customer_id AND gc.assistant_id=j.assistant_id AND gc.campaign_id=j.campaign_id AND (gc.kind='text' OR gc.source_bot_id=g.verified_bot_id)
  WHERE j.customer_id=? AND j.assistant_id=? AND j.id=? LIMIT 1`).bind(customerId,assistantId,joinId).first<any>();
 }
 

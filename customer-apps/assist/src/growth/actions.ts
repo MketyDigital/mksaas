@@ -10,7 +10,7 @@ export function isGrowthOptOut(text:string):boolean{
  return /^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing|reminders|follow-?ups)|unsubscribe (?:promotions|marketing|reminders|follow-?ups)|no (?:promotions|follow-?ups))\s*[.!]?$/i.test(text.trim());
 }
 const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.general_invite_url,g.admin_chat_url,g.name AS campaign_name,
- s.verified_bot_username,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.reachability,ct.private_chat_id,ct.consent_state
+ s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.reachability,ct.private_chat_id,ct.consent_state
  FROM growth_actions ga
  JOIN growth_campaigns g ON g.id=ga.campaign_id AND g.customer_id=ga.customer_id AND g.assistant_id=ga.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
@@ -72,8 +72,8 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
   }
   let payload;
   if(row.kind==="content"){
-   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?")
-    .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??"")).first<any>();
+   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
+    .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content)throw new Error("content_unavailable");
    payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")});
   }else if(row.kind==="url"){

@@ -13,7 +13,7 @@ async function fixture(){
  CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c',1,1);
  CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c','a','telegram','active','123');
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
@@ -60,5 +60,18 @@ test("disabled entitlement has no join side effects and outcomes distinguish amb
  assert.equal(growthTelegramOutcome({ok:false,error_code:400}),"failed");
  assert.equal(telegramMembership({status:"restricted",is_member:true}),"joined");
  assert.equal(telegramMembership({status:"kicked"}),"left");
+ db.close();
+});
+
+test("bot replacement disables growth and clears old private access",async()=>{
+ const {db,adapter}=await fixture();
+ await ingestGrowthJoin(adapter,"c","a",event(),{now:()=>1001,getToken:async()=>"token",call:async(_t,m)=>({ok:true,result:m==="sendMessage"?{message_id:5}:true})});
+ db.exec("UPDATE growth_contacts SET private_chat_id='456',reachability='eligible',consent_state='granted'");
+ db.exec("UPDATE assistant_channels SET external_id='999' WHERE assistant_id='a'");
+ assert.equal(db.prepare("SELECT enabled FROM growth_assistant_policies").get().enabled,0);
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"paused");
+ assert.equal(db.prepare("SELECT verified_at FROM growth_campaign_settings").get().verified_at,null);
+ const contact=db.prepare("SELECT reachability,private_chat_id,consent_state FROM growth_contacts").get();
+ assert.equal(contact.reachability,"unknown");assert.equal(contact.private_chat_id,null);assert.equal(contact.consent_state,"granted");
  db.close();
 });

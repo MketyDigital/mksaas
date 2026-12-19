@@ -153,7 +153,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  if(path[4]==="welcome"&&path.length===5&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),mode=body?.mode as GrowthMode,keys=body?.actionKeys;
   if(!validId(body?.contentId)||!["reply","callback","deep_link"].includes(mode)||!Array.isArray(keys)||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length)return json({error:"invalid_growth_welcome"},400);
-  const content=await db.prepare("SELECT id,kind,text,telegram_file_id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first<any>();
+  const content=await db.prepare("SELECT id,kind,text,telegram_file_id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,body.contentId,row.verified_bot_id??"").first<any>();
   if(!content)return json({error:"growth_content_not_found"},404);
   const actions: {key:string;label:string;url?:string}[]=[];
   for(const key of keys){

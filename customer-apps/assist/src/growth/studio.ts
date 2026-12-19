@@ -20,7 +20,7 @@ export async function ingestGrowthStudioPost(db:D1Database,customerId:string,ass
  if(!await growthEnabled(db,customerId,assistantId))return false;
  const content=extractGrowthStudioContent(message);
  if(!content)return false;
- const rows=await db.prepare(`SELECT g.id FROM growth_campaigns g
+ const rows=await db.prepare(`SELECT g.id,s.verified_bot_id FROM growth_campaigns g
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active'
  WHERE g.customer_id=? AND g.assistant_id=? AND g.studio_chat_id=? AND g.status IN ('draft','paused','active')
@@ -28,8 +28,8 @@ export async function ingestGrowthStudioPost(db:D1Database,customerId:string,ass
  if(!rows.results?.length)return false;
  const timestamp=Math.floor(Date.now()/1000);
  await db.batch(rows.results.map(row=>db.prepare(`INSERT OR IGNORE INTO growth_content
- (id,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id,revision,kind,text,entities_json,telegram_file_id,telegram_file_unique_id,created_at)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),customerId,assistantId,row.id,String(message.chat.id),String(message.message_id),revision,
- content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,timestamp)));
+ (id,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id,revision,kind,text,entities_json,telegram_file_id,telegram_file_unique_id,created_at,source_bot_id)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),customerId,assistantId,row.id,String(message.chat.id),String(message.message_id),revision,
+ content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,timestamp,content.fileId?row.verified_bot_id:null)));
  return true;
 }
