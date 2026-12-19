@@ -164,6 +164,12 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(kind==="content"){
    if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
    config.contentId=body.contentId;
+  }else if(kind==="menu"){
+   const keys=body?.actionKeys,message=str(body?.message,4096);
+   if(!message||!Array.isArray(keys)||keys.length<1||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length||keys.includes(actionKey))return json({error:"invalid_growth_menu"},400);
+   const rows=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN ("+keys.map(()=>"?").join(",")+")").bind(...scope,...keys).all<any>();
+   if(rows.results?.length!==keys.length||new Set(rows.results.map(r=>r.label)).size!==keys.length)return json({error:"growth_menu_actions_invalid"},400);
+   config.actionKeys=keys;config.message=message;
   }else if(kind==="vip"){
    if(!validId(body.methodId)||!await db.prepare("SELECT id FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.methodId).first())return json({error:"growth_vip_method_not_found"},404);
    config.methodId=body.methodId;

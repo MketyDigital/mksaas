@@ -1,3 +1,4 @@
+import { ingestGrowthVipJoin, processGrowthVipAccess } from "../src/growth/vip-access.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -21,7 +22,7 @@ async function fixture(){
  const migration=async name=>db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  await migration("0037_human_approvals.sql");
  db.exec("ALTER TABLE human_approval_requests ADD COLUMN proposed_response TEXT; ALTER TABLE human_approval_audit ADD COLUMN actor_telegram_user_id TEXT; ALTER TABLE human_approval_audit ADD COLUMN destination_id TEXT;");
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql"])await migration(name);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql"])await migration(name);
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,vip_invite_url,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222','https://t.me/+example',1,1);
@@ -74,5 +75,37 @@ test("application and entitlement scope cannot be forged, and screenshot require
  assert.equal(parseVipEvidence({...msg,text:"Hello"},{require_photo:0,require_reference:1}),null);
  assert.equal(parseVipEvidence({...msg,text:"",caption:"123",photo:[{file_id:"file",file_size:100}]},{require_photo:1,require_reference:1}).valid,true);
  assert.throws(()=>normalizeVipMethod({kind:"verified_purchase",name:"VIP",instructions:"Pay",requirePhoto:true,requireReference:true}));
+ db.close();
+});
+
+test("known pending VIP request is fulfilled only after audited grant; shared link cannot admit strangers",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const app=await apply(db,adapter,[]);
+ db.exec("UPDATE growth_campaign_settings SET vip_link_bot_id='123',vip_link_verified_at=1000");
+ let at=1000;
+ const deps={now:()=>at,getToken:async()=>"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="approveChatJoinRequest"?true:m==="getChatMember"?{status:"left"}:{message_id:9}}}};
+ const event=user=>({update_id:user,chat_join_request:{chat:{id:-100222,type:"channel"},from:{id:user},user_chat_id:999,date:at}});
+ assert.equal(await ingestGrowthVipJoin(adapter,"c","a",event(999),deps),true);
+ assert.equal(await ingestGrowthVipJoin(adapter,"c","a",event(456),deps),true);
+ assert.equal(calls.length,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_vip_join_requests").get().n,1);
+ await decideHumanApproval(adapter,{customerId:"c",assistantId:"a",approvalId:app.approval_id,actorUserId:"reviewer",decision:"approved",decisionText:"Verified",now:1001});
+ at=1001;await processGrowthVipAccess(adapter,deps);await processGrowthVipAccess(adapter,deps);
+ assert.deepEqual(calls.map(c=>c[0]),["approveChatJoinRequest"]);
+ assert.equal(calls[0][1].user_id,"456");
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"joined");
+ assert.equal(db.prepare("SELECT invite_status FROM growth_vip_applications").get().invite_status,"not_needed");
+ db.close();
+});
+test("verified applicant receives only a bot-managed protected link, once",async()=>{
+ const {db,adapter}=await fixture(),app=await apply(db,adapter,[]),calls=[];
+ db.exec("UPDATE growth_campaign_settings SET vip_link_bot_id='123',vip_link_verified_at=1000");
+ await decideHumanApproval(adapter,{customerId:"c",assistantId:"a",approvalId:app.approval_id,actorUserId:"reviewer",decision:"approved",decisionText:"Verified",now:1001});
+ const deps={now:()=>1001,getToken:async()=>"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:9}}}};
+ await processGrowthVipAccess(adapter,deps);await processGrowthVipAccess(adapter,deps);
+ assert.deepEqual(calls.map(c=>c[0]),["sendMessage"]);
+ assert.equal(calls[0][1].chat_id,"456");
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/+example");
+ assert.equal(db.prepare("SELECT invite_status FROM growth_vip_applications").get().invite_status,"sent");
  db.close();
 });

@@ -16,7 +16,7 @@ const ACTIVE=`JOIN growth_campaigns g ON g.id=WORK.campaign_id AND g.customer_id
 const active=(alias:string)=>ACTIVE.replaceAll("WORK",alias);
 const GRANTED=`EXISTS(SELECT 1 FROM growth_vip_entitlements v
  JOIN human_approval_requests h ON h.id=v.approval_id AND h.customer_id=v.customer_id AND h.assistant_id=v.assistant_id AND h.status='approved'
- JOIN growth_vip_applications app ON app.id=v.application_id AND app.customer_id=v.customer_id AND app.assistant_id=v.assistant_id AND app.campaign_id=v.campaign_id AND app.contact_id=v.contact_id AND app.status='approved'
+ JOIN growth_vip_applications approved_app ON approved_app.id=v.application_id AND approved_app.customer_id=v.customer_id AND approved_app.assistant_id=v.assistant_id AND approved_app.campaign_id=v.campaign_id AND approved_app.contact_id=v.contact_id AND approved_app.status='approved'
  WHERE v.customer_id=WORK.customer_id AND v.assistant_id=WORK.assistant_id AND v.campaign_id=WORK.campaign_id AND v.contact_id=WORK.contact_id AND v.status='granted')`;
 const granted=(alias:string)=>GRANTED.replaceAll("WORK",alias);
 
@@ -62,8 +62,8 @@ async function finishJoin(db:D1Database,row:any,at:number,status:string,error:st
  const change=db.prepare("UPDATE growth_vip_join_requests SET status=?,last_error=?,retry_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing' AND claimed_at=?")
   .bind(status,error,retryAt,at,row.id,row.customer_id,row.assistant_id,row.claimed_at);
  if(status==="approved")await db.batch([change,db.prepare(`UPDATE growth_contacts SET vip_membership='joined',vip_membership_at=?,updated_at=?
- WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND vip_membership_at<?
- AND EXISTS(SELECT 1 FROM growth_vip_join_requests j WHERE j.id=? AND j.status='approved')`).bind(at,at,row.contact_id,row.customer_id,row.assistant_id,row.campaign_id,at,row.id)]);
+ WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND (vip_membership_at<? OR (vip_membership_at=? AND vip_membership='requested' AND vip_event_id<=?))
+ AND EXISTS(SELECT 1 FROM growth_vip_join_requests j WHERE j.id=? AND j.status='approved')`).bind(at,at,row.contact_id,row.customer_id,row.assistant_id,row.campaign_id,at,at,Number(row.telegram_update_id),row.id)]);
  else await change.run();
 }
 async function processVipJoin(db:D1Database,id:string,deps:Deps){

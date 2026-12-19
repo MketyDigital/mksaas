@@ -2,7 +2,7 @@ import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
-import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl } from "./telegram.ts";
+import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -61,7 +61,7 @@ async function finish(db:D1Database,row:any,id:string,status:string){
 async function execute(db:D1Database,row:any,chatId:string,userId:string,updateId:string,deps:Deps):Promise<boolean>{
  if(!row.contact_id||!await growthEnabled(db,row.customer_id,row.assistant_id))return false;
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return false;
- if(!["content","url","ai","human","sequence","vip"].includes(row.kind))return false; // Menu wired separately.
+ if(!["content","url","ai","human","sequence","vip","menu"].includes(row.kind))return false;
  const claimed=await claim(db,row,row.contact_id,updateId);if(!claimed)return true;
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
@@ -76,7 +76,13 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    await finish(db,row,claimed,"handled");return true;
   }
   let payload;
-  if(row.kind==="sequence"){
+  if(row.kind==="menu"){
+   const keys=config.actionKeys;
+   if(!Array.isArray(keys)||keys.length<1||keys.length>8)throw Error("invalid_menu");
+   const result=await db.prepare("SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN ("+keys.map(()=>"?").join(",")+")").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
+   const choices=keys.map((key:string)=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("menu_action_missing");let url:string|undefined;if(a.kind==="url")url=normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||""));return {key,label:String(a.label),url}});
+   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthActionMarkup("callback",row.verified_bot_username,choices));
+  }else if(row.kind==="sequence"){
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
    payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You are enrolled in the selected updates. Send /stop at any time to stop promotional messages.":"Your request was received. Updates are available when your contact is eligible."});
   }else if(row.kind==="content"){
