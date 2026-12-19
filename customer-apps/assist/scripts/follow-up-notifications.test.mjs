@@ -15,8 +15,10 @@ test("follow-up owner DMs use each linked owner's active recovery bot and prefer
 
 test("follow-up group alerts stay private and require an in-scope linked destination", () => {
   assert.match(notifications, /json_each\(d\.assistant_scope_json\)/);
-  assert.match(notifications, /This internal group alert contains no customer message or private conversation text/);
-  assert.doesNotMatch(notifications.slice(notifications.indexOf("const groupText"), notifications.indexOf("const markup")), /\$\{draft\}/);
+  assert.match(notifications, /detailed_review_alerts/);
+  assert.match(notifications, /isPrivateReviewGroup/);
+  assert.match(notifications, /followUpReviewText/);
+  assert.match(notifications, /status='active' AND detailed_review_alerts=1/);
   assert.match(notifications, /message_thread_id/);
 });
 
