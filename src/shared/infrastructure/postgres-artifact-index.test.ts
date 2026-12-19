@@ -28,6 +28,7 @@ it('preserves one private revision across retries and exposes it only after veri
       INSERT INTO saas_template.projects VALUES ('${scope.projectId}', '${scope.tenantId}');
     `);
     await pg.exec(readFileSync('src/shared/db/migrations/0051_private_artifact_index.sql', 'utf8'));
+    await pg.exec(readFileSync('src/shared/db/migrations/0064_private_artifact_retirement.sql', 'utf8'));
     const index = createPostgresArtifactIndex(drizzle(pg) as unknown as Database);
     const [first, retry] = await Promise.all([
       index.reserveOutput(scope, metadata, signal),
@@ -62,6 +63,7 @@ it('finalizes client uploads only after verified bytes, without exposing server 
       INSERT INTO saas_template.projects VALUES ('${scope.projectId}', '${scope.tenantId}');
     `);
     await pg.exec(readFileSync('src/shared/db/migrations/0051_private_artifact_index.sql', 'utf8'));
+    await pg.exec(readFileSync('src/shared/db/migrations/0064_private_artifact_retirement.sql', 'utf8'));
     const index = createPostgresArtifactIndex(drizzle(pg) as unknown as Database);
     const server = await index.reserveOutput(scope, metadata, signal);
     const audio = new TextEncoder().encode('hello');
@@ -106,6 +108,7 @@ it('bounds and verifies a server upload before writing, and verifies the pinned 
       INSERT INTO saas_template.projects VALUES ('${scope.projectId}', '${scope.tenantId}');
     `);
     await pg.exec(readFileSync('src/shared/db/migrations/0051_private_artifact_index.sql', 'utf8'));
+    await pg.exec(readFileSync('src/shared/db/migrations/0064_private_artifact_retirement.sql', 'utf8'));
     const index = createPostgresArtifactIndex(drizzle(pg) as unknown as Database);
     const expected = {
       byteLength: 5,
@@ -146,6 +149,37 @@ it('bounds and verifies a server upload before writing, and verifies the pinned 
     });
     expect(fetcher.mock.calls[2][0]).toEqual(fetcher.mock.calls[0][0]);
     expect(fetcher.mock.calls[2][1]).toMatchObject({ method: 'PUT', headers: { 'If-None-Match': '*' } });
+  } finally {
+    await pg.close();
+  }
+});
+
+it('preserves an existing verified revision across the additive retirement migration and prevents resurrection', async () => {
+  const pg = new PGlite();
+  try {
+    await pg.exec(`
+      CREATE SCHEMA saas_template;
+      CREATE TABLE saas_template.projects (id uuid PRIMARY KEY, tenant_id uuid NOT NULL);
+      INSERT INTO saas_template.projects VALUES ('${scope.projectId}', '${scope.tenantId}');
+    `);
+    await pg.exec(readFileSync('src/shared/db/migrations/0051_private_artifact_index.sql', 'utf8'));
+    const artifactId = '00000000-0000-4000-8000-000000000004';
+    const revisionId = '00000000-0000-4000-8000-000000000005';
+    await pg.query(`INSERT INTO saas_template.private_artifact_revisions
+      (artifact_id, revision_id, tenant_id, project_id, product, idempotency_key, storage, sha256, byte_length, content_type, ready_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`, [artifactId, revisionId, scope.tenantId, scope.projectId,
+      scope.product, scope.idempotencyKey, metadata.storage, metadata.sha256, metadata.byteLength, metadata.contentType]);
+    await pg.exec(readFileSync('src/shared/db/migrations/0064_private_artifact_retirement.sql', 'utf8'));
+    const index = createPostgresArtifactIndex(drizzle(pg) as unknown as Database);
+    const artifact = await index.findReady(scope, artifactId, signal);
+    expect(artifact).toEqual({ revision: { product: scope.product, tenantId: scope.tenantId, projectId: scope.projectId,
+      artifactId, revisionId }, ...metadata });
+    await expect(index.reserveOutput(scope, metadata, signal)).resolves.toEqual(artifact);
+    await pg.query('UPDATE saas_template.private_artifact_revisions SET retired_at = now(), ready_at = NULL WHERE artifact_id = $1', [artifactId]);
+    await expect(index.findReady(scope, artifactId, signal)).resolves.toBeNull();
+    await expect(index.findReadyByRequest(scope, scope.idempotencyKey, signal)).resolves.toBeNull();
+    await expect(index.markReady(artifact!, signal)).rejects.toThrow('unavailable');
+    await expect(index.reserveOutput(scope, metadata, signal)).rejects.toThrow('conflicts');
   } finally {
     await pg.close();
   }
