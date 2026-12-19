@@ -163,3 +163,20 @@ test("retention is opt-in and prospective; hold and disabled policy prevent dele
  assert.equal((await policy(null)).status,200);
  db.close();
 });
+
+test("disabling or changing retention cancels old scheduled purges without deleting historical evidence",async()=>{
+ for(const replacement of [null,60]){
+  const {db,adapter}=await fixture(),owner={customerId:"c",userId:"reviewer",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active"};
+  const policy=days=>handleGrowthVipApi(new Request("https://example.test/retention",{method:"PATCH",body:JSON.stringify({days,confirmed:true})}),adapter,owner,row,["api","growth","campaigns","g","evidence-retention"]);
+  assert.equal((await policy(30)).status,200);
+  const app=await apply(db,adapter,[]);
+  await decideHumanApproval(adapter,{customerId:"c",assistantId:"a",approvalId:app.approval_id,actorUserId:"reviewer",decision:"approved",decisionText:"Verified",now:1001});
+  assert.equal((await policy(replacement)).status,200);
+  await processGrowthEvidenceRetention(adapter,{delete:async()=>{throw Error("must not delete")}},1001+365*86400);
+  const evidence=db.prepare("SELECT evidence_text,evidence_retention_due_at,evidence_purge_requested_at FROM growth_vip_applications").get();
+  assert.equal(evidence.evidence_text,"reference-123");
+  assert.equal(evidence.evidence_retention_due_at,null);
+  assert.equal(evidence.evidence_purge_requested_at,null);
+  db.close();
+ }
+});

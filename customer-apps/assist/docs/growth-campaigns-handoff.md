@@ -106,3 +106,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Opt-in evidence retention checkpoint
 - Added 0077 owner-configured prospective retention (30–365 days, off by default), per-application evidence hold, policy version invalidation, bounded hourly cleanup using existing cron (including paused campaigns), durable retry of manual/automatic purge requests. Explicit policy changes invalidate earlier automatic schedules rather than retroactively deleting stored evidence. Reviewed approvals and entitlements remain intact. Existing evidence is not automatically backfilled. Test covers due time, hold, R2 retry and preserved grant; add explicit policy-disable-before-due regression before release. No legal retention period assumed, no new production resource, no live R2 deletion. Exact-head CI pending.
+
+## Retention cancellation regression
+- e76894f7 fairness checkpoint passed Assist CI 50505837525. Added test for disabling and replacing policy before due date, verifying old evidence remains intact and obsolete automatic schedule is cleared. 823dba7d retention CI 50506124077 was pending at the time of this checkpoint. No production changes.
