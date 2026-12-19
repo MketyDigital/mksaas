@@ -1,0 +1,190 @@
+import { handleGrowthSubscription, withdrawGrowthConsent } from "../src/growth/actions.ts";
+import { handleGrowthActivationApi } from "../src/growth/activation.ts";
+import { handleGrowthCampaignStart, campaignStartUrl } from "../src/growth/bot-first.ts";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { ingestGrowthJoin, growthTelegramOutcome, telegramMembership, recoverGrowthJoins, externalConsentForJoin } from "../src/growth/acquisition.ts";
+
+async function fixture(){
+ const db=new DatabaseSync(":memory:");
+ db.exec(`PRAGMA foreign_keys=ON;
+ CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT,automation_paused INTEGER); INSERT INTO customers VALUES ('c','active',0);
+ CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT,status TEXT,automation_paused INTEGER); INSERT INTO assistants VALUES ('a','c','active',0);
+ CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');
+ CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,created_at INTEGER);
+ CREATE TABLE human_operations_settings(customer_id TEXT,assistant_id TEXT,approvals_enabled INTEGER,allowed_kinds_json TEXT);
+ CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c',1,1);
+ CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c','a','telegram','active','123');
+ CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
+ CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
+ CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
+ INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
+ INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
+ INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('content','c','a','g','text','Welcome',1);
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,welcome_content_id,updated_at) VALUES ('g','c','a','123','ExampleBot',1,'content',1);`);
+ const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ return {db,adapter};
+}
+const event=(chat=-100111,date=1000)=>({update_id:50,chat_join_request:{chat:{id:chat,type:"channel"},from:{id:456,first_name:"Test"},user_chat_id:999,date}});
+test("join sends before approval, uses temporary chat only, and ignores duplicate/VIP events",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const deps={now:()=>1001,getToken:async()=>"token",call:async(_token,method,body)=>{calls.push([method,body]);return {ok:true,result:method==="sendMessage"?{message_id:5}:true}}};
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",event(),deps),true);
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",event(),deps),true);
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",{...event(-100222),update_id:51},deps),false);
+ assert.deepEqual(calls.map(c=>c[0]),["sendMessage","approveChatJoinRequest"]);
+ assert.equal(calls[0][1].chat_id,"999");
+ assert.equal(calls[1][1].user_id,"456");
+ const contact=db.prepare("SELECT * FROM growth_contacts").get();
+ assert.equal(contact.general_membership,"joined");
+ assert.equal(contact.private_chat_id,null);
+ assert.equal(contact.reachability,"temporary");
+ assert.equal(contact.consent_state,"unknown");
+ assert.equal(db.prepare("SELECT approval_status FROM growth_join_requests").get().approval_status,"approved");
+ db.close();
+});
+test("ambiguous welcome is never repeated; expired welcome still permits approval",async()=>{
+ for(const date of [1000,600]){
+ const {db,adapter}=await fixture(),calls=[];
+ const deps={now:()=>1001,getToken:async()=>"token",call:async(_token,method)=>{calls.push(method);return method==="sendMessage"?{ok:false,transportUnknown:true}:{ok:true,result:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,date),deps);
+ await recoverGrowthJoins(adapter,deps);
+ assert.deepEqual(calls,date===1000?["sendMessage","approveChatJoinRequest"]:["approveChatJoinRequest"]);
+ assert.equal(db.prepare("SELECT welcome_status FROM growth_join_requests").get().welcome_status,date===1000?"unknown":"expired");
+ db.close();
+ }
+});
+test("disabled entitlement has no join side effects and outcomes distinguish ambiguous from rate limit",async()=>{
+ const {db,adapter}=await fixture();db.exec("UPDATE feature_policy SET growth_campaigns_enabled=0");
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",event(),{now:()=>1001,getToken:async()=>{throw new Error("must not get token")}}),false);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_contacts").get().n,0);
+ assert.equal(growthTelegramOutcome({ok:false,error_code:429}),"retry");
+ assert.equal(growthTelegramOutcome({ok:false,error_code:502}),"unknown");
+ assert.equal(growthTelegramOutcome({ok:false,error_code:400}),"failed");
+ assert.equal(telegramMembership({status:"restricted",is_member:true}),"joined");
+ assert.equal(telegramMembership({status:"kicked"}),"left");
+ db.close();
+});
+
+test("bot replacement disables growth and clears old private access",async()=>{
+ const {db,adapter}=await fixture();
+ await ingestGrowthJoin(adapter,"c","a",event(),{now:()=>1001,getToken:async()=>"token",call:async(_t,m)=>({ok:true,result:m==="sendMessage"?{message_id:5}:true})});
+ db.exec("UPDATE growth_contacts SET private_chat_id='456',reachability='eligible',consent_state='granted'");
+ db.exec("UPDATE assistant_channels SET external_id='999' WHERE assistant_id='a'");
+ assert.equal(db.prepare("SELECT enabled FROM growth_assistant_policies").get().enabled,0);
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"paused");
+ assert.equal(db.prepare("SELECT verified_at FROM growth_campaign_settings").get().verified_at,null);
+ const contact=db.prepare("SELECT reachability,private_chat_id,consent_state FROM growth_contacts").get();
+ assert.equal(contact.reachability,"unknown");assert.equal(contact.private_chat_id,null);assert.equal(contact.consent_state,"granted");
+ db.close();
+});
+
+test("external consent requires owner attestation and exact bot-managed invite; never overrides withdrawal",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_campaigns SET general_invite_url='https://t.me/+dedicated',consent_source='Recorded upstream opt-in'; UPDATE growth_campaign_settings SET general_link_bot_id='123',general_link_verified_at=1,external_consent_enabled=1,consent_attested_at=1");
+ const evt=event();evt.chat_join_request.invite_link={creator:{id:123},creates_join_request:true,invite_link:"https://t.me/+dedicated"};
+ const deps={now:()=>1001,getToken:async()=>"token",call:async(_t,m)=>({ok:true,result:m==="sendMessage"?{message_id:5}:true})};
+ await ingestGrowthJoin(adapter,"c","a",evt,deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
+ db.exec("UPDATE growth_contacts SET consent_state='withdrawn'");
+ await ingestGrowthJoin(adapter,"c","a",{...evt,update_id:51},deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
+ assert.equal(externalConsentForJoin({external_consent_enabled:1,consent_attested_at:1,general_link_verified_at:1,general_link_bot_id:"123",verified_bot_id:"123",consent_source:"source",general_invite_url:"https://t.me/+other"},evt.chat_join_request),null);
+ db.close();
+});
+
+test("bot-first genuine start sends welcome and invite once; join does not repeat welcome",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_campaigns SET acquisition_mode='bot_first',general_invite_url='https://t.me/+general123'");
+ const deps={now:()=>1001,token:"token",getToken:async()=>"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:m==="approveChatJoinRequest"?true:{message_id:5}}}};
+ const msg={chat:{type:"private",id:456},from:{id:456},date:1000,text:"/start gc_g"};
+ assert.equal(campaignStartUrl("ExampleBot","g"),"https://t.me/ExampleBot?start=gc_g");
+ assert.equal(await handleGrowthCampaignStart(adapter,"c","a",msg,"49",deps),true);
+ assert.equal(await handleGrowthCampaignStart(adapter,"c","a",msg,"49",deps),true);
+ assert.equal(db.prepare("SELECT reachability FROM growth_contacts").get().reachability,"eligible");
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"unknown");
+ await ingestGrowthJoin(adapter,"c","a",event(),deps);
+ assert.deepEqual(calls.map(x=>x[0]),["getChatMember","sendMessage","sendMessage","approveChatJoinRequest"]);
+ db.close();
+});
+
+test("activation is owner-only, explicit, current-identity checked and pause survives revoked entitlement",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_campaigns SET status='draft',general_invite_url='https://t.me/+general123',vip_invite_url='https://t.me/+vip123'; UPDATE growth_campaign_settings SET general_link_bot_id='123',vip_link_bot_id='123',general_link_verified_at=1,vip_link_verified_at=1");
+ const get=()=>db.prepare("SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.vip_link_bot_id,s.general_link_verified_at,s.vip_link_verified_at FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id").get();
+ const owner={customerId:"c",userId:"owner",role:"owner"},admin={...owner,role:"admin"};
+ const body={protectedLinksConfirmed:true,generalRequestsConfirmed:true,resumeScheduledConfirmed:true};
+ let calls=0;
+ const deps={getToken:async()=>{calls++;return "token"},register:async()=>true,verify:async()=>({botId:"123",username:"ExampleBot"})};
+ const invoke=(action,session=owner,input=body,d=deps)=>handleGrowthActivationApi(new Request("https://example.test/api/growth/campaigns/g/"+action,{method:"POST",body:JSON.stringify(input)}),adapter,session,get(),["api","growth","campaigns","g",action],d);
+ assert.equal((await invoke("activate",admin)).status,403);
+ assert.equal((await invoke("activate",owner,{})).status,400);
+ assert.equal(calls,0);
+ assert.equal((await invoke("activate",owner,body,{...deps,verify:async()=>({botId:"999",username:"WrongBot"})})).status,409);
+ assert.equal(get().status,"draft");
+ assert.equal((await invoke("activate")).status,200);
+ assert.equal(get().status,"active");
+ assert.equal(db.prepare("SELECT activated_by_user_id FROM growth_campaign_settings").get().activated_by_user_id,"owner");
+ assert.equal((await invoke("pause",admin)).status,200);
+ assert.equal(get().status,"paused");
+ assert.equal((await invoke("activate")).status,200);
+ db.exec("UPDATE feature_policy SET growth_campaigns_enabled=0");
+ assert.equal(get().status,"paused");
+ db.exec("UPDATE feature_policy SET growth_campaigns_enabled=1");
+ assert.equal(get().status,"paused");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events").get().n,3);
+ db.close();
+});
+
+test("explicit private subscribe grants only scoped consent, never from start alone or stale replay",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const at=Math.floor(Date.now()/1000)-10;
+ const deps={now:()=>at,token:"token",getToken:async()=>"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:m==="approveChatJoinRequest"?true:{message_id:5}}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/subscribe g"};
+ assert.equal(await handleGrowthSubscription(adapter,"c","a",msg,"51",deps),true);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
+ assert.equal(db.prepare("SELECT private_chat_id FROM growth_contacts").get().private_chat_id,"456");
+ assert.equal(await withdrawGrowthConsent(adapter,"c","a",{...msg,date:at+2,text:"/stop"}),true);
+ await handleGrowthSubscription(adapter,"c","a",msg,"51",deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
+ await handleGrowthSubscription(adapter,"c","a",{...msg,date:at+3},"53",deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
+ db.close();
+});
+
+test("owner-created general request links activate only with explicit attestation and a verified VIP link",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_campaigns SET status='draft',general_invite_url='https://t.me/+ownerGeneral',vip_invite_url='https://t.me/+vip123'; UPDATE growth_campaign_settings SET general_link_bot_id=NULL,general_link_verified_at=NULL,vip_link_bot_id='123',vip_link_verified_at=1");
+ const row=()=>db.prepare("SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.vip_link_bot_id,s.general_link_verified_at,s.vip_link_verified_at FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id").get();
+ const owner={customerId:"c",userId:"owner",role:"owner"},body={protectedLinksConfirmed:true,generalRequestsConfirmed:true,resumeScheduledConfirmed:true};
+ const deps={getToken:async()=>"token",register:async()=>true,verify:async()=>({botId:"123",username:"ExampleBot"})};
+ const invoke=(input=body)=>handleGrowthActivationApi(new Request("https://example.test/activate",{method:"POST",body:JSON.stringify(input)}),adapter,owner,row(),["api","growth","campaigns","g","activate"],deps);
+ assert.equal((await invoke({...body,protectedLinksConfirmed:false})).status,400);
+ db.exec("UPDATE growth_campaign_settings SET vip_link_verified_at=NULL");
+ assert.equal((await invoke()).status,409);
+ db.exec("UPDATE growth_campaign_settings SET vip_link_verified_at=1,general_link_bot_id='wrong',general_link_verified_at=1");
+ assert.equal((await invoke()).status,409);
+ db.exec("UPDATE growth_campaign_settings SET general_link_bot_id=NULL,general_link_verified_at=NULL");
+ assert.equal((await invoke()).status,200);
+ assert.equal(row().status,"active");
+ db.close();
+});
+
+test("general join does not use a loaded token after bot replacement or campaign pause",async()=>{
+ for(const variant of ["replacement","pause"]){
+  const {db,adapter}=await fixture(),calls=[];
+  const deps={now:()=>1001,getToken:async()=>{
+   if(variant==="replacement")db.exec("UPDATE assistant_channels SET external_id='999'; UPDATE growth_assistant_policies SET enabled=1; UPDATE growth_campaigns SET status='active'; UPDATE growth_campaign_settings SET verified_bot_id='999',verified_at=1001");
+   else db.exec("UPDATE growth_campaigns SET status='paused'");
+   return "old-token";
+  },call:async(_t,m)=>{calls.push(m);return {ok:true,result:true}}};
+  await ingestGrowthJoin(adapter,"c","a",event(),deps);
+  assert.deepEqual(calls,[]);
+  db.close();
+ }
+});

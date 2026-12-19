@@ -1,0 +1,221 @@
+import { handleGrowthAudienceApi } from "./audience.ts";
+import { handleGrowthActivationApi } from "./activation.ts";
+import { handleGrowthVipApi } from "./vip-config.ts";
+import { handleGrowthScheduleApi } from "./schedule-config.ts";
+import { growthEnabled } from "./policy.ts";
+import { normalizeGrowthAdminUrl, growthTelegramPayload, growthActionMarkup, type GrowthMode } from "./telegram.ts";
+
+type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
+type TelegramDeps={
+ getToken:(assistantId:string)=>Promise<string|null>;
+ register:(assistantId:string,token:string)=>Promise<boolean>;
+ media?:R2Bucket;
+};
+export type TelegramResult={ok:boolean;result?:any;description?:string;error_code?:number;parameters?:{retry_after?:number};transportUnknown?:boolean};
+const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
+const now=()=>Math.floor(Date.now()/1000);
+const str=(value:unknown,max:number)=>typeof value==="string"?value.trim().slice(0,max):"";
+const keyPattern=/^[A-Za-z0-9_-]{1,48}$/;
+const chatPattern=/^-100[0-9]{1,16}$/;
+const invitePattern=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/;
+const validId=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=160;
+
+export function normalizeGrowthDraft(body:any){
+ const name=str(body?.name,120),assistantId=str(body?.assistantId,160),general=str(body?.generalChatId,24),vip=str(body?.vipChatId,24),studio=str(body?.studioChatId,24);
+ const generalLink=str(body?.generalInviteUrl,256),vipLink=str(body?.vipInviteUrl,256),consentSource=str(body?.consentSource,500);
+ if(!name||!assistantId||!chatPattern.test(general)||!chatPattern.test(vip)||general===vip||
+   (studio&&(!chatPattern.test(studio)||studio===general||studio===vip))||
+   (generalLink&&!invitePattern.test(generalLink))||(vipLink&&!invitePattern.test(vipLink))||
+   !["channel_first","bot_first"].includes(body?.acquisitionMode??"channel_first")||!consentSource)
+   throw new Error("invalid_growth_draft");
+ const adminUrl=body.adminChatUrl?normalizeGrowthAdminUrl(str(body.adminChatUrl,256)):null;
+ return {name,assistantId,general,vip,studio:studio||null,generalLink:generalLink||null,vipLink:vipLink||null,consentSource,adminUrl,
+ acquisitionMode:body.acquisitionMode??"channel_first",autoApprove:body.autoApprove===true?1:0};
+}
+
+/** Requests never include tokens in errors or logs. The caller must authorize the scope. */
+export async function growthTelegramCall(token:string,method:string,body:Record<string,unknown>={}):Promise<TelegramResult>{
+ try{
+  const response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
+  const data=await response.json<TelegramResult>();
+  return data&&typeof data.ok==="boolean"?data:{ok:false,transportUnknown:true};
+ }catch{return {ok:false,transportUnknown:true};}
+}
+export async function verifyGrowthChannels(token:string,ids:{general:string;vip:string;studio?:string|null},call=growthTelegramCall){
+ const me=await call(token,"getMe");
+ if(!me.ok||!me.result?.id||!me.result?.username)throw new Error("growth_bot_unavailable");
+ for(const [kind,chatId] of Object.entries(ids)){
+  if(!chatId)continue;
+  const chat=await call(token,"getChat",{chat_id:chatId});
+  if(!chat.ok||chat.result?.type!=="channel"||String(chat.result.id)!==chatId)throw new Error("growth_channel_unavailable:"+kind);
+  if((kind==="vip"||kind==="studio")&&(chat.result.username||chat.result.active_usernames?.length))throw new Error("growth_private_channel_required:"+kind);
+  const member=await call(token,"getChatMember",{chat_id:chatId,user_id:me.result.id});
+  if(!member.ok||!["administrator","creator"].includes(member.result?.status)||
+      (kind!=="studio"&&member.result.status!=="creator"&&member.result.can_invite_users!==true))
+    throw new Error("growth_admin_invite_permission_required:"+kind);
+ }
+ return {botId:String(me.result.id),username:String(me.result.username)};
+}
+
+async function audit(db:D1Database,session:Session,action:string,targetId:string){
+ await db.prepare(`INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at)
+ VALUES (?,'user',?,? ,?,'growth_campaign',?,?)`).bind(crypto.randomUUID(),session.userId,session.customerId,action,targetId,now()).run();
+}
+async function campaign(db:D1Database,customerId:string,id:string){
+ return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.vip_link_bot_id,s.general_link_bot_id,s.vip_link_verified_at,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at,s.activated_at,s.protected_links_attested_at
+ FROM growth_campaigns g LEFT JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
+ WHERE g.customer_id=? AND g.id=? LIMIT 1`).bind(customerId,id).first<any>();
+}
+
+export async function handleGrowthCampaignApi(request:Request,db:D1Database,session:Session,deps:TelegramDeps):Promise<Response|null>{
+ const path=new URL(request.url).pathname.split("/").filter(Boolean);
+ if(path[0]!=="api"||path[1]!=="growth"||path[2]!=="campaigns")return null;
+ if(!["owner","admin"].includes(session.role))return json({error:"forbidden"},403);
+ const customerId=session.customerId;
+ if(path.length===3&&request.method==="GET"){
+  const rows=await db.prepare(`SELECT g.*,s.verified_at,s.welcome_content_id,s.welcome_mode,s.verified_bot_username
+   FROM growth_campaigns g LEFT JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
+   WHERE g.customer_id=? ORDER BY g.created_at DESC LIMIT 100`).bind(customerId).all();
+  return json({campaigns:rows.results??[]});
+ }
+ if(path.length===3&&request.method==="POST"){
+  const body=await request.json<any>().catch(()=>null);
+  let input;try{input=normalizeGrowthDraft(body)}catch{return json({error:"invalid_growth_draft"},400)}
+  if(!await growthEnabled(db,customerId,input.assistantId))return json({error:"growth_not_enabled"},403);
+  const id=crypto.randomUUID(),timestamp=now();
+  await db.batch([
+   db.prepare(`INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,studio_chat_id,
+    general_invite_url,vip_invite_url,admin_chat_url,consent_source,auto_approve,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,customerId,input.assistantId,input.name,input.acquisitionMode,input.general,input.vip,input.studio,
+      input.generalLink,input.vipLink,input.adminUrl,input.consentSource,input.autoApprove,timestamp,timestamp),
+   db.prepare("INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,updated_at) VALUES (?,?,?,?)")
+    .bind(id,customerId,input.assistantId,timestamp)
+  ]);
+  await audit(db,session,"growth.draft.created",id);
+  return json({id,status:"draft"},201);
+ }
+ if(!validId(path[3]))return json({error:"campaign_not_found"},404);
+ const row=await campaign(db,customerId,path[3]);
+ if(!row)return json({error:"campaign_not_found"},404);
+ const scope=[customerId,String(row.assistant_id),String(row.id)];
+ const activation=await handleGrowthActivationApi(request,db,session,row,path,{...deps,verify:verifyGrowthChannels});if(activation)return activation;
+ const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
+ const vip=await handleGrowthVipApi(request,db,session,row,path,deps.media);if(vip)return vip;
+ const audience=await handleGrowthAudienceApi(request,db,session,row,path);if(audience)return audience;
+ if(path.length===4&&request.method==="GET"){
+  const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
+  const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
+  return json({campaign:row,content:content.results??[],actions:actions.results??[]});
+ }
+ if(path[4]==="contacts"&&validId(path[5])&&path[6]==="consent"&&path.length===7&&request.method==="PATCH"){
+  const body=await request.json<any>().catch(()=>null),source=str(body?.source,500),state=body?.state;
+  if(!["granted","withdrawn"].includes(state)||!source)return json({error:"growth_consent_evidence_required"},400);
+  if(state==="granted"&&!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
+  const result=await db.prepare("UPDATE growth_contacts SET consent_state=?,consent_source=?,consent_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(state,source,now(),now(),...scope,path[5]).run();
+  if(!Number(result.meta.changes||0))return json({error:"growth_contact_not_found"},404);
+  await audit(db,session,"growth.contact.consent."+state,path[5]);
+  return json({ok:true});
+ }
+ if(!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
+ if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
+ if(path[4]==="verify"&&path.length===5&&request.method==="POST"){
+  const token=await deps.getToken(row.assistant_id);
+  if(!token)return json({error:"growth_bot_unavailable"},409);
+  let verified;try{verified=await verifyGrowthChannels(token,{general:row.general_chat_id,vip:row.vip_chat_id,studio:row.studio_chat_id})}
+  catch(error){return json({error:error instanceof Error?error.message:"growth_channel_verification_failed"},409)}
+  const current=await db.prepare("SELECT external_id FROM assistant_channels WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND status='active' LIMIT 1").bind(customerId,row.assistant_id).first<any>();
+  if(String(current?.external_id)!==verified.botId)return json({error:"growth_bot_identity_changed"},409);
+  if(!await growthEnabled(db,customerId,row.assistant_id))return json({error:"growth_not_enabled"},403);
+  if(!await deps.register(row.assistant_id,token))return json({error:"growth_webhook_registration_failed"},502);
+  await db.prepare(`UPDATE growth_campaign_settings SET verified_bot_id=?,verified_bot_username=?,verified_at=?,updated_at=?
+   WHERE customer_id=? AND assistant_id=? AND campaign_id=?`).bind(verified.botId,verified.username,now(),now(),...scope).run();
+  await audit(db,session,"growth.channels.verified",row.id);
+  return json({ok:true,botUsername:verified.username});
+ }
+ if(path[4]==="external-consent"&&path.length===5&&request.method==="PATCH"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  if(typeof body?.enabled!=="boolean")return json({error:"invalid_growth_consent"},400);
+  if(body.enabled&&(body.upstreamExplicitConsent!==true||body.dedicatedLinkControlled!==true||!row.consent_source||!row.general_link_verified_at||row.general_link_bot_id!==row.verified_bot_id))return json({error:"growth_external_consent_attestation_required"},409);
+  const at=now();
+  await db.prepare("UPDATE growth_campaign_settings SET external_consent_enabled=?,consent_attested_at=?,consent_attested_by=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=?").bind(body.enabled?1:0,body.enabled?at:null,body.enabled?session.userId:null,at,...scope).run();
+  await audit(db,session,"growth.external_consent.updated",row.id);
+  return json({ok:true});
+ }
+ if(path[4]==="invites"&&path.length===5&&request.method==="POST"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null),kind=body?.kind;
+  if(!["general","vip"].includes(kind)||!row.verified_at||!row.verified_bot_id)return json({error:"growth_channel_verification_required"},409);
+  const prefix=kind==="general"?"general":"vip",token=await deps.getToken(row.assistant_id);
+  if(!token)return json({error:"growth_bot_unavailable"},409);
+  const me=await growthTelegramCall(token,"getMe");
+  if(!me.ok||String(me.result?.id)!==String(row.verified_bot_id))return json({error:"growth_bot_identity_changed"},409);
+  const created=await growthTelegramCall(token,"createChatInviteLink",{chat_id:row[prefix+"_chat_id"],name:"Assist "+prefix+" requests",creates_join_request:true});
+  if(!created.ok||created.result?.creates_join_request!==true||String(created.result?.creator?.id)!==String(row.verified_bot_id)||!invitePattern.test(String(created.result?.invite_link??"")))return json({error:"growth_invite_creation_failed"},502);
+  const link=String(created.result.invite_link),at=now();
+  await db.batch([
+   db.prepare("UPDATE growth_campaigns SET "+prefix+"_invite_url=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=? AND status IN ('draft','paused')").bind(link,at,...scope),
+   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=?").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
+  ]);
+  await audit(db,session,"growth.invite.created."+prefix,row.id);
+  return json({ok:true,inviteUrl:link});
+ }
+ if(path[4]==="content"&&path.length===5&&request.method==="POST"){
+  const body=await request.json<any>().catch(()=>null),text=str(body?.text,4096);
+  if(!text)return json({error:"growth_text_required"},400);
+  const id=crypto.randomUUID();
+  await db.prepare("INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES (?,?,?,?,'text',?,?)").bind(id,...scope,text,now()).run();
+  return json({id},201);
+ }
+ if(path[4]==="actions"&&path.length===5&&request.method==="POST"){
+  const body=await request.json<any>().catch(()=>null),actionKey=str(body?.key,48),label=str(body?.label,120),kind=str(body?.kind,20);
+  if(!keyPattern.test(actionKey)||!label||!["content","menu","sequence","vip","ai","human","url"].includes(kind))return json({error:"invalid_growth_action"},400);
+  const config:Record<string,unknown>={};
+  if(kind==="content"){
+   if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
+   config.contentId=body.contentId;
+  }else if(kind==="menu"){
+   const keys=body?.actionKeys,message=str(body?.message,4096);
+   if(!message||!Array.isArray(keys)||keys.length<1||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length||keys.includes(actionKey))return json({error:"invalid_growth_menu"},400);
+   const rows=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN ("+keys.map(()=>"?").join(",")+")").bind(...scope,...keys).all<any>();
+   if(rows.results?.length!==keys.length||new Set(rows.results.map(r=>r.label)).size!==keys.length)return json({error:"growth_menu_actions_invalid"},400);
+   config.actionKeys=keys;config.message=message;
+  }else if(kind==="vip"){
+   if(!validId(body.methodId)||!await db.prepare("SELECT id FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.methodId).first())return json({error:"growth_vip_method_not_found"},404);
+   config.methodId=body.methodId;
+  }else if(kind==="sequence"){
+   const key=str(body.sequenceKey,48),version=Number(body.sequenceVersion);
+   if(!keyPattern.test(key)||!Number.isSafeInteger(version)||version<1||!await db.prepare("SELECT id FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=?").bind(...scope,key,version).first())return json({error:"growth_sequence_not_found"},404);
+   config.sequenceKey=key;config.sequenceVersion=version;
+  }else if(kind==="url"){
+   try{config.url=normalizeGrowthAdminUrl(str(body.url,256))}catch{return json({error:"invalid_growth_admin_url"},400)}
+  }
+  const id=crypto.randomUUID();
+  const result=await db.prepare(`INSERT OR IGNORE INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).bind(id,...scope,actionKey,label,kind,JSON.stringify(config),now()).run();
+  if(!Number(result.meta.changes||0))return json({error:"growth_action_key_conflict"},409);
+  return json({id},201);
+ }
+ if(path[4]==="welcome"&&path.length===5&&request.method==="PATCH"){
+  const body=await request.json<any>().catch(()=>null),mode=body?.mode as GrowthMode,keys=body?.actionKeys;
+  if(!validId(body?.contentId)||!["reply","callback","deep_link"].includes(mode)||!Array.isArray(keys)||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length)return json({error:"invalid_growth_welcome"},400);
+  const content=await db.prepare("SELECT id,kind,text,telegram_file_id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,body.contentId,row.verified_bot_id??"").first<any>();
+  if(!content)return json({error:"growth_content_not_found"},404);
+  const actions: {key:string;label:string;url?:string}[]=[];
+  for(const key of keys){
+   const action=await db.prepare("SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=?").bind(...scope,key).first<any>();
+   if(!action)return json({error:"growth_action_not_found"},404);
+   let url:string|undefined; if(action.kind==="url"){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}}
+   actions.push({key:action.action_key,label:action.label,url});
+  }
+  const fallback=str(body.fallbackText,4096);
+  try{const markup=actions.length?growthActionMarkup(mode,row.verified_bot_username||"ExampleBot",actions):undefined;
+    growthTelegramPayload("123",{kind:content.kind,text:content.text,fileId:content.telegram_file_id},markup);
+  }catch{return json({error:"invalid_growth_welcome"},400)}
+  await db.prepare("UPDATE growth_campaign_settings SET welcome_content_id=?,welcome_mode=?,welcome_action_keys_json=?,fallback_text=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=?")
+   .bind(content.id,mode,JSON.stringify(keys),fallback,now(),...scope).run();
+  await audit(db,session,"growth.welcome.updated",row.id);
+  return json({ok:true});
+ }
+ return json({error:"growth_action_unavailable"},404);
+}

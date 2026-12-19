@@ -1,6 +1,8 @@
+import { processGrowthEvidenceRetention } from "./growth/retention";
+import { handleGrowthOperatorApi } from "./growth/policy";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
+import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueGrowthJoins, processDueGrowthDeliveries, processDueGrowthVipReviews, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
 import { finishOperatorOidc, startOperatorOidc } from "./operator-oidc";
 import { renderCustomerPortal, renderOperatorPortal } from "./ui";
 import { customerUsageProjection } from "./billing/metering";
@@ -33,6 +35,8 @@ interface Env {
   };
   MEDIA: R2Bucket;
   MKETY_ASSIST_SECRET_ENCRYPTION_KEY: string;
+  MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE?: string;
+  MKETY_ASSIST_GROWTH_SENDS_PER_TICK?: string;
   HOSTED_SUFFIX: string;
   PORTAL_CNAME_TARGET: string;
   ROUTING_ORIGIN: string;
@@ -171,6 +175,8 @@ export default {
     await Promise.all([
       processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); }),
       processDueReminders(env),
+      processActiveGrowthCron(env).catch(() => { console.error("growth scheduler gate failed"); }),
+      ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthEvidenceRetention(env.DB,env.MEDIA).catch(()=>{console.error("growth evidence retention failed");})]:[]),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),
@@ -184,6 +190,16 @@ export default {
     else await processReplyQueue(batch, env, ctx);
   },
 };
+
+// A disabled/unconfigured installation pays for only one indexed empty probe per tick.
+async function processActiveGrowthCron(env:Env){
+  if(!await env.DB.prepare("SELECT id FROM growth_campaigns WHERE status='active' LIMIT 1").first())return;
+  await Promise.all([
+    processDueGrowthJoins(env).catch(() => { console.error("growth join recovery failed"); }),
+    processDueGrowthDeliveries(env).catch(() => { console.error("growth delivery scheduler failed"); }),
+    processDueGrowthVipReviews(env).catch(() => { console.error("growth VIP review recovery failed"); }),
+  ]);
+}
 
 function requireDeployProbe(request: Request, env: Env) {
   const expected = String(env.MKETY_ASSIST_DEPLOY_PROBE_SECRET || "");
@@ -683,6 +699,9 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     if (url.pathname.startsWith("/api/ops/")) return json({ error: "unauthorized" }, 401);
     return operatorLoginPage();
   }
+
+  const growthOperatorResponse = await handleGrowthOperatorApi(request, env.DB, operator.operatorUserId);
+  if (growthOperatorResponse) return growthOperatorResponse;
 
   if (url.pathname === "/api/ops/payment/verify" && request.method === "POST") {
     const body = await readJson(request);

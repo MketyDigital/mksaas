@@ -46,3 +46,20 @@ jobs:
               wrangler.jsonc > wrangler.ci.jsonc
           npx wrangler d1 migrations apply DB --local --config wrangler.ci.jsonc
           npx wrangler deploy --dry-run --outdir /tmp/mkety-assist-dry --config wrangler.ci.jsonc
+
+  growth-stress:
+    name: Growth 10,000-contact synthetic stress
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Large-audience mocked transport and SQLite measurement
+        working-directory: customer-apps/assist
+        env:
+          MKETY_ASSIST_GROWTH_STRESS: '1'
+        run: node --experimental-strip-types --test --test-name-pattern='10,000-contact synthetic broadcast' scripts/growth-delivery.test.mjs

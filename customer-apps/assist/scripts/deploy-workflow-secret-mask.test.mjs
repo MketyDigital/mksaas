@@ -19,3 +19,15 @@ test("derived Telegram webhook secret is rotated per run and masked before expor
   assert.match(body, /echo "::add-mask::\$safe_secret"/);
   assert.ok(body.indexOf("::add-mask::") < body.indexOf("GITHUB_ENV"), "mask is registered before the secret reaches later steps");
 });
+
+test("Growth first-install recovery point and disabled-state checks gate deployment",()=>{
+ const pre=workflow.indexOf("- name: Record first Growth migration recovery bookmark"),apply=workflow.indexOf("- name: Apply Assist D1 migrations"),post=workflow.indexOf("- name: Verify Growth is disabled on initial migration"),deploy=workflow.indexOf("run: npx wrangler deploy --config wrangler.deploy.jsonc");
+ assert.ok(pre>=0&&pre<apply&&apply<post&&post<deploy);
+ assert.match(workflow.slice(pre,apply),/wrangler d1 time-travel info DB/);
+ assert.match(workflow.slice(pre,apply),/refusing first Growth migration/);
+ assert.match(workflow.slice(post,deploy),/first_install == 'true'/);
+ assert.match(workflow.slice(post,deploy),/growth_campaigns_enabled<>0/);
+ assert.match(workflow.slice(post,deploy),/growth_assistant_policies WHERE enabled<>0/);
+ assert.match(workflow.slice(post,deploy),/growth_campaigns WHERE status='active'/);
+ assert.ok(!workflow.includes("wrangler d1 time-travel restore"));
+});

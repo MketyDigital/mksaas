@@ -1,0 +1,110 @@
+/** Deterministic Telegram growth primitives. No network, AI, billing or storage effects. */
+export type GrowthMode = "reply" | "callback" | "deep_link";
+export type GrowthAction = { key: string; label: string; url?: string };
+export type GrowthAudience = "all" | "non_vip" | "vip";
+export type GrowthReachability = "unknown" | "temporary" | "eligible" | "blocked";
+
+const ACTION_KEY = /^[A-Za-z0-9_-]{1,48}$/;
+const BOT_USERNAME = /^[A-Za-z0-9_]{5,32}$/;
+
+function validAction(action: GrowthAction) {
+  if (!ACTION_KEY.test(action.key) || !action.label.trim() || action.label.length > 120) {
+    throw new Error("invalid_growth_action");
+  }
+  if(action.url)normalizeGrowthAdminUrl(action.url);
+}
+
+export function growthStartLink(botUsername: string, actionKey: string): string {
+  if (!BOT_USERNAME.test(botUsername) || !ACTION_KEY.test(actionKey)) throw new Error("invalid_growth_link");
+  return `https://t.me/${botUsername}?start=g_${actionKey}`;
+}
+
+export function growthActionMarkup(mode: GrowthMode, botUsername: string, actions: GrowthAction[]) {
+  if (actions.length < 1 || actions.length > 8) throw new Error("invalid_growth_action_count");
+  const labels = new Set<string>();
+  const keys = new Set<string>();
+  for (const action of actions) {
+    validAction(action);
+    if (labels.has(action.label) || keys.has(action.key)) throw new Error("duplicate_growth_action");
+    labels.add(action.label);
+    keys.add(action.key);
+  }
+  if (mode === "reply") {
+    return { keyboard: actions.map(({label}) => [{text:label}]), resize_keyboard:true, one_time_keyboard:true };
+  }
+  if (mode === "callback") {
+    return { inline_keyboard: actions.map(({key,label,url}) => [url?{text:label,url:normalizeGrowthAdminUrl(url)}:{text:label,callback_data:`gr:${key}`}]) };
+  }
+  if (mode === "deep_link") {
+    return { inline_keyboard: actions.map(({key,label,url}) => [{text:label,url:url?normalizeGrowthAdminUrl(url):growthStartLink(botUsername,key)}]) };
+  }
+  throw new Error("invalid_growth_mode");
+}
+
+export function growthStartAction(text: string): string | null {
+  const match = /^\/start g_([A-Za-z0-9_-]{1,48})$/.exec(text.trim());
+  return match?.[1] ?? null;
+}
+
+export function growthCallbackAction(data: string): string | null {
+  return /^gr:([A-Za-z0-9_-]{1,48})$/.exec(data)?.[1] ?? null;
+}
+
+/** URL-only button: never implies bot start. Business link only prefills a draft. */
+export function normalizeGrowthAdminUrl(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.hostname !== "t.me" || url.port || url.username || url.password || url.hash ||
+      url.search || !/^\/(?:[A-Za-z][A-Za-z0-9_]{4,31}|m\/[A-Za-z0-9_-]{1,128})$/.test(url.pathname)) {
+    throw new Error("invalid_growth_admin_url");
+  }
+  return url.toString();
+}
+
+/** Temporary chat access is never evidence of durable permission. */
+export function welcomeWindowOpen(requestedAt: number, now: number, approvalProcessed: boolean): boolean {
+  return Number.isSafeInteger(requestedAt) && Number.isSafeInteger(now) &&
+    requestedAt >= 0 && now >= requestedAt && now - requestedAt < 300 && !approvalProcessed;
+}
+
+export function growthReachabilityAfter(current: GrowthReachability, event: "join_request" | "callback" | "private_message" | "blocked" | "unblocked"): GrowthReachability {
+  if (event === "blocked") return "blocked";
+  if (event === "unblocked") return "unknown"; // require confirmed private messaging access again
+  if (event === "private_message") return "eligible";
+  if (event === "join_request" && current === "unknown") return "temporary";
+  return current;
+}
+
+export function growthDeliveryEligible(input: {
+  campaignActive: boolean;
+  paused: boolean;
+  consent: "unknown" | "granted" | "withdrawn";
+  reachability: GrowthReachability;
+  privateChatId: string | null;
+  vipMembership: "unknown" | "requested" | "joined" | "left" | "not_member";
+  verification: "none" | "pending" | "granted" | "rejected";
+  audience: GrowthAudience;
+}): boolean {
+  if (!input.campaignActive || input.paused || input.consent !== "granted" ||
+      input.reachability !== "eligible" || !input.privateChatId) return false;
+  if (input.verification === "pending") return false;
+  if (input.audience === "vip") return input.vipMembership === "joined";
+  if (input.audience === "non_vip") return input.verification !== "granted" &&
+    ["not_member","left","requested"].includes(input.vipMembership);
+  return input.audience === "all";
+}
+
+export type GrowthContent = { kind:"text"|"photo"|"video"; text:string; fileId?:string; entities?:unknown[] };
+
+/** Builds a payload for the selected bot; no getFile, R2 or inference. */
+export function growthTelegramPayload(chatId: string, content: GrowthContent, markup?: Record<string, unknown>) {
+  if (!/^-?\d{1,20}$/.test(chatId)) throw new Error("invalid_growth_chat");
+  const base = {chat_id:chatId,...(markup ? {reply_markup:markup} : {})};
+  if (content.kind === "text") {
+    if (!content.text.trim() || content.text.length > 4096) throw new Error("invalid_growth_text");
+    return {method:"sendMessage",body:{...base,text:content.text,...(content.entities ? {entities:content.entities} : {})}};
+  }
+  if (content.kind !== "photo" && content.kind !== "video") throw new Error("invalid_growth_content_kind");
+  if (!content.fileId || content.text.length > 1024) throw new Error("invalid_growth_media");
+  return {method:content.kind === "photo" ? "sendPhoto" : "sendVideo",body:{...base,
+    [content.kind]:content.fileId,caption:content.text,...(content.entities ? {caption_entities:content.entities} : {})}};
+}
