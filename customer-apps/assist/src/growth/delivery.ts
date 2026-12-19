@@ -81,7 +81,8 @@ async function finish(db:D1Database,row:any,at:number,status:string,error:string
 function eligible(row:any){
  return growthDeliveryEligible({campaignActive:true,paused:false,consent:row.consent_state,reachability:row.reachability,privateChatId:row.private_chat_id,vipMembership:row.vip_membership,verification:row.verification,audience:row.audience as GrowthAudience});
 }
-async function sendOne(db:D1Database,id:string,deps:Deps):Promise<boolean>{
+type DeliveryTickBudget={reserved:number;exhausted:boolean};
+async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTickBudget):Promise<boolean>{
  const clock=deps.now??seconds,call=deps.call??growthTelegramCall,at=clock();
  let row=await loadDelivery(db,id);if(!row||row.status!=="scheduled"||row.due_at>at)return false;
  const claimed=await db.prepare("UPDATE growth_deliveries SET status='processing',claimed_at=?,updated_at=? WHERE id=? AND status='scheduled' AND due_at<=? RETURNING claimed_at").bind(at,at,id,at).first<any>();
@@ -106,8 +107,11 @@ async function sendOne(db:D1Database,id:string,deps:Deps):Promise<boolean>{
   await finish(db,row,clock(),"suppressed","recipient_or_automation_ineligible");return true;
  }
  if(!await reserveGrowthSend(db,row.verified_bot_id,clock())){
+  tickBudget.exhausted=true;
   await finish(db,row,clock(),"scheduled","growth_rate_budget",null,clock()+60);return false;
  }
+ tickBudget.reserved++;
+ if(tickBudget.reserved>=MAX_BOT_PER_MINUTE)tickBudget.exhausted=true;
  let payload;try{payload=growthTelegramPayload(String(row.private_chat_id),{kind:row.kind,text:row.text,fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")},await actionMarkup(db,{...row,welcome_mode:row.action_mode,welcome_action_keys_json:row.action_keys_json}))}
  catch{await finish(db,row,clock(),"failed","invalid_content");return true}
  const increment=await db.prepare("UPDATE growth_deliveries SET attempts=attempts+1 WHERE id=? AND status='processing' AND claimed_at=? AND attempts<? RETURNING attempts").bind(id,row.claimed_at,MAX_ATTEMPTS).first<any>();
@@ -121,6 +125,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps):Promise<boolean>{
  const response=await call(token,payload.method,payload.body),outcome=growthTelegramOutcome(response),done=clock();
  if(outcome==="sent")await finish(db,row,done,"sent",null,response.result?.message_id==null?null:String(response.result.message_id));
  else if(outcome==="retry"){
+  tickBudget.exhausted=true;
   const retryAt=done+growthRetrySeconds(response);
   await db.prepare("UPDATE growth_bot_send_budget SET blocked_until=MAX(blocked_until,?) WHERE bot_id=?").bind(retryAt,row.verified_bot_id).run();
   await finish(db,row,done,Number(increment.attempts)<MAX_ATTEMPTS?"scheduled":"failed","telegram_rate_limited",null,retryAt);
@@ -137,12 +142,25 @@ export async function processGrowthDeliveries(db:D1Database,deps:Deps){
  await advanceSequences(db,now);
  await materializeSequences(db,now);
  await expandBroadcasts(db,now);
- const rows=await db.prepare(`SELECT d.id FROM growth_deliveries d ${active("d")}
+ // The persisted budget gates candidate selection before token lookup or membership calls.
+ // The atomic reservation remains authoritative under concurrent cron/VIP delivery.
+ const rows=await db.prepare(`SELECT d.id,s.verified_bot_id,COALESCE(b.sends,0) AS window_sends,b.window_start
+ FROM growth_deliveries d ${active("d")}
+ LEFT JOIN growth_bot_send_budget b ON b.bot_id=s.verified_bot_id
  WHERE d.status='scheduled' AND d.due_at<=?
+ AND (b.bot_id IS NULL OR (b.blocked_until<=? AND (b.window_start<? OR b.sends<?)))
  AND (d.broadcast_id IS NULL OR EXISTS(SELECT 1 FROM growth_broadcasts b WHERE b.id=d.broadcast_id AND b.status IN ('scheduled','processing')))
  AND (d.enrollment_id IS NULL OR EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.status='active' AND e.next_step=d.step_number))
- ORDER BY d.due_at,d.id LIMIT 20`).bind(now).all<any>();
+ ORDER BY d.due_at,d.id LIMIT 20`).bind(now,now,Math.floor(now/60)*60,MAX_BOT_PER_MINUTE).all<any>();
  let processed=0;
- for(const row of rows.results??[]){if(processed>=MAX_SENDS_PER_TICK)break;if(await sendOne(db,row.id,deps).catch(()=>false))processed++}
+ const perBot=new Map<string,DeliveryTickBudget>();
+ for(const row of rows.results??[]){
+  if(processed>=MAX_SENDS_PER_TICK)break;
+  const bot=String(row.verified_bot_id);
+  let budget=perBot.get(bot);
+  if(!budget){budget={reserved:Number(row.window_start)===Math.floor(now/60)*60?Number(row.window_sends):0,exhausted:false};perBot.set(bot,budget)}
+  if(budget.exhausted||budget.reserved>=MAX_BOT_PER_MINUTE)continue;
+  if(await sendOne(db,row.id,deps,budget).catch(()=>false))processed++;
+ }
  await db.prepare("UPDATE growth_deliveries SET status='suppressed',last_error='broadcast_cancelled',updated_at=? WHERE id IN (SELECT d.id FROM growth_deliveries d JOIN growth_broadcasts b ON b.id=d.broadcast_id WHERE d.status='scheduled' AND b.status='cancelled' LIMIT 20) AND status='scheduled'").bind(now).run();
 }

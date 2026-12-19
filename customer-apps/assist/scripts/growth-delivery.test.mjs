@@ -152,3 +152,19 @@ test("429 cooldown is respected and revocation immediately before send suppresse
  assert.equal(sends,0);assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");db.close();
  }
 });
+
+test("saturated bot budget avoids redundant token retrieval, membership checks and delivery claims",async()=>{
+ const {db,adapter}=await fixture();
+ for(let i=0;i<19;i++)db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES (?,'c','a','g',?,?,'eligible','granted',1,1)").run("budget"+String(i).padStart(2,"0"),String(20000+i),String(20000+i));
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('budget','c','a','g','content','non_vip',1,'scheduled',1)");
+ let tokens=0,members=0,sends=0,at=1200;
+ const deps={now:()=>at,getToken:async()=>{tokens++;return "token"},canDeliver:async()=>true,call:async(_t,m)=>{if(m==="getChatMember"){members++;return {ok:true,result:{status:"left"}}}sends++;return {ok:true,result:{message_id:sends}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual([tokens,members,sends],[4,4,4]);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries WHERE status='scheduled' AND attempts=0 AND last_error IS NULL").get().n,16);
+ await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual([tokens,members,sends],[4,4,4]);
+ at+=60;await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual([tokens,members,sends],[8,8,8]);
+ db.close();
+});
