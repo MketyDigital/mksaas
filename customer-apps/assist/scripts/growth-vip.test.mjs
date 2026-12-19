@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { normalizeVipMethod } from "../src/growth/vip-config.ts";
+import { normalizeVipMethod, handleGrowthVipApi } from "../src/growth/vip-config.ts";
 import { beginGrowthVipApplication,handleGrowthVipEvidence,parseVipEvidence } from "../src/growth/vip.ts";
 import { decideHumanApproval } from "../src/human-approvals.ts";
 
@@ -17,12 +17,13 @@ async function fixture(){
  CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c','a','telegram','active','123');
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  INSERT INTO conversations VALUES ('conv','c','a','telegram','456',NULL),('wrong','c','a','telegram','789',NULL);
+ CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);
  CREATE TABLE messages(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,role TEXT,content TEXT,created_at INTEGER);
  `);
  const migration=async name=>db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  await migration("0037_human_approvals.sql");
  db.exec("ALTER TABLE human_approval_requests ADD COLUMN proposed_response TEXT; ALTER TABLE human_approval_audit ADD COLUMN actor_telegram_user_id TEXT; ALTER TABLE human_approval_audit ADD COLUMN destination_id TEXT;");
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql"])await migration(name);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0075_growth_evidence_purge.sql"])await migration(name);
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,vip_invite_url,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222','https://t.me/+example',1,1);
@@ -107,5 +108,29 @@ test("verified applicant receives only a bot-managed protected link, once",async
  assert.equal(calls[0][1].chat_id,"456");
  assert.equal(calls[0][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/+example");
  assert.equal(db.prepare("SELECT invite_status FROM growth_vip_applications").get().invite_status,"sent");
+ db.close();
+});
+
+test("owner evidence purge hides and retries storage deletion without revoking an audited approval",async()=>{
+ const {db,adapter}=await fixture(),app=await apply(db,adapter,[]);
+ const owner={customerId:"c",userId:"reviewer",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active"};
+ const key="growth-evidence/c/a/"+app.id+".jpg",path=["api","growth","campaigns","g","vip-applications",app.id,"evidence"];
+ let fail=true,deleted=[];
+ const media={delete:async k=>{deleted.push(k);if(fail)throw Error("R2 unavailable")},get:async()=>{throw Error("purge must hide evidence")}};
+ const invoke=(session=owner,method="DELETE")=>handleGrowthVipApi(new Request("https://example.test/evidence",{method,...(method==="DELETE"?{body:JSON.stringify({confirmed:true,reason:"Retention request"})}:{})}),adapter,session,row,path,media);
+ db.prepare("UPDATE growth_vip_applications SET evidence_r2_key=? WHERE id=?").run(key,app.id);
+ assert.equal((await invoke({...owner,role:"admin"})).status,403);
+ assert.equal((await invoke({...owner,customerId:"other"})).status,403);
+ assert.equal((await invoke()).status,409);
+ await decideHumanApproval(adapter,{customerId:"c",assistantId:"a",approvalId:app.approval_id,actorUserId:"reviewer",decision:"approved",decisionText:"Verified",now:1001});
+ assert.equal((await invoke()).status,503);
+ assert.equal(db.prepare("SELECT evidence_text FROM growth_vip_applications").get().evidence_text,null);
+ assert.equal((await invoke(owner,"GET")).status,404);
+ fail=false;assert.equal((await invoke()).status,200);assert.equal((await invoke()).status,200);
+ assert.deepEqual(deleted,[key,key]);
+ assert.equal(db.prepare("SELECT evidence_r2_key FROM growth_vip_applications").get().evidence_r2_key,null);
+ assert.equal(db.prepare("SELECT status FROM growth_vip_entitlements").get().status,"granted");
+ assert.equal(db.prepare("SELECT status FROM human_approval_requests").get().status,"approved");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events").get().n,2);
  db.close();
 });
