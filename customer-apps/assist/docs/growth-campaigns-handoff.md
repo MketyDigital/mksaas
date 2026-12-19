@@ -40,3 +40,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Delivery runtime checkpoint
 - Bounded sequence advancement and cursor-based broadcast expansion, per-bot D1 rate budget (4/min/bot, 10 processed/tick pilot), Telegram 429 cooldown/retry, durable delivery claim and terminal ambiguous outcome, targeted VIP membership refresh, existing sender/handoff/automation/opt-out controls. Wired to existing cron with independent error containment. No active campaign API. Tests and resource measurements pending. Review query plans, cancellation races, existing-contact backfill and no-op cost before rollout.
+
+## Schedule UI and delivery tests
+- Added multi-step immutable sequence composer, scheduled broadcast and cancellation, recent outcomes and contact consent controls. Added SQLite/mocked Telegram tests for sequence advancement, broadcast cursor, ambiguous outcomes, VIP exclusions and per-bot budget. Exact-head tests pending. No activation yet. The UI is intentionally basic; action editor for sequence selection, contact pagination/backfill and retention still require work.
