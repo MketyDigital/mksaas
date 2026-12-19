@@ -6,6 +6,10 @@ Status: implementation branch only; no production release authorized by this che
 
 Use an isolated Assist deployment/test D1 database (same migration chain), separate bot, private general and VIP channels, private content studio, disposable consenting accounts. Do not paste tokens or screenshots containing personal information into issues, logs or handoff. Keep the bot's token in the existing secret facility. Provide synthetic screenshots only. Existing production Worker, queue, database, DO, KV and R2 bindings must not be changed for acceptance. No new production resource is required.
 
+## Disposable Telegram preflight
+
+Run the read-only check before connecting the isolated bot, then again with GROWTH_REQUIRE_WEBHOOK=1 after connection. Use a newly created test-only bot and three private disposable channels; do not reuse any customer bot or channel. Set GROWTH_DISPOSABLE_CONFIRMED=yes, GROWTH_TEST_BOT_ID, GROWTH_TEST_GENERAL_CHAT, GROWTH_TEST_VIP_CHAT, GROWTH_TEST_STUDIO_CHAT and GROWTH_TEST_WEBHOOK_URL to the exact isolated HTTPS /api/telegram/<assistant-id> endpoint. Inject GROWTH_TEST_BOT_TOKEN from a local secret store (never commit, print or share it in a PR). From Assist: `node scripts/growth-telegram-preflight.mjs`. It uses only getMe, getWebhookInfo, getChat and getChatMember, refuses known production Assist hosts and any unexpected existing webhook, and outputs sanitized permission checks. A passing preflight is not a live join or send test. Continue with the manual client matrix below.
+
 ## Automated gate
 
 - Exact-head Mkety Assist CI: type-check, unit/integration tests, local D1 migration chain, security/production acceptance contracts and Wrangler dry-run as configured. Require both verify and Growth 10,000-contact synthetic stress jobs. The large case runs separately (30-minute ceiling), not inside the normal ten-minute job. To reproduce locally: `MKETY_ASSIST_GROWTH_STRESS=1 node --experimental-strip-types --test --test-name-pattern='10,000-contact synthetic broadcast' scripts/growth-delivery.test.mjs` from Assist.

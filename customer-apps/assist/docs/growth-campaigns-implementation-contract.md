@@ -49,7 +49,8 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 - [x] VIP UI, menus, fast join intake, opt-out and reconnect hardening, bot-first and guarded activation/pause (0070–0072).
 - [x] Bounded audience pagination, explicit existing-contact enrollment and capped on-demand summary (0073).
 - [x] Optional inline action buttons on scheduled sequence/broadcast messages (0074).
-- [ ] Complete retention policy, representative resource measurements and delivery race hardening; live secretary/Telegram acceptance.
+- [x] Owner opt-in retention, holds and durable cleanup retry (0075/0077), delivery fairness and bounded tuning (0076 and deployment variables), bot replacement race regression.
+- [ ] Representative actual Cloudflare resource measurements and live secretary/Telegram acceptance (read-only disposable preflight provided).
 - [ ] Execute full regression and real Telegram acceptance; production release gates.
 
 ### General invitation compatibility
