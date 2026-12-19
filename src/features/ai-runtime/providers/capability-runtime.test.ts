@@ -110,6 +110,23 @@ it('persists speech bytes through scoped storage and returns only an artifact id
   expect(result.output).toEqual({ capability: 'speech-synthesis', artifactIds: ['artifact-a'] });
 });
 
+it('uses the explicit standard speech meter only after successful audio output', async () => {
+  const speechRoute = { ...route, capability: 'speech-synthesis' as const, provider: 'azure-speech' };
+  const audio = new TextEncoder().encode('RIFF0000WAVEfixture');
+  const store = jest.fn().mockResolvedValue('artifact-a');
+  const fetcher = jest.fn(async () => new Response(audio, { headers: { 'content-type': 'audio/wav' } }));
+  const adapter = createMediaCapability(speechRoute, { kind: 'speech-synthesis', region: 'westus2',
+    apiKey: 'fixture', voices: ['en-US-TestNeural'], metering: 'standard-ascii-v1' }, store, fetcher);
+  const work = { capability: 'speech-synthesis' as const, scope: request.scope, text: 'Hello world!',
+    locale: 'en-US', voice: 'en-US-TestNeural', format: 'wav' as const };
+  await expect(adapter.execute({ ...work, text: '<hello>' }, signal)).rejects.toThrow('profile');
+  expect(fetcher).not.toHaveBeenCalled();
+  await expect(adapter.execute(work, signal)).resolves.toMatchObject({ receipt: { usage: {
+    status: 'reported', units: [{ meter: 'speech-characters', quantity: '12' }],
+  } } });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it('rejects invalid image bytes before writing a private artifact', async () => {
   const imageRoute = { ...route, capability: 'image' as const, provider: 'azure-openai' };
   const store = jest.fn().mockResolvedValue('image-a');

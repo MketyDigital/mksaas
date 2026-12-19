@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { normalizeCapabilityPrice } from '@/features/product-contracts/server/capability-accounting';
 import type { Database } from '@/shared/db';
 import { studioSpeechRoutes } from '@/shared/db/schema';
-import { standardSpeechCharacters } from '../providers/speech-metering';
+import { standardSpeechCharacters, wholeSecondPcmWav } from '../providers/speech-metering';
 import type { CapabilityRoute, SharedCapabilityRequest } from '../providers/capability-contracts';
 import type { createStudioPrivateMedia } from './studio-private-media';
 
@@ -73,14 +73,20 @@ export function createStudioSpeechRegistry(database: Database, storage?: ReturnT
         quantity = standardSpeechCharacters(request.text);
         if (quantity > policy.maxCharacters || request.voice !== policy.voice || request.locale !== policy.locale) throw new Error('Speech request exceeds approved profile.');
       } else if (policy.capability === 'transcription' && request.capability === 'transcription') {
-        quantity = policy.maxSeconds;
+        // Studio runtime authorizes the source before route selection. Measure
+        // the immutable local WAV before admission; never reserve for an unknown file.
+        const signal = AbortSignal.timeout(10_000);
+        const artifact = await storage.content.resolve(scope, request.artifactId, signal);
+        if (artifact.contentType !== 'audio/wav' || artifact.byteLength > 12_000_000) throw new Error('Approved PCM WAV unavailable.');
+        quantity = wholeSecondPcmWav(await storage.content.read(artifact, artifact.byteLength, signal));
+        if (quantity > policy.maxSeconds) throw new Error('Speech request exceeds approved duration.');
       } else return null;
       const selected = price(row, policy, scope.projectId, quantity);
       const route: CapabilityRoute = { id: row.id, provider: selected.provider, deployment: selected.deployment,
         version: selected.version, capability: policy.capability, allowedProducts: ['studio'], enabled: true, billingClass: 'azure-direct' };
       const adapter = policy.capability === 'speech-synthesis'
         ? storage.media(route, { kind: 'speech-synthesis', region: policy.region, apiKey, voices: [policy.voice], metering: policy.profile })
-        : storage.transcription(route, { endpoint: `https://${policy.resource}.cognitiveservices.azure.com`, apiKey, metering: policy.profile, maxSeconds: policy.maxSeconds });
+        : storage.transcription(route, { endpoint: `https://${policy.resource}.cognitiveservices.azure.com`, apiKey, metering: policy.profile, maxSeconds: quantity });
       return { adapter, price: selected, async beforeDispatch() {
         const [current] = await database.select().from(studioSpeechRoutes).where(and(eq(studioSpeechRoutes.id, row.id),
           eq(studioSpeechRoutes.enabled, true))).limit(1);

@@ -360,6 +360,15 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
             <p className="mt-4 text-sm text-muted-foreground">
               Review all agreement grants, legal retention, job references and storage lifecycle before approving deletion.
             </p>
+            {process.env.MKETY_STUDIO_RETIREMENT_REVIEW_ENABLED === 'true' ? (
+              <form action={reviewStudioRetirement.bind(null, tenant)} className="mt-4 space-y-2 rounded-xl border p-4">
+                <label className="block text-sm font-medium">Explicit generated-media retirement review JSON
+                  <textarea name="review" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={6} maxLength={6000} required />
+                </label>
+                <p className="text-sm text-muted-foreground">Exact tenantId, projectId, artifactId, revisionId, contractId, sha256, account, container, evidenceRef and legalAndDependencyReviewComplete: true required. Retirement stops reads but does not delete stored bytes.</p>
+                <ConfirmSubmitButton confirmMessage="Retire only this reviewed expired generated revision?">Approve retirement</ConfirmSubmitButton>
+              </form>
+            ) : null}
           </CardContent>
         </Card>
       ) : null}
