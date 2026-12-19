@@ -448,3 +448,8 @@ First [portable workflow](https://github.com/MketyDigital/mksaas/actions/runs/50
 ### P1.05 telemetry and recovery — 2026-12-19
 
 Head 142005b passed main CI 50477392389, portable OCI/worker 50477392267, migration, SDK, Workspace, Core, Vinext and isolated candidate; Content DB cancelled. Add Ops-only aggregate job-state/due-delivery/expired-lease/reconciliation counts, no payloads or mutation. Extend isolated OCI smoke with CPU/memory sample, database outage recovery and immutable image recreation retaining a fixture marker and disabled Studio route. This is same-image recovery, not cross-version rollback. Exact-head CI, cross-version rollback, live resource allocation and supplier reconciliation remain open. No production changes. P1.05 IN_PROGRESS, 12/27.
+
+
+### P1.05 cross-version recovery candidate — 2026-12-19
+
+Exact d2143ca passed CI 50504580414, portable 50504580423, Content DB 50504580378, migration, SDK, Workspace/Core/Vinext and candidate. Extend portable CI to build earlier source 97bbbf2 with corrected Dockerfile (original dependency-layer defect), verify distinct image IDs, candidate-to-previous-to-candidate health and disabled route, and preserve fixture marker plus actual migration 0065 policy row. No down migration, registry or cloud deploy. This is narrow offline compatibility evidence, not full schema/query or live slot rollback. Pending exact-head CI. P1.05 remains IN_PROGRESS, 12/27; live supplier reconciliation and allocation evidence remain open.

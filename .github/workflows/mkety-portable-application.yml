@@ -11,15 +11,22 @@ concurrency:
 jobs:
   node-oci:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Build native OCI image without production secrets
         run: docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:smoke .
+      - uses: actions/checkout@v4
+        with:
+          ref: 97bbbf27cafaf3482efbc64f18d435a43067b8b0
+          path: rollback-baseline
+          persist-credentials: false
+      - name: Build previous portable revision
+        run: docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:previous rollback-baseline
       - name: Verify disposable application and database
-        run: sh ops/portable-app/smoke.sh mkety-portable-app:smoke
+        run: sh ops/portable-app/smoke.sh mkety-portable-app:smoke mkety-portable-app:previous
       - name: Record local image identity
         run: docker image inspect mkety-portable-app:smoke --format '{{.Id}} {{.Config.User}}'
   isolated-shared-job-package:

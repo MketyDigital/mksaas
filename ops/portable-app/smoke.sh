@@ -3,7 +3,8 @@
 # a deployed database. No container registry, cloud login, migration or push.
 set -eu
 image="${1:-mkety-portable-app:smoke}"
-suffix="$$"
+previous="${2:-}"
+suffix="$"
 network="mkety-oci-smoke-$suffix"
 db="mkety-oci-db-$suffix"
 app="mkety-oci-app-$suffix"
@@ -59,3 +60,22 @@ wait_healthy
 test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT marker FROM rollback_fixture')" = retained
 docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/studio/images",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>{if(r.status!==404)process.exit(1)}).catch(()=>process.exit(1))'
 echo "Portable app: health, isolation, resource sample and immutable image restart with retained fixture passed."
+if [ -n "$previous" ]; then
+  previous_id=$(docker image inspect "$previous" --format '{{.Id}}')
+  test "$previous_id" != "$accepted_image"
+  # Exercise a distinct, previously verified application revision against
+  # the same database, including the actual additive runtime control schema.
+  docker exec "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA saas_template'
+  docker exec -i "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 < src/shared/db/migrations/0065_shared_runtime_controls.sql
+  docker exec "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 -c "INSERT INTO saas_template.shared_runtime_controls (tenant_id,product,version,changed_at) VALUES ('00000000-0000-4000-8000-000000000001','studio',1,now())"
+  for revision in "$previous_id" "$accepted_image"; do
+    docker rm -f "$app" >/dev/null
+    image="$revision"
+    start_app
+    wait_healthy
+    docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/studio/images",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>{if(r.status!==404)process.exit(1)}).catch(()=>process.exit(1))'
+    test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT marker FROM rollback_fixture')" = retained
+    test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT version FROM saas_template.shared_runtime_controls')" = 1
+  done
+  echo "Distinct image rollback and forward recovery preserved fixture and additive policy row."
+fi
