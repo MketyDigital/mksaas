@@ -1,3 +1,4 @@
+import { handleGrowthOperatorApi } from "./growth/policy";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
@@ -683,6 +684,9 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     if (url.pathname.startsWith("/api/ops/")) return json({ error: "unauthorized" }, 401);
     return operatorLoginPage();
   }
+
+  const growthOperatorResponse = await handleGrowthOperatorApi(request, env.DB, operator.operatorUserId);
+  if (growthOperatorResponse) return growthOperatorResponse;
 
   if (url.pathname === "/api/ops/payment/verify" && request.method === "POST") {
     const body = await readJson(request);

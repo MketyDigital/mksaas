@@ -1,3 +1,4 @@
+import { handleGrowthPolicyApi } from "./growth/policy";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
 import { recoverDueReplyJobs } from "./queues/recovery";
@@ -86,6 +87,9 @@ export async function handleRuntimeApi(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
+
+  const growthPolicyResponse = await handleGrowthPolicyApi(request, env.DB, customer.customerId, session);
+  if (growthPolicyResponse) return growthPolicyResponse;
 
   if (url.pathname === "/api/raw-model-api" && request.method === "GET") {
     const settings = await env.DB.prepare(

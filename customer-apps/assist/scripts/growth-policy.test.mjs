@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { growthEnabled, handleGrowthPolicyApi, handleGrowthOperatorApi } from "../src/growth/policy.ts";
+
+async function fixture(){
+ const db=new DatabaseSync(":memory:");db.exec(`PRAGMA foreign_keys=ON;
+ CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT); INSERT INTO customers VALUES ('c1','active'),('c2','active');
+ CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT,name TEXT,status TEXT,created_at INTEGER); INSERT INTO assistants VALUES ('a1','c1','Test','active',1),('a2','c2','Other','active',1);
+ CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');
+ CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c1',1,1),('c2',1,1);
+ CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT); INSERT INTO assistant_channels VALUES ('c1','a1','telegram','active');
+ CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
+ CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);
+ `);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ return {db,adapter};
+}
+const patch=(path,body)=>new Request("https://example.test"+path,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+test("operator then owner opt-in, scoped and fail closed, revoke does not resume",async()=>{
+ const {db,adapter}=await fixture();
+ const owner={customerId:"c1",userId:"owner",role:"owner"};
+ const change=(session,assistantId,enabled)=>handleGrowthPolicyApi(patch("/api/growth-policy",{assistantId,enabled}),adapter,"c1",session);
+ const grant=enabled=>handleGrowthOperatorApi(patch("/api/ops/growth-entitlement",{customerId:"c1",enabled}),adapter,"ops");
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.equal((await change(owner,"a1",true)).status,403);
+ assert.equal((await grant(true)).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.equal((await change({...owner,role:"admin"},"a1",true)).status,403);
+ assert.equal((await change(owner,"a2",true)).status,404);
+ assert.equal((await change(owner,"a1",true)).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),true);
+ db.exec("INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c1','a1','Test','active','-1001','-1002',1,1)");
+ assert.equal((await grant(false)).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"paused");
+ assert.equal((await grant(true)).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.equal((await change(owner,"a1",true)).status,200);
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"paused");
+ assert.equal((await change(owner,"a1",false)).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.throws(()=>db.exec("INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a2','c1',1,1)"));
+ assert.throws(()=>db.exec("INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('bad','c1','a2','Other','-1003','-1004',1,1)"));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events").get().n,6);
+ db.close();
+});
