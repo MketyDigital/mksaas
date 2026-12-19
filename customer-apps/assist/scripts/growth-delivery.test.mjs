@@ -17,7 +17,7 @@ async function fixture(){
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -199,5 +199,31 @@ test("1,000-contact synthetic broadcast completes at bounded tuned limit with no
  assert.equal(recipients.size,1000);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries WHERE status='sent'").get().n,1000);
  assert.equal(db.prepare("SELECT status FROM growth_broadcasts WHERE id='bulk'").get().status,"completed");
+ db.close();
+});
+
+test("a large first campaign does not crowd a second bot out of the delivery window",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec(`INSERT INTO customers VALUES ('c2','active',0);
+ INSERT INTO assistants VALUES ('a2','c2','active',0);
+ INSERT INTO feature_policy(customer_id,telegram_enabled,updated_at,growth_campaigns_enabled) VALUES ('c2',1,1,1);
+ INSERT INTO assistant_channels VALUES ('c2','a2','telegram','active','999');
+ INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a2','c2',1,1);
+ INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('z','c2','a2','Small','active','-100333','-100444',1,1);
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,updated_at) VALUES ('z','c2','a2','999','SecondBot',1,1);
+ INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('csmall','c2','a2','z','text','Small',1);
+ INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES ('small','c2','a2','z','987','987','eligible','granted',1,1);
+ INSERT INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at) VALUES ('small-delivery','c2','a2','z','small','csmall','small',2,1,1);`);
+ for(let i=0;i<25;i++){
+  const id="large"+i,user=String(60000+i);
+  db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES (?,'c','a','g',?,?,'eligible','granted',1,1)").run(id,user,user);
+  db.prepare("INSERT INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at) VALUES (?,'c','a','g',?,'content',?,1,1,1)").run(id,id,id);
+ }
+ const sends=[];
+ const deps={now:()=>1200,getToken:async id=>id,canDeliver:async()=>true,call:async(token,m,b)=>{sends.push([token,b.chat_id]);return {ok:true,result:{message_id:sends.length}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(sends.filter(x=>x[0]==="a").length,4);
+ assert.deepEqual(sends.filter(x=>x[0]==="a2"),[["a2","987"]]);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries WHERE id='small-delivery'").get().status,"sent");
  db.close();
 });

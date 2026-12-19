@@ -153,25 +153,48 @@ export async function processGrowthDeliveries(db:D1Database,deps:Deps){
  await advanceSequences(db,now);
  await materializeSequences(db,now);
  await expandBroadcasts(db,now);
- // The persisted budget gates candidate selection before token lookup or membership calls.
- // The atomic reservation remains authoritative under concurrent cron/VIP delivery.
- const rows=await db.prepare(`SELECT d.id,s.verified_bot_id,COALESCE(b.sends,0) AS window_sends,b.window_start
- FROM growth_deliveries d ${active("d")}
+ // Rotate among due campaigns rather than filling the entire candidate window with one bot.
+ const cursor=await db.prepare("SELECT last_campaign_id FROM growth_scheduler_cursor WHERE name='delivery'").first<{last_campaign_id:string}>();
+ const selectCampaigns=(after:string,limit:number)=>db.prepare(`SELECT g.id,g.customer_id,g.assistant_id,s.verified_bot_id,COALESCE(b.sends,0) AS window_sends,b.window_start
+ FROM growth_campaigns g
+ JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
+ JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+ JOIN growth_assistant_policies p ON p.customer_id=g.customer_id AND p.assistant_id=g.assistant_id AND p.enabled=1
+ JOIN feature_policy fp ON fp.customer_id=g.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
+ JOIN customers c ON c.id=g.customer_id AND c.status='active' AND c.automation_paused=0
+ JOIN assistants a ON a.id=g.assistant_id AND a.customer_id=g.customer_id AND a.status='active' AND a.automation_paused=0
  LEFT JOIN growth_bot_send_budget b ON b.bot_id=s.verified_bot_id
- WHERE d.status='scheduled' AND d.due_at<=?
+ WHERE g.status='active' AND g.id>?
  AND (b.bot_id IS NULL OR (b.blocked_until<=? AND (b.window_start<? OR b.sends<?)))
- AND (d.broadcast_id IS NULL OR EXISTS(SELECT 1 FROM growth_broadcasts b WHERE b.id=d.broadcast_id AND b.status IN ('scheduled','processing')))
- AND (d.enrollment_id IS NULL OR EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.status='active' AND e.next_step=d.step_number))
- ORDER BY d.due_at,d.id LIMIT 20`).bind(now,now,Math.floor(now/60)*60,limits.perBot).all<any>();
- let processed=0;
- const perBot=new Map<string,DeliveryTickBudget>();
- for(const row of rows.results??[]){
-  if(processed>=limits.perTick||Date.now()-started>=MAX_TICK_WALL_MS)break;
-  const bot=String(row.verified_bot_id);
-  let budget=perBot.get(bot);
-  if(!budget){budget={reserved:Number(row.window_start)===Math.floor(now/60)*60?Number(row.window_sends):0,exhausted:false,limit:limits.perBot};perBot.set(bot,budget)}
-  if(budget.exhausted||budget.reserved>=budget.limit)continue;
-  if(await sendOne(db,row.id,deps,budget).catch(()=>false))processed++;
+ AND EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=g.customer_id AND d.assistant_id=g.assistant_id AND d.campaign_id=g.id AND d.status='scheduled' AND d.due_at<=?
+ AND (d.broadcast_id IS NULL OR EXISTS(SELECT 1 FROM growth_broadcasts br WHERE br.id=d.broadcast_id AND br.status IN ('scheduled','processing')))
+ AND (d.enrollment_id IS NULL OR EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.status='active' AND e.next_step=d.step_number)))
+ ORDER BY g.id LIMIT ?`).bind(after,now,Math.floor(now/60)*60,limits.perBot,now,limit).all<any>();
+ const after=cursor?.last_campaign_id??"";
+ const first=await selectCampaigns(after,20),campaigns=first.results??[];
+ if(after&&campaigns.length<20){
+  const wrapped=await selectCampaigns("",20-campaigns.length);
+  for(const c of wrapped.results??[])if(c.id<=after)campaigns.push(c);
  }
+ let processed=0,lastVisited:string|null=null;
+ const perBot=new Map<string,DeliveryTickBudget>();
+ for(const campaign of campaigns){
+  if(processed>=limits.perTick||Date.now()-started>=MAX_TICK_WALL_MS)break;
+  lastVisited=String(campaign.id);
+  const bot=String(campaign.verified_bot_id);
+  let budget=perBot.get(bot);
+  if(!budget){budget={reserved:Number(campaign.window_start)===Math.floor(now/60)*60?Number(campaign.window_sends):0,exhausted:false,limit:limits.perBot};perBot.set(bot,budget)}
+  if(budget.exhausted||budget.reserved>=budget.limit)continue;
+  const rows=await db.prepare(`SELECT d.id FROM growth_deliveries d
+   WHERE d.customer_id=? AND d.assistant_id=? AND d.campaign_id=? AND d.status='scheduled' AND d.due_at<=?
+   AND (d.broadcast_id IS NULL OR EXISTS(SELECT 1 FROM growth_broadcasts br WHERE br.id=d.broadcast_id AND br.status IN ('scheduled','processing')))
+   AND (d.enrollment_id IS NULL OR EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.status='active' AND e.next_step=d.step_number))
+   ORDER BY d.due_at,d.id LIMIT ?`).bind(campaign.customer_id,campaign.assistant_id,campaign.id,now,Math.min(limits.perTick-processed,budget.limit-budget.reserved)).all<any>();
+  for(const row of rows.results??[]){
+   if(processed>=limits.perTick||budget.exhausted||budget.reserved>=budget.limit||Date.now()-started>=MAX_TICK_WALL_MS)break;
+   if(await sendOne(db,row.id,deps,budget).catch(()=>false))processed++;
+  }
+ }
+ if(lastVisited!==null)await db.prepare("INSERT INTO growth_scheduler_cursor(name,last_campaign_id) VALUES ('delivery',?) ON CONFLICT(name) DO UPDATE SET last_campaign_id=excluded.last_campaign_id").bind(lastVisited).run();
  await db.prepare("UPDATE growth_deliveries SET status='suppressed',last_error='broadcast_cancelled',updated_at=? WHERE id IN (SELECT d.id FROM growth_deliveries d JOIN growth_broadcasts b ON b.id=d.broadcast_id WHERE d.status='scheduled' AND b.status='cancelled' LIMIT 20) AND status='scheduled'").bind(now).run();
 }
