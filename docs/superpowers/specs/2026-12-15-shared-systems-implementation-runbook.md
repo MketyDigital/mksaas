@@ -453,3 +453,8 @@ Head 142005b passed main CI 50477392389, portable OCI/worker 50477392267, migrat
 ### P1.05 cross-version recovery candidate — 2026-12-19
 
 Exact d2143ca passed CI 50504580414, portable 50504580423, Content DB 50504580378, migration, SDK, Workspace/Core/Vinext and candidate. Extend portable CI to build earlier source 97bbbf2 with corrected Dockerfile (original dependency-layer defect), verify distinct image IDs, candidate-to-previous-to-candidate health and disabled route, and preserve fixture marker plus actual migration 0065 policy row. No down migration, registry or cloud deploy. This is narrow offline compatibility evidence, not full schema/query or live slot rollback. Pending exact-head CI. P1.05 remains IN_PROGRESS, 12/27; live supplier reconciliation and allocation evidence remain open.
+
+
+### P1.05 alert review and telemetry regressions — 2026-12-19
+
+Head 1b93402771a3ec0f72cd8f0f8a2c2f1e7c497009 has successful CodeQL run 50518263201 but no ordinary pull_request runs returned by Actions or combined status; do not infer rollback acceptance. Add migration 0066 with dedicated Ops-only first reviewed observation per policy version/status, server recomputation under exact policy row lock, version and status checks, duplicate-safe review, and immutable cost evidence distinct from supplier invoice. Operator must explicitly record a review; no external notification, monetary stop or dispatch policy change. Add PostgreSQL-compatible regressions for review and queue aggregate telemetry. No live policy, provider, customer or production changes. P1.05 remains IN_PROGRESS, 12/27; P2.01 remains pending exact-head verification.

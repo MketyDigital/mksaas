@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
-import { saveSharedRuntimeControl } from '@/features/ai-runtime/server/shared-runtime-control-operator';
+import { reviewSharedRuntimeAlert, saveSharedRuntimeControl } from '@/features/ai-runtime/server/shared-runtime-control-operator';
 import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
 import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
 import { createStudioSpeechConnections } from '@/features/ai-runtime/server/studio-speech-connections';
@@ -44,6 +44,7 @@ import { withRequestDatabase } from '@/shared/db/request';
 import { studioImageRoutes, studioLanguageRoutes, studioSpeechRoutes } from '@/shared/db/schema';
 import { formatProviderUsdMicros, readScopedCostAlerts, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
 import { readSharedJobTelemetry } from '@/shared/infrastructure/shared-job-telemetry';
+import { createSharedRuntimeAlertReviews } from '@/shared/infrastructure/shared-runtime-alert-reviews';
 import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -156,6 +157,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let runtimeControls = null;
   let runtimeControlHistory = null;
   let scopedCostAlerts = null;
+  let alertReviews = null;
   let sharedJobTelemetry = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
@@ -210,6 +212,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
     ]);
     sharedJobTelemetry = await withAdminTimeout(readSharedJobTelemetry(db), null);
     if (runtimeControls !== null) scopedCostAlerts = await withAdminTimeout(readScopedCostAlerts(db, runtimeControls), null);
+    alertReviews = await withAdminTimeout(createSharedRuntimeAlertReviews(db).list(), null);
   }
 
   if (isMediaConnector) {
@@ -383,6 +386,20 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
                   <p>{alert.tenantId} · {alert.product} · {alert.status}</p>
                   <p>Settled {formatProviderUsdMicros(alert.settledUsdMicros)} · Held {formatProviderUsdMicros(alert.heldUsdMicros)} · Threshold {formatProviderUsdMicros(alert.thresholdUsdMicros)}</p>
                   <p>Unknown cost evidence: {alert.reviewRows}</p>
+                  {alert.status !== 'below-threshold' && runtimeControls?.filter((policy) => policy.tenantId === alert.tenantId && policy.product === alert.product).map((policy) => (
+                    <form key={policy.id} action={reviewSharedRuntimeAlert.bind(null, tenant, policy.id, policy.version, alert.status)}>
+                      <ConfirmSubmitButton confirmMessage="Record the current server-verified alert for review? No processing or billing change.">Record alert review</ConfirmSubmitButton>
+                    </form>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <p className="font-medium">Recent recorded alert reviews (Ops only)</p>
+              {alertReviews === null ? <p>Alert history unavailable.</p> : alertReviews.length === 0 ? <p>No recorded reviews.</p> : alertReviews.map((review) => (
+                <div key={review.id} className="rounded border p-2 text-xs">
+                  <p>{review.reviewedAt.toISOString()} · {review.tenantId} · {review.product} · policy {review.policyVersion} · {review.status} · {review.actor}</p>
+                  <pre className="overflow-auto">{JSON.stringify(review.evidence, null, 2)}</pre>
                 </div>
               ))}
             </div>
