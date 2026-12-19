@@ -37,3 +37,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Scheduling configuration checkpoint
 - 41774b7f passed Assist CI 50494265184. Added migration 0066, versioned sequence and broadcast configuration APIs, automatic future eligible-contact enrollment, sequence action enrollment, delivery origin and per-bot budget schema. Actual delivery engine not yet wired at this commit. No activation or sends. Existing contacts require bounded backfill or explicit enrollment. Root audit remains blocked. Tests and UI follow.
+
+## Delivery runtime checkpoint
+- Bounded sequence advancement and cursor-based broadcast expansion, per-bot D1 rate budget (4/min/bot, 10 processed/tick pilot), Telegram 429 cooldown/retry, durable delivery claim and terminal ambiguous outcome, targeted VIP membership refresh, existing sender/handoff/automation/opt-out controls. Wired to existing cron with independent error containment. No active campaign API. Tests and resource measurements pending. Review query plans, cancellation races, existing-contact backfill and no-op cost before rollout.

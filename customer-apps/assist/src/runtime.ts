@@ -1,3 +1,4 @@
+import { processGrowthDeliveries } from "./growth/delivery";
 import { handleGrowthPrivateAction, handleGrowthCallback, observeGrowthPrivateMessage } from "./growth/actions";
 import { growthCallbackAction } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
@@ -2212,6 +2213,17 @@ function growthActionDeps(env:AssistEnv,assistant:any,token:string){
       return true;
     },
   };
+}
+
+export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> {
+  await processGrowthDeliveries(env.DB, {
+    getToken: id => getAssistantSecret(env,id,"telegram_bot_token"),
+    canDeliver: async (customerId,assistantId,userId,chatId) => {
+      const conversation=await env.DB.prepare("SELECT reminders_opt_out FROM conversations WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND external_conversation_id=? LIMIT 1").bind(customerId,assistantId,chatId).first<any>();
+      if(Number(conversation?.reminders_opt_out||0))return false;
+      return growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId);
+    },
+  });
 }
 
 export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {
