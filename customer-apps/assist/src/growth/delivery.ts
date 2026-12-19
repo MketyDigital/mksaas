@@ -67,7 +67,7 @@ async function loadDelivery(db:D1Database,id:string){
  return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,
  g.vip_chat_id,s.verified_bot_id,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
- WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') THEN 'pending' ELSE 'none' END AS verification
+ WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
  FROM growth_deliveries d ${active("d")}
  JOIN growth_contacts ct ON ct.customer_id=d.customer_id AND ct.assistant_id=d.assistant_id AND ct.campaign_id=d.campaign_id AND ct.id=d.contact_id
  JOIN growth_content co ON co.customer_id=d.customer_id AND co.assistant_id=d.assistant_id AND co.campaign_id=d.campaign_id AND co.id=d.content_id

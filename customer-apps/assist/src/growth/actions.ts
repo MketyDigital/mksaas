@@ -6,7 +6,7 @@ import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegra
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
-type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;onHuman?:(chatId:string,userId:string)=>Promise<boolean>};
+type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;onHuman?:(chatId:string,userId:string)=>Promise<boolean>;onVip?:(row:any,methodId:string,chatId:string,userId:string)=>Promise<boolean>};
 export function isGrowthOptOut(text:string):boolean{
  return /^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing|reminders|follow-?ups)|unsubscribe (?:promotions|marketing|reminders|follow-?ups)|no (?:promotions|follow-?ups))\s*[.!]?$/i.test(text.trim());
 }
@@ -61,11 +61,15 @@ async function finish(db:D1Database,row:any,id:string,status:string){
 async function execute(db:D1Database,row:any,chatId:string,userId:string,updateId:string,deps:Deps):Promise<boolean>{
  if(!row.contact_id||!await growthEnabled(db,row.customer_id,row.assistant_id))return false;
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return false;
- if(!["content","url","ai","human","sequence"].includes(row.kind))return false; // VIP/menu wired in later checkpoints.
+ if(!["content","url","ai","human","sequence","vip"].includes(row.kind))return false; // Menu wired separately.
  const claimed=await claim(db,row,row.contact_id,updateId);if(!claimed)return true;
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
  try{
+  if(row.kind==="vip"){
+   const handled=await deps.onVip?.(row,String(config.methodId??""),chatId,userId);
+   await finish(db,row,claimed,handled?"handled":"failed");return Boolean(handled);
+  }
   if(row.kind==="human"){
    const handled=await deps.onHuman?.(chatId,userId);
    if(!handled){await finish(db,row,claimed,"failed");return false}

@@ -1,3 +1,4 @@
+import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
 import { processGrowthDeliveries } from "./growth/delivery";
 import { handleGrowthPrivateAction, handleGrowthCallback, observeGrowthPrivateMessage } from "./growth/actions";
 import { growthCallbackAction } from "./growth/telegram";
@@ -1717,6 +1718,8 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
 
   if (Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private") {
     if (isFollowUpOptOut(messageText)) await observeGrowthPrivateMessage(env.DB,String(assistant.customer_id),assistantId,message,updateId,true);
+    const vipHandled=await handleGrowthVipEvidence(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthVipDeps(env),token);
+    if(vipHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthVipEvidence:true});}
     const handled=await handleGrowthPrivateAction(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
     if (handled) { await markWebhook(env.DB,assistantId,updateId,"processed"); return json({ok:true,growthAction:true}); }
   }
@@ -2204,6 +2207,11 @@ function growthActionDeps(env:AssistEnv,assistant:any,token:string){
       if(conv&&await env.DB.prepare("SELECT 1 FROM human_handoffs WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='open' LIMIT 1").bind(customerId,assistantId,conv.id).first())return false;
       return true;
     },
+    onVip:async(row:any,methodId:string,chatId:string,userId:string)=>{
+      const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
+      await env.DB.prepare("UPDATE conversations SET last_sender_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND business_connection_id IS NULL").bind(userId,unix(),conversation.id,customerId,assistantId).run();
+      return beginGrowthVipApplication(env.DB,{customerId,assistantId,campaignId:row.campaign_id,contactId:row.contact_id},methodId,conversation.id,userId,chatId,growthVipDeps(env),token);
+    },
     onHuman:async(chatId:string,userId:string)=>{
       if(!assistant.human_handoff_enabled)return false;
       const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
@@ -2214,6 +2222,18 @@ function growthActionDeps(env:AssistEnv,assistant:any,token:string){
       return true;
     },
   };
+}
+
+function growthVipDeps(env:AssistEnv){
+  return {
+    media:env.MEDIA,getToken:(id:string)=>getAssistantSecret(env,id,"telegram_bot_token"),
+    notify:async(input:Parameters<typeof notifyHumanApprovalOwners>[1])=>{
+      await Promise.all([notifyHumanApprovalOwners(env,input),notifyHumanOpsDestinations(env,input)]);
+    },
+  };
+}
+export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
+  await processGrowthVipReviews(env.DB,growthVipDeps(env));
 }
 
 export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> {
