@@ -2,8 +2,18 @@ import { growthTelegramCall, type TelegramResult } from "./config.ts";
 import { growthTelegramOutcome, telegramMembership, actionMarkup } from "./acquisition.ts";
 import { growthDeliveryEligible, growthTelegramPayload, type GrowthAudience } from "./telegram.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
-const MAX_SENDS_PER_TICK=10,MAX_BOT_PER_MINUTE=4,MAX_ATTEMPTS=4,LEASE=90,MEMBERSHIP_MAX_AGE=300;
-type Deps={getToken:(assistantId:string)=>Promise<string|null>;canDeliver:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number};
+const DEFAULT_SENDS_PER_TICK=10,DEFAULT_BOT_PER_MINUTE=4,MAX_ATTEMPTS=4,LEASE=90,MEMBERSHIP_MAX_AGE=300;
+const MAX_TUNABLE_BUDGET=20,MAX_TICK_WALL_MS=40_000;
+export type GrowthDeliveryLimits={perBot:number;perTick:number};
+function boundedLimit(value:unknown,fallback:number){
+ const n=typeof value==='number'?value:typeof value==='string'&&/^\\d{1,2}$/.test(value)?Number(value):NaN;
+ return Number.isSafeInteger(n)&&n>=1&&n<=MAX_TUNABLE_BUDGET?n:fallback;
+}
+/** Deployment-controlled only, absent/invalid values preserve the safe pilot defaults. */
+export function growthDeliveryLimits(perBot?:unknown,perTick?:unknown):GrowthDeliveryLimits{
+ return {perBot:boundedLimit(perBot,DEFAULT_BOT_PER_MINUTE),perTick:boundedLimit(perTick,DEFAULT_SENDS_PER_TICK)};
+}
+type Deps={getToken:(assistantId:string)=>Promise<string|null>;canDeliver:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number;limits?:GrowthDeliveryLimits};
 const ACTIVE=`JOIN growth_campaigns g ON g.id=WORK.campaign_id AND g.customer_id=WORK.customer_id AND g.assistant_id=WORK.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -14,12 +24,12 @@ const ACTIVE=`JOIN growth_campaigns g ON g.id=WORK.campaign_id AND g.customer_id
 const active=(alias:string)=>ACTIVE.replaceAll("WORK",alias);
 const terminal="('sent','failed','suppressed','unknown')";
 export function growthRetrySeconds(result:TelegramResult){return Math.max(5,Math.min(3600,Number(result.parameters?.retry_after)||30))}
-export async function reserveGrowthSend(db:D1Database,botId:string,now:number):Promise<boolean>{
+export async function reserveGrowthSend(db:D1Database,botId:string,now:number,perBot=DEFAULT_BOT_PER_MINUTE):Promise<boolean>{
  const window=Math.floor(now/60)*60;
  const row=await db.prepare(`INSERT INTO growth_bot_send_budget(bot_id,window_start,sends,blocked_until) VALUES (?,?,1,0)
  ON CONFLICT(bot_id) DO UPDATE SET window_start=excluded.window_start,sends=CASE WHEN growth_bot_send_budget.window_start<excluded.window_start THEN 1 ELSE growth_bot_send_budget.sends+1 END
  WHERE growth_bot_send_budget.blocked_until<=? AND (growth_bot_send_budget.window_start<excluded.window_start OR (growth_bot_send_budget.window_start=excluded.window_start AND growth_bot_send_budget.sends<?))
- RETURNING bot_id`).bind(botId,window,now,MAX_BOT_PER_MINUTE).first();
+ RETURNING bot_id`).bind(botId,window,now,boundedLimit(perBot,DEFAULT_BOT_PER_MINUTE)).first();
  return Boolean(row);
 }
 async function advanceSequences(db:D1Database,now:number){
@@ -81,7 +91,7 @@ async function finish(db:D1Database,row:any,at:number,status:string,error:string
 function eligible(row:any){
  return growthDeliveryEligible({campaignActive:true,paused:false,consent:row.consent_state,reachability:row.reachability,privateChatId:row.private_chat_id,vipMembership:row.vip_membership,verification:row.verification,audience:row.audience as GrowthAudience});
 }
-type DeliveryTickBudget={reserved:number;exhausted:boolean};
+type DeliveryTickBudget={reserved:number;exhausted:boolean;limit:number};
 async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTickBudget):Promise<boolean>{
  const clock=deps.now??seconds,call=deps.call??growthTelegramCall,at=clock();
  let row=await loadDelivery(db,id);if(!row||row.status!=="scheduled"||row.due_at>at)return false;
@@ -106,12 +116,12 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  if(!eligible(row)||!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){
   await finish(db,row,clock(),"suppressed","recipient_or_automation_ineligible");return true;
  }
- if(!await reserveGrowthSend(db,row.verified_bot_id,clock())){
+ if(!await reserveGrowthSend(db,row.verified_bot_id,clock(),tickBudget.limit)){
   tickBudget.exhausted=true;
   await finish(db,row,clock(),"scheduled","growth_rate_budget",null,clock()+60);return false;
  }
  tickBudget.reserved++;
- if(tickBudget.reserved>=MAX_BOT_PER_MINUTE)tickBudget.exhausted=true;
+ if(tickBudget.reserved>=tickBudget.limit)tickBudget.exhausted=true;
  let payload;try{payload=growthTelegramPayload(String(row.private_chat_id),{kind:row.kind,text:row.text,fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")},await actionMarkup(db,{...row,welcome_mode:row.action_mode,welcome_action_keys_json:row.action_keys_json}))}
  catch{await finish(db,row,clock(),"failed","invalid_content");return true}
  const increment=await db.prepare("UPDATE growth_deliveries SET attempts=attempts+1 WHERE id=? AND status='processing' AND claimed_at=? AND attempts<? RETURNING attempts").bind(id,row.claimed_at,MAX_ATTEMPTS).first<any>();
@@ -136,6 +146,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  return true;
 }
 export async function processGrowthDeliveries(db:D1Database,deps:Deps){
+ const started=Date.now(),limits=growthDeliveryLimits(deps.limits?.perBot,deps.limits?.perTick);
  const now=(deps.now??seconds)();
  // A previous request may have succeeded before a crash. Do not resend.
  await db.prepare("UPDATE growth_deliveries SET status='unknown',last_error='delivery_lease_expired',claimed_at=NULL,updated_at=? WHERE id IN (SELECT id FROM growth_deliveries WHERE status='processing' AND claimed_at<=? ORDER BY claimed_at,id LIMIT 20) AND status='processing'").bind(now,now-LEASE).run();
@@ -151,15 +162,15 @@ export async function processGrowthDeliveries(db:D1Database,deps:Deps){
  AND (b.bot_id IS NULL OR (b.blocked_until<=? AND (b.window_start<? OR b.sends<?)))
  AND (d.broadcast_id IS NULL OR EXISTS(SELECT 1 FROM growth_broadcasts b WHERE b.id=d.broadcast_id AND b.status IN ('scheduled','processing')))
  AND (d.enrollment_id IS NULL OR EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.status='active' AND e.next_step=d.step_number))
- ORDER BY d.due_at,d.id LIMIT 20`).bind(now,now,Math.floor(now/60)*60,MAX_BOT_PER_MINUTE).all<any>();
+ ORDER BY d.due_at,d.id LIMIT 20`).bind(now,now,Math.floor(now/60)*60,limits.perBot).all<any>();
  let processed=0;
  const perBot=new Map<string,DeliveryTickBudget>();
  for(const row of rows.results??[]){
-  if(processed>=MAX_SENDS_PER_TICK)break;
+  if(processed>=limits.perTick||Date.now()-started>=MAX_TICK_WALL_MS)break;
   const bot=String(row.verified_bot_id);
   let budget=perBot.get(bot);
-  if(!budget){budget={reserved:Number(row.window_start)===Math.floor(now/60)*60?Number(row.window_sends):0,exhausted:false};perBot.set(bot,budget)}
-  if(budget.exhausted||budget.reserved>=MAX_BOT_PER_MINUTE)continue;
+  if(!budget){budget={reserved:Number(row.window_start)===Math.floor(now/60)*60?Number(row.window_sends):0,exhausted:false,limit:limits.perBot};perBot.set(bot,budget)}
+  if(budget.exhausted||budget.reserved>=budget.limit)continue;
   if(await sendOne(db,row.id,deps,budget).catch(()=>false))processed++;
  }
  await db.prepare("UPDATE growth_deliveries SET status='suppressed',last_error='broadcast_cancelled',updated_at=? WHERE id IN (SELECT d.id FROM growth_deliveries d JOIN growth_broadcasts b ON b.id=d.broadcast_id WHERE d.status='scheduled' AND b.status='cancelled' LIMIT 20) AND status='scheduled'").bind(now).run();

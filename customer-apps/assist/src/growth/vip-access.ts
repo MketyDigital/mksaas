@@ -5,7 +5,7 @@ const seconds=()=>Math.floor(Date.now()/1000);
 const LEASE=90,MAX_ATTEMPTS=5;
 const validUser=(v:unknown)=>/^\d{1,20}$/.test(String(v??""));
 const invitePattern=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/;
-type Deps={getToken:(id:string)=>Promise<string|null>;canDeliver?:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number};
+type Deps={getToken:(id:string)=>Promise<string|null>;canDeliver?:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number;perBotLimit?:number};
 const ACTIVE=`JOIN growth_campaigns g ON g.id=WORK.campaign_id AND g.customer_id=WORK.customer_id AND g.assistant_id=WORK.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -108,7 +108,7 @@ async function sendInvite(db:D1Database,id:string,deps:Deps){
  if(row.reachability!=="eligible"||!row.private_chat_id||!invitePattern.test(String(row.vip_invite_url??""))||row.vip_link_bot_id!==row.verified_bot_id||row.vip_link_verified_at==null){await finishInvite(db,row,clock(),"failed",null);return}
  if(deps.canDeliver&&!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){await finishInvite(db,row,clock(),"failed",null);return}
  const token=await deps.getToken(row.assistant_id);if(!token){await finishInvite(db,row,clock(),"failed",null);return}
- if(!await reserveGrowthSend(db,row.verified_bot_id,clock())){await finishInvite(db,row,clock(),"pending",clock()+60);return}
+ if(!await reserveGrowthSend(db,row.verified_bot_id,clock(),deps.perBotLimit)){await finishInvite(db,row,clock(),"pending",clock()+60);return}
  const fresh=await loadInvite(db,id);
  if(!fresh||fresh.invite_status!=="processing"||fresh.invite_claimed_at!==claim.invite_claimed_at||fresh.reachability!=="eligible"||fresh.vip_link_bot_id!==fresh.verified_bot_id||fresh.vip_link_verified_at==null){await finishInvite(db,row,clock(),"failed",null);return}
  if(fresh.vip_membership==="joined"){await finishInvite(db,row,clock(),"not_needed",null);return}

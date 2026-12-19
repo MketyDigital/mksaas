@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { processGrowthDeliveries, reserveGrowthSend } from "../src/growth/delivery.ts";
+import { processGrowthDeliveries, reserveGrowthSend, growthDeliveryLimits } from "../src/growth/delivery.ts";
 import { normalizeSequence, enrollGrowthContact, normalizeScheduledActions, handleGrowthScheduleApi } from "../src/growth/schedule-config.ts";
 async function fixture(){
  const db=new DatabaseSync(":memory:");
@@ -166,5 +166,21 @@ test("saturated bot budget avoids redundant token retrieval, membership checks a
  assert.deepEqual([tokens,members,sends],[4,4,4]);
  at+=60;await processGrowthDeliveries(adapter,deps);
  assert.deepEqual([tokens,members,sends],[8,8,8]);
+ db.close();
+});
+
+test("deployment tuning is bounded, defaults are unchanged and higher pilot limits are exercised without live sends",async()=>{
+ assert.deepEqual(growthDeliveryLimits(),{perBot:4,perTick:10});
+ assert.deepEqual(growthDeliveryLimits("0","1000"),{perBot:4,perTick:10});
+ assert.deepEqual(growthDeliveryLimits("20","20"),{perBot:20,perTick:20});
+ assert.deepEqual(growthDeliveryLimits("4.5","NaN"),{perBot:4,perTick:10});
+ const {db,adapter}=await fixture();
+ for(let i=0;i<24;i++)db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES (?,'c','a','g',?,?,'eligible','granted',1,1)").run("tune"+String(i).padStart(2,"0"),String(30000+i),String(30000+i));
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('tune','c','a','g','content','all',1,'scheduled',1)");
+ const sent=new Set();let at=1200;
+ const deps={now:()=>at,limits:growthDeliveryLimits("20","20"),getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{assert.equal(m,"sendMessage");assert.equal(sent.has(b.chat_id),false);sent.add(b.chat_id);return {ok:true,result:{message_id:sent.size}}}};
+ await processGrowthDeliveries(adapter,deps);assert.equal(sent.size,20);
+ assert.equal(await reserveGrowthSend(adapter,"123",at,20),false);
+ at+=60;await processGrowthDeliveries(adapter,deps);assert.equal(sent.size,25);
  db.close();
 });

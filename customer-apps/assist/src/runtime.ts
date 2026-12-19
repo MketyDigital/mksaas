@@ -1,7 +1,7 @@
 import { handleGrowthCampaignStart } from "./growth/bot-first";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
-import { processGrowthDeliveries } from "./growth/delivery";
+import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery";
 import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription } from "./growth/actions";
 import { growthCallbackAction } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
@@ -63,6 +63,8 @@ type AssistEnv = {
   AI: AiBinding;
   MEDIA: R2Bucket;
   MKETY_ASSIST_SECRET_ENCRYPTION_KEY: string;
+  MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE?: string;
+  MKETY_ASSIST_GROWTH_SENDS_PER_TICK?: string;
   MKETY_ASSIST_TELEGRAM_AUTH_BOT_TOKEN: string;
   PORTAL_CNAME_TARGET: string;
   REPLY_QUEUE: {
@@ -2273,6 +2275,7 @@ function growthVipDeps(env:AssistEnv){
 export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
   await processGrowthVipReviews(env.DB,growthVipDeps(env));
   await processGrowthVipAccess(env.DB,{
+    perBotLimit:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK).perBot,
     getToken:id=>getAssistantSecret(env,id,"telegram_bot_token"),
     canDeliver:(customerId,assistantId,userId,chatId)=>growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId),
   });
@@ -2280,6 +2283,7 @@ export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
 
 export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> {
   await processGrowthDeliveries(env.DB, {
+    limits:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK),
     getToken: id => getAssistantSecret(env,id,"telegram_bot_token"),
     canDeliver: async (customerId,assistantId,userId,chatId) => {
       const conversation=await env.DB.prepare("SELECT reminders_opt_out FROM conversations WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND external_conversation_id=? LIMIT 1").bind(customerId,assistantId,chatId).first<any>();
