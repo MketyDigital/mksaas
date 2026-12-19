@@ -109,3 +109,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Retention cancellation regression
 - e76894f7 fairness checkpoint passed Assist CI 50505837525. Added test for disabling and replacing policy before due date, verifying old evidence remains intact and obsolete automatic schedule is cleared. 823dba7d retention CI 50506124077 was pending at the time of this checkpoint. No production changes.
+
+## Large-audience measurement checkpoint
+- e6b49154 exact-head Assist CI 50506183969 passed retention and cancellation tests; root CI failed. Added 10,000-recipient synthetic broadcast regression with bounded simulated minute ticks, duplicate detection and instrumentation for logical database statement executions/batches and local elapsed time. These counts are not D1 billable rows, Worker CPU or actual Telegram throughput. Exact-head CI pending. Production unchanged.

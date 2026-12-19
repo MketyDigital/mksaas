@@ -227,3 +227,25 @@ test("a large first campaign does not crowd a second bot out of the delivery win
  assert.equal(db.prepare("SELECT status FROM growth_deliveries WHERE id='small-delivery'").get().status,"sent");
  db.close();
 });
+
+test("10,000-contact synthetic broadcast completes at bounded tuned limit with no duplicate sends",async()=>{
+ const {db,adapter}=await fixture();
+ const counts={first:0,all:0,run:0,batch:0};
+ const wrap=s=>({bind(...args){return wrap(s.bind(...args))},async first(){counts.first++;return s.first()},async all(){counts.all++;return s.all()},async run(){counts.run++;return s.run()}});
+ const measured={prepare:sql=>wrap(adapter.prepare(sql)),async batch(stmts){counts.batch++;return adapter.batch(stmts)}};
+ const started=performance.now();
+ const insert=db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES (?,'c','a','g',?,?,'eligible','granted',1,1)");
+ db.exec("BEGIN");for(let i=0;i<9999;i++)insert.run("bulk"+String(i).padStart(4,"0"),String(40000+i),String(40000+i));db.exec("COMMIT");
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('bulk','c','a','g','content','all',1,'scheduled',1)");
+ const recipients=new Set();let at=1200,tickSends=0,ticks=0;
+ const deps={now:()=>at,limits:growthDeliveryLimits("20","20"),getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{assert.equal(m,"sendMessage");assert.equal(recipients.has(b.chat_id),false);recipients.add(b.chat_id);tickSends++;return {ok:true,result:{message_id:recipients.size}}}};
+ for(;ticks<520;ticks++){
+  tickSends=0;await processGrowthDeliveries(measured,deps);assert.ok(tickSends<=20);at+=60;
+  if(db.prepare("SELECT status FROM growth_broadcasts WHERE id='bulk'").get().status==="completed")break;
+ }
+ assert.equal(recipients.size,10000);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries WHERE status='sent'").get().n,10000);
+ assert.equal(db.prepare("SELECT status FROM growth_broadcasts WHERE id='bulk'").get().status,"completed");
+ console.log("growth synthetic 10000 metrics "+JSON.stringify({ticks:ticks+1,recipients:recipients.size,...counts,elapsedMs:Math.round(performance.now()-started)}));
+ db.close();
+});
