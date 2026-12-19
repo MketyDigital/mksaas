@@ -1,4 +1,5 @@
 import { handleGrowthAudienceApi } from "./audience.ts";
+import { handleGrowthStudioUpload } from "./studio.ts";
 import { handleGrowthActivationApi } from "./activation.ts";
 import { handleGrowthVipApi } from "./vip-config.ts";
 import { handleGrowthScheduleApi } from "./schedule-config.ts";
@@ -98,6 +99,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const row=await campaign(db,customerId,path[3]);
  if(!row)return json({error:"campaign_not_found"},404);
  const scope=[customerId,String(row.assistant_id),String(row.id)];
+ if(path.length===5&&path[4]==="studio-upload")return handleGrowthStudioUpload(request,db,session,row,{getToken:deps.getToken,read:growthTelegramCall});
  const activation=await handleGrowthActivationApi(request,db,session,row,path,{...deps,verify:verifyGrowthChannels});if(activation)return activation;
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
  const vip=await handleGrowthVipApi(request,db,session,row,path,deps.media);if(vip)return vip;

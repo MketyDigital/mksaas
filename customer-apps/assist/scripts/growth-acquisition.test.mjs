@@ -1,4 +1,4 @@
-import { handleGrowthSubscription, withdrawGrowthConsent } from "../src/growth/actions.ts";
+import { handleGrowthSubscription, withdrawGrowthConsent, observeGrowthPrivateMessage } from "../src/growth/actions.ts";
 import { handleGrowthActivationApi } from "../src/growth/activation.ts";
 import { handleGrowthCampaignStart, campaignStartUrl } from "../src/growth/bot-first.ts";
 import test from "node:test";
@@ -187,4 +187,15 @@ test("general join does not use a loaded token after bot replacement or campaign
   assert.deepEqual(calls,[]);
   db.close();
  }
+});
+
+test("ad consent plus genuine interaction establishes delivery eligibility without subscribe command",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_campaigns SET general_invite_url='https://t.me/+dedicated',consent_source='Ad opt-in'; UPDATE growth_campaign_settings SET general_link_bot_id='123',general_link_verified_at=1,external_consent_enabled=1,consent_attested_at=1");
+ const evt=event();evt.chat_join_request.invite_link={creator:{id:123},creates_join_request:true,invite_link:"https://t.me/+dedicated"};
+ await ingestGrowthJoin(adapter,"c","a",evt,{now:()=>1001,getToken:async()=>"token",call:async(_t,m)=>({ok:true,result:m==="sendMessage"?{message_id:5}:true})});
+ await observeGrowthPrivateMessage(adapter,"c","a",{chat:{type:"private",id:456},from:{id:456},date:1002,text:"See testimonials"},"51");
+ const contact=db.prepare("SELECT consent_state,reachability,private_chat_id FROM growth_contacts").get();
+ assert.equal(contact.consent_state,"granted");assert.equal(contact.reachability,"eligible");assert.equal(contact.private_chat_id,"456");
+ db.close();
 });
