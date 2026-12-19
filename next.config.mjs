@@ -10,6 +10,9 @@ const runtimeConnectionCloudflarePath = fileURLToPath(
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Only the dedicated native OCI build uses standalone tracing. Existing
+  // Next/Vinext build and production Worker deployment behavior is unchanged.
+  ...(process.env.MKETY_BUILD_TARGET === 'node' && process.env.MKETY_OCI_BUILD === 'true' ? { output: 'standalone' } : {}),
   experimental: {
     serverActions: { bodySizeLimit: '2mb' },
   },
