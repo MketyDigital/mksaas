@@ -9,7 +9,7 @@ Use an isolated Assist deployment/test D1 database (same migration chain), separ
 ## Automated gate
 
 - Exact-head Mkety Assist CI: type-check, unit/integration tests, local D1 migration chain, security/production acceptance contracts and Wrangler dry-run as configured.
-- Root repository CI: build, test, lint, type-check, dependency audit and required security checks all green. Current known blocker: existing root dependency advisories (Vite and semver on earlier baseline); do not waive or mix dependency upgrades into Growth without review.
+- Root repository CI: build, test, lint, type-check, dependency audit and required security checks all green. Current known blocker: existing root dependency advisories (Vite >=8.2.0 <8.2.5 (patched >=8.2.5), semver 7.x before 7.8.6 and 6.x before 6.3.2; verify the latest root audit and regenerate the root lockfile in a separate dependency change); do not waive or mix dependency upgrades into Growth without review.
 - Record head SHA, workflow IDs, pass/fail, and actual migration list. A previous green commit is not an exact-head pass.
 
 ## Live Telegram matrix (all pending until actually exercised)

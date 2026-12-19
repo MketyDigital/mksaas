@@ -6,7 +6,7 @@ const DEFAULT_SENDS_PER_TICK=10,DEFAULT_BOT_PER_MINUTE=4,MAX_ATTEMPTS=4,LEASE=90
 const MAX_TUNABLE_BUDGET=20,MAX_TICK_WALL_MS=40_000;
 export type GrowthDeliveryLimits={perBot:number;perTick:number};
 function boundedLimit(value:unknown,fallback:number){
- const n=typeof value==='number'?value:typeof value==='string'&&/^\\d{1,2}$/.test(value)?Number(value):NaN;
+ const n=typeof value==='number'?value:typeof value==='string'&&/^[0-9]{1,2}$/.test(value)?Number(value):NaN;
  return Number.isSafeInteger(n)&&n>=1&&n<=MAX_TUNABLE_BUDGET?n:fallback;
 }
 /** Deployment-controlled only, absent/invalid values preserve the safe pilot defaults. */
