@@ -68,6 +68,10 @@ if [ -n "$previous" ]; then
   docker exec "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA saas_template'
   docker exec -i "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 < src/shared/db/migrations/0065_shared_runtime_controls.sql
   docker exec "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 -c "INSERT INTO saas_template.shared_runtime_controls (tenant_id,product,version,changed_at) VALUES ('00000000-0000-4000-8000-000000000001','studio',1,now())"
+  docker exec -i "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 < src/shared/db/migrations/0066_shared_runtime_alert_reviews.sql
+  docker exec "$db" psql -U postgres -d mkety_fixture -v ON_ERROR_STOP=1 -c "INSERT INTO saas_template.shared_runtime_alert_reviews (control_id,tenant_id,product,policy_version,status,actor,evidence,reviewed_at) SELECT id,tenant_id,product,version,'threshold-reached','fixture-operator',jsonb_build_object('basis','cumulative-ledger-estimate','settledUsdMicros','12'),now() FROM saas_template.shared_runtime_controls"
+  reviewed=$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT row_to_json(r)::text FROM saas_template.shared_runtime_alert_reviews r')
+  test -n "$reviewed"
   for revision in "$previous_id" "$accepted_image"; do
     docker rm -f "$app" >/dev/null
     image="$revision"
@@ -76,6 +80,7 @@ if [ -n "$previous" ]; then
     docker exec "$app" node -e 'fetch("http://127.0.0.1:8080/api/studio/images",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>{if(r.status!==404)process.exit(1)}).catch(()=>process.exit(1))'
     test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT marker FROM rollback_fixture')" = retained
     test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT version FROM saas_template.shared_runtime_controls')" = 1
+    test "$(docker exec "$db" psql -U postgres -d mkety_fixture -Atc 'SELECT row_to_json(r)::text FROM saas_template.shared_runtime_alert_reviews r')" = "$reviewed"
   done
-  echo "Distinct image rollback and forward recovery preserved fixture and additive policy row."
+  echo "Distinct image rollback and forward recovery preserved fixture, additive policy and immutable alert review rows."
 fi

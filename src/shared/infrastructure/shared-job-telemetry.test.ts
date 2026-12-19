@@ -19,7 +19,12 @@ it('reports bounded state counts with due and expired subsets, never returning p
       { ...base, idempotencyKey: 'completed', state: { status: 'completed', attempts: 1 } },
       { ...base, product: 'ai-workspace', idempotencyKey: 'failed', state: { status: 'failed', attempts: 1 } },
     ]);
-    expect(await readSharedJobTelemetry(database)).toEqual(expect.arrayContaining([
+    const telemetry = await readSharedJobTelemetry(database);
+    expect(telemetry).toHaveLength(2);
+    expect(JSON.stringify(telemetry)).not.toContain('private-token');
+    expect(JSON.stringify(telemetry)).not.toContain(base.tenantId);
+    expect(JSON.stringify(telemetry)).not.toContain(base.projectId);
+    expect(telemetry).toEqual(expect.arrayContaining([
       { product: 'studio', queued: '2', deliveryDue: '1', leased: '1', expiredLeases: '1', reconcile: '1', completed: '1', failed: '0', unknown: '0' },
       { product: 'ai-workspace', queued: '0', deliveryDue: '0', leased: '0', expiredLeases: '0', reconcile: '0', completed: '0', failed: '1', unknown: '0' },
     ]));
