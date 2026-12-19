@@ -1,3 +1,4 @@
+import { growthActionMarkup, normalizeGrowthAdminUrl } from "./telegram.ts";
 import { growthEnabled } from "./policy.ts";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
 const now=()=>Math.floor(Date.now()/1000);
@@ -5,11 +6,26 @@ const validId=(x:unknown):x is string=>typeof x==="string"&&x.length>0&&x.length
 const validKey=(x:unknown):x is string=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,48}$/.test(x);
 const validAudience=(x:unknown)=>["all","non_vip","vip"].includes(String(x));
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
+export function normalizeScheduledActions(input:any):{actionMode:"callback"|"deep_link";actionKeys:string[]}{
+ const mode=input?.actionMode??"callback",keys=input?.actionKeys??[];
+ if(!["callback","deep_link"].includes(mode)||!Array.isArray(keys)||keys.length>8||keys.some(k=>!validKey(k))||new Set(keys).size!==keys.length)throw Error("invalid_growth_schedule_actions");
+ return {actionMode:mode,actionKeys:keys};
+}
+async function scheduledActionsValid(db:D1Database,scope:string[],username:string,settings:{actionMode:"callback"|"deep_link";actionKeys:string[]}){
+ if(!settings.actionKeys.length)return true;
+ const keys=settings.actionKeys;
+ const result=await db.prepare("SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN ("+keys.map(()=>"?").join(",")+")").bind(...scope,...keys).all<any>();
+ try{
+  const choices=keys.map(key=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("missing_action");return {key,label:String(a.label),url:a.kind==="url"?normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||"")):undefined}});
+  growthActionMarkup(settings.actionMode,username||"ExampleBot",choices);
+  return true;
+ }catch{return false}
+}
 export function normalizeSequence(body:any){
  if(!validKey(body?.key)||typeof body?.name!=="string"||!body.name.trim()||body.name.length>120||!Array.isArray(body.steps)||body.steps.length<1||body.steps.length>30)throw Error("invalid_growth_sequence");
  const steps=body.steps.map((s:any,i:number)=>{
   if(!validId(s?.contentId)||!validAudience(s?.audience)||!Number.isSafeInteger(s?.delaySeconds)||s.delaySeconds<0||s.delaySeconds>90*86400)throw Error("invalid_growth_step");
-  return {step:i,contentId:s.contentId,audience:s.audience,delaySeconds:s.delaySeconds};
+  return {step:i,contentId:s.contentId,audience:s.audience,delaySeconds:s.delaySeconds,...normalizeScheduledActions(s)};
  });
  return {key:body.key,name:body.name.trim(),automatic:body.automatic===true,steps};
 }
@@ -53,12 +69,12 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
  if(kind==="sequences"){
   let seq;try{seq=normalizeSequence(body)}catch{return json({error:"invalid_growth_sequence"},400)}
   if(!["draft","paused","active"].includes(row.status))return json({error:"growth_campaign_archived"},409);
-  for(const s of seq.steps)if(!await contentExists(s.contentId))return json({error:"growth_content_not_found"},404);
+  for(const s of seq.steps){if(!await contentExists(s.contentId))return json({error:"growth_content_not_found"},404);if(!await scheduledActionsValid(db,scope,row.verified_bot_username,s))return json({error:"growth_schedule_actions_invalid"},400)}
   const latest=await db.prepare("SELECT COALESCE(MAX(version),0) AS version FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=?").bind(...scope,seq.key).first<any>();
   const version=Number(latest?.version||0)+1,id=crypto.randomUUID();
   try{await db.batch([
    db.prepare("INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(id,...scope,seq.key,version,seq.name,at),
-   ...seq.steps.map((s:any)=>db.prepare("INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),...scope,seq.key,version,s.step,s.delaySeconds,s.contentId,s.audience)),
+   ...seq.steps.map((s:any)=>db.prepare("INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience,action_mode,action_keys_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),...scope,seq.key,version,s.step,s.delaySeconds,s.contentId,s.audience,s.actionMode,JSON.stringify(s.actionKeys))),
    ...(seq.automatic?[db.prepare("UPDATE growth_campaign_settings SET auto_sequence_key=?,auto_sequence_version=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=?").bind(seq.key,version,at,...scope)]:[])
   ])}catch{return json({error:"growth_sequence_conflict"},409)}
   return json({id,key:seq.key,version},201);
@@ -67,8 +83,10 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
   if(!["draft","paused","active"].includes(row.status))return json({error:"growth_campaign_archived"},409);
   if(!validId(body?.contentId)||!validAudience(body?.audience)||!Number.isSafeInteger(body?.dueAt)||body.dueAt<at-60||body.dueAt>at+365*86400)return json({error:"invalid_growth_broadcast"},400);
   if(!await contentExists(body.contentId))return json({error:"growth_content_not_found"},404);
+  let actions;try{actions=normalizeScheduledActions(body)}catch{return json({error:"growth_schedule_actions_invalid"},400)}
+  if(!await scheduledActionsValid(db,scope,row.verified_bot_username,actions))return json({error:"growth_schedule_actions_invalid"},400);
   const id=crypto.randomUUID();
-  await db.prepare("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES (?,?,?,?,?,?,?,'scheduled',?)").bind(id,...scope,body.contentId,body.audience,body.dueAt,at).run();
+  await db.prepare("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at,action_mode,action_keys_json) VALUES (?,?,?,?,?,?,?,'scheduled',?,?,?)").bind(id,...scope,body.contentId,body.audience,body.dueAt,at,actions.actionMode,JSON.stringify(actions.actionKeys)).run();
   return json({id,status:"scheduled"},201);
  }
  return json({error:"method_not_allowed"},405);

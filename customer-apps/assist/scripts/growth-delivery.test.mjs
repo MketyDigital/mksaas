@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { processGrowthDeliveries, reserveGrowthSend } from "../src/growth/delivery.ts";
-import { normalizeSequence, enrollGrowthContact } from "../src/growth/schedule-config.ts";
+import { normalizeSequence, enrollGrowthContact, normalizeScheduledActions, handleGrowthScheduleApi } from "../src/growth/schedule-config.ts";
 async function fixture(){
  const db=new DatabaseSync(":memory:");
  db.exec(`PRAGMA foreign_keys=ON;
@@ -17,7 +17,7 @@ async function fixture(){
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -93,5 +93,26 @@ test("contact pagination and explicit bounded backfill are scoped and idempotent
  assert.equal((await (await enroll()).json()).enrolled,0);
  assert.equal((await (await enroll(b.nextCursor)).json()).enrolled,16);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,65);
+ db.close();
+});
+
+test("scheduled buttons preserve scoped actions in both broadcasts and sequence deliveries",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('action','c','a','g','admin','Chat with admin','url','{"+'"url":"https://t.me/ExampleAdmin"'+"}',1)");
+ assert.throws(()=>normalizeScheduledActions({actionMode:"reply",actionKeys:["admin"]}));
+ assert.throws(()=>normalizeScheduledActions({actionKeys:["admin","admin"]}));
+ const row={id:"g",customer_id:"c",assistant_id:"a",status:"active",verified_bot_id:"123",verified_bot_username:"ExampleBot"},session={customerId:"c",userId:"owner",role:"owner"};
+ const timestamp=Math.floor(Date.now()/1000);
+ const broadcast=async keys=>handleGrowthScheduleApi(new Request("https://example.test/broadcasts",{method:"POST",body:JSON.stringify({contentId:"content",audience:"all",dueAt:timestamp,actionMode:"callback",actionKeys:keys})}),adapter,session,row,["api","growth","campaigns","g","broadcasts"]);
+ assert.equal((await broadcast(["missing"])).status,400);
+ assert.equal((await broadcast(["admin"])).status,201);
+ const deps={now:()=>timestamp,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:{message_id:1}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/ExampleAdmin");
+ db.exec("UPDATE growth_steps SET action_mode='deep_link',action_keys_json='[\"admin\"]' WHERE step_number=0");
+ await enrollGrowthContact(adapter,scope,"welcome",1,timestamp);
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(calls.filter(c=>c[0]==="sendMessage").length,2);
+ assert.equal(calls.filter(c=>c[0]==="sendMessage")[1][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/ExampleAdmin");
  db.close();
 });

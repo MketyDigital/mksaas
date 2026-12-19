@@ -48,5 +48,6 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 - [x] Schedule and audience UI, VIP application/review, scoped entitlement projection, protected invite generation and VIP admission (0067–0069).
 - [x] VIP UI, menus, fast join intake, opt-out and reconnect hardening, bot-first and guarded activation/pause (0070–0072).
 - [x] Bounded audience pagination, explicit existing-contact enrollment and capped on-demand summary (0073).
+- [x] Optional inline action buttons on scheduled sequence/broadcast messages (0074).
 - [ ] Complete retention policy, representative resource measurements and delivery race hardening; live secretary/Telegram acceptance.
 - [ ] Execute full regression and real Telegram acceptance; production release gates.

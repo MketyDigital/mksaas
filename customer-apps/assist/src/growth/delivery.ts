@@ -1,5 +1,5 @@
 import { growthTelegramCall, type TelegramResult } from "./config.ts";
-import { growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
+import { growthTelegramOutcome, telegramMembership, actionMarkup } from "./acquisition.ts";
 import { growthDeliveryEligible, growthTelegramPayload, type GrowthAudience } from "./telegram.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
 const MAX_SENDS_PER_TICK=10,MAX_BOT_PER_MINUTE=4,MAX_ATTEMPTS=4,LEASE=90,MEMBERSHIP_MAX_AGE=300;
@@ -31,13 +31,13 @@ async function advanceSequences(db:D1Database,now:number){
  if(rows.results?.length)await db.batch(rows.results.map(r=>db.prepare("UPDATE growth_enrollments SET next_step=next_step+1,next_due_at=?,status=? WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND next_step=? AND status='active'").bind(now+Number(r.next_delay??0),r.next_delay==null?"completed":"active",r.id,r.customer_id,r.assistant_id,r.campaign_id,r.next_step)));
 }
 async function materializeSequences(db:D1Database,now:number){
- const rows=await db.prepare(`SELECT e.*,st.content_id,st.audience FROM growth_enrollments e ${active("e")}
+ const rows=await db.prepare(`SELECT e.*,st.content_id,st.audience,st.action_mode,st.action_keys_json FROM growth_enrollments e ${active("e")}
  JOIN growth_steps st ON st.customer_id=e.customer_id AND st.assistant_id=e.assistant_id AND st.campaign_id=e.campaign_id AND st.sequence_key=e.sequence_key AND st.version=e.version AND st.step_number=e.next_step
  WHERE e.status='active' AND e.next_due_at<=?
  AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.enrollment_id=e.id AND d.step_number=e.next_step)
  ORDER BY e.next_due_at,e.id LIMIT 20`).bind(now).all<any>();
- if(rows.results?.length)await db.batch(rows.results.map(r=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,enrollment_id,step_number)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),r.customer_id,r.assistant_id,r.campaign_id,r.contact_id,r.content_id,"sequence:"+r.id+":"+r.next_step,r.next_due_at,now,now,r.audience,r.id,r.next_step)));
+ if(rows.results?.length)await db.batch(rows.results.map(r=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,enrollment_id,step_number,action_mode,action_keys_json)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),r.customer_id,r.assistant_id,r.campaign_id,r.contact_id,r.content_id,"sequence:"+r.id+":"+r.next_step,r.next_due_at,now,now,r.audience,r.id,r.next_step,r.action_mode,r.action_keys_json)));
 }
 /** Bounded cursor, atomic insertion and cursor advance. Wait for previous batch. */
 async function expandBroadcasts(db:D1Database,now:number){
@@ -51,8 +51,8 @@ async function expandBroadcasts(db:D1Database,now:number){
  ORDER BY id LIMIT 20`).bind(b.customer_id,b.assistant_id,b.campaign_id,cursor,cutoff).all<any>();
   const list=contacts.results??[],last=list.length?String(list[list.length-1].id):cursor;
   await db.batch([
-   ...list.filter(ct=>ct.consent_state==="granted"&&ct.reachability==="eligible").map(ct=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,broadcast_id)
- SELECT ?,b.customer_id,b.assistant_id,b.campaign_id,?,b.content_id,?,?,?,?,b.audience,b.id FROM growth_broadcasts b
+   ...list.filter(ct=>ct.consent_state==="granted"&&ct.reachability==="eligible").map(ct=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,broadcast_id,action_mode,action_keys_json)
+ SELECT ?,b.customer_id,b.assistant_id,b.campaign_id,?,b.content_id,?,?,?,?,b.audience,b.id,b.action_mode,b.action_keys_json FROM growth_broadcasts b
  WHERE b.id=? AND b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? AND b.status IN ('scheduled','processing') AND b.expanded_at IS NULL AND COALESCE(b.recipient_cursor,'')=?`)
     .bind(crypto.randomUUID(),ct.id,"broadcast:"+b.id+":"+ct.id,now,now,now,b.id,b.customer_id,b.assistant_id,b.campaign_id,cursor)),
    db.prepare(`UPDATE growth_broadcasts SET status='processing',recipient_cursor=?,audience_cutoff_at=COALESCE(audience_cutoff_at,?),expanded_at=?
@@ -65,7 +65,7 @@ async function expandBroadcasts(db:D1Database,now:number){
 }
 async function loadDelivery(db:D1Database,id:string){
  return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,
- g.vip_chat_id,s.verified_bot_id,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
+ g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
  WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
  FROM growth_deliveries d ${active("d")}
@@ -108,10 +108,16 @@ async function sendOne(db:D1Database,id:string,deps:Deps):Promise<boolean>{
  if(!await reserveGrowthSend(db,row.verified_bot_id,clock())){
   await finish(db,row,clock(),"scheduled","growth_rate_budget",null,clock()+60);return false;
  }
- let payload;try{payload=growthTelegramPayload(String(row.private_chat_id),{kind:row.kind,text:row.text,fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")})}
+ let payload;try{payload=growthTelegramPayload(String(row.private_chat_id),{kind:row.kind,text:row.text,fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")},await actionMarkup(db,{...row,welcome_mode:row.action_mode,welcome_action_keys_json:row.action_keys_json}))}
  catch{await finish(db,row,clock(),"failed","invalid_content");return true}
  const increment=await db.prepare("UPDATE growth_deliveries SET attempts=attempts+1 WHERE id=? AND status='processing' AND claimed_at=? AND attempts<? RETURNING attempts").bind(id,row.claimed_at,MAX_ATTEMPTS).first<any>();
  if(!increment){await finish(db,row,clock(),"failed","attempt_limit");return true}
+ // Last read after asynchronous payload preparation and budget reservation. A concurrent pause,
+ // opt-out, VIP conversion or transport change must not proceed on the earlier snapshot.
+ const final=await loadDelivery(db,id);
+ if(!final||final.status!=="processing"||final.claimed_at!==row.claimed_at||final.verified_bot_id!==row.verified_bot_id||final.private_chat_id!==row.private_chat_id||!eligible(final)){
+  await finish(db,row,clock(),"suppressed","recipient_or_campaign_changed");return true;
+ }
  const response=await call(token,payload.method,payload.body),outcome=growthTelegramOutcome(response),done=clock();
  if(outcome==="sent")await finish(db,row,done,"sent",null,response.result?.message_id==null?null:String(response.result.message_id));
  else if(outcome==="retry"){
