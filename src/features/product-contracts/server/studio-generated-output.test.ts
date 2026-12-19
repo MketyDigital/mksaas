@@ -1,15 +1,17 @@
 /** @jest-environment node */
 import { eq } from 'drizzle-orm';
 
-import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, studioArtifactRights } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioArtifactRights } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
+import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 
 import { createProductContractService } from './service';
 import { createStudioArtifactRightsService } from './studio-artifact-rights';
 import { studioCapabilityRequestKey, studioGeneratedOutputKey } from './studio-capability-keys';
+import { createStudioRetirementService } from './studio-retirement';
 
 it('binds generated output evidence to one settled agreement and requires a separate rights review', async () => {
-  const fixture = await enterprisePostgres([productEngagements, productContracts, productContractUsage, privateArtifactRevisions, studioArtifactRights]);
+  const fixture = await enterprisePostgres([productEngagements, productContracts, productContractUsage, privateArtifactRevisions, sharedJobs, studioArtifactRights]);
   try {
     const { database } = fixture;
     const tenantId = crypto.randomUUID(), projectId = crypto.randomUUID();
@@ -72,6 +74,36 @@ it('binds generated output evidence to one settled agreement and requires a sepa
     await expect(rights.canUse({ ...use, contractId: crypto.randomUUID() }, now)).resolves.toBe(false);
     await rights.revoke(contract, 'ops', { contractId: agreement.id, artifactId: artifact.artifactId, projectId }, now);
     await expect(rights.canUse(use, now)).resolves.toBe(false);
+    const retirement = createStudioRetirementService(database);
+    const target = { tenantId, projectId, artifactId: artifact.artifactId, revisionId: artifact.revisionId,
+      contractId: agreement.id, sha256: artifact.sha256 };
+    const review = { ...target, account: 'fixtureaccount', container: 'private-media',
+      evidenceRef: 'legal-review:1', legalAndDependencyReviewComplete: true };
+    await expect(retirement.retire(review, 'ops-reviewer', now)).rejects.toThrow('retention');
+    const elapsed = new Date('2026-12-22T00:00:00Z');
+    await retirement.retire(review, 'ops-reviewer', elapsed);
+    const index = createPostgresArtifactIndex(database);
+    const signal = new AbortController().signal;
+    await expect(index.findReady(use.scope, artifact.artifactId, signal)).resolves.toBeNull();
+    await expect(index.reserveOutput({ ...use.scope, idempotencyKey: outputKey }, {
+      storage: artifact.storage, sha256: artifact.sha256, byteLength: artifact.byteLength, contentType: artifact.contentType,
+    }, signal)).rejects.toThrow('conflicts');
+    const deleteExact = jest.fn().mockResolvedValue(undefined);
+    const previous = process.env.MKETY_STUDIO_RETENTION_PURGE_ENABLED;
+    try {
+      process.env.MKETY_STUDIO_RETENTION_PURGE_ENABLED = 'true';
+      await expect(retirement.acceptStorageDeletion(target, 'ops-second', deleteExact, elapsed)).rejects.toThrow('grace');
+      const afterGrace = new Date(elapsed.getTime() + 900_001);
+      await expect(retirement.acceptStorageDeletion(target, 'ops-reviewer', deleteExact, afterGrace)).rejects.toThrow('grace');
+      expect(deleteExact).not.toHaveBeenCalled();
+      await retirement.acceptStorageDeletion(target, 'ops-second', deleteExact, afterGrace);
+      expect(deleteExact).toHaveBeenCalledTimes(1);
+      expect(await database.query.privateArtifactRevisions.findFirst({ where: eq(privateArtifactRevisions.artifactId, artifact.artifactId) }))
+        .toMatchObject({ readyAt: null, retiredAt: elapsed, storageDeleteAcceptedAt: afterGrace });
+    } finally {
+      if (previous === undefined) delete process.env.MKETY_STUDIO_RETENTION_PURGE_ENABLED;
+      else process.env.MKETY_STUDIO_RETENTION_PURGE_ENABLED = previous;
+    }
   } finally {
     await fixture.client.close();
   }

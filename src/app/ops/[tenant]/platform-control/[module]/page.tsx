@@ -32,6 +32,7 @@ import { getPublishedAppExperience , getPublishedControlCenterModule } from '@/f
 import { PlatformContentDraftForm } from '@/features/platform-content/components/admin/PlatformContentDraftForm';
 import { requirePlatformControlAccess } from '@/features/platform-content/server/authorization';
 import { getEditorialDraft } from '@/features/platform-content/server/editorial-drafts';
+import { reviewStudioRetirement } from '@/features/product-contracts/server/studio-retirement-operator';
 import { readStudioRetentionOverview } from '@/features/product-contracts/server/studio-retention-overview';
 import { grantManualTenantCredits } from '@/features/usage-credits/server/admin-actions';
 import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
@@ -345,6 +346,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
             {studioRetention ? (
               <div className="grid gap-2 text-sm md:grid-cols-2">
                 <p>Indexed revisions: {studioRetention.totalRevisions}</p>
+                <p>Retired revisions: {studioRetention.retiredRevisions}</p>
+                <p>Storage deletion accepted (not permanent erasure): {studioRetention.storageDeleteAccepted}</p>
                 <p>Without direct grant: {studioRetention.unreviewedRevisions}</p>
                 <p>Derived revisions (separate lineage review): {studioRetention.derivedRevisions}</p>
                 <p>Direct retention deadlines elapsed: {studioRetention.directRetentionReview}</p>

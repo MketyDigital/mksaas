@@ -77,7 +77,7 @@ it('requires an explicit ready revision grant and denies expired, mismatched or 
     await expect(service.canUse(derivedUse, now)).resolves.toBe(false);
     await expect(service.canReuseDerived(derivedUse, lineage, now)).resolves.toBe(true);
     expect(await readStudioRetentionOverview(database, now)).toEqual({
-      totalRevisions: '2', unreviewedRevisions: '1', derivedRevisions: '1', directRetentionReview: '0',
+      totalRevisions: '2', retiredRevisions: '0', storageDeleteAccepted: '0', unreviewedRevisions: '1', derivedRevisions: '1', directRetentionReview: '0',
       revokedGrants: '0', expiredRightsGrants: '0',
     });
     expect(await readStudioRetentionOverview(database, new Date('2026-12-21T00:00:00Z'))).toMatchObject({

@@ -5,7 +5,8 @@ import type { Database } from '@/shared/db';
 import { privateArtifactRevisions, productContractUsage, sharedJobs, studioArtifactRights } from '@/shared/db/schema';
 import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
 
-import { studioGeneratedRequestKey } from './studio-capability-keys';
+import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from './capability-accounting';
+import { isStudioGeneratedCapability, studioGeneratedRequestKey } from './studio-capability-keys';
 
 const target = z.strictObject({
   tenantId: z.uuid(), projectId: z.uuid(), artifactId: z.uuid(), revisionId: z.uuid(), contractId: z.uuid(),
@@ -32,10 +33,23 @@ async function checkReview(tx: Tx, input: Target, now: Date) {
   const [artifact] = await tx.select().from(privateArtifactRevisions).where(where(input)).for('update');
   const key = artifact && studioGeneratedRequestKey(input.contractId, artifact.idempotencyKey);
   if (!artifact || !key || artifact.storage !== 'azure-blob') throw new Error('Only exact Studio generated Blob revisions may be reviewed.');
-  const [settled] = await tx.select({ id: productContractUsage.id }).from(productContractUsage)
+  const [settled] = await tx.select().from(productContractUsage)
     .where(and(eq(productContractUsage.contractId, input.contractId), eq(productContractUsage.requestKey, key),
       eq(productContractUsage.status, 'settled'))).limit(1);
-  if (!settled) throw new Error('Studio generated settlement unavailable.');
+  if (!settled?.pricingSnapshot || !settled.providerReceipt || !isStudioGeneratedCapability(settled.capability)) {
+    throw new Error('Studio generated settlement unavailable.');
+  }
+  const { price } = normalizeCapabilityPrice(settled.pricingSnapshot);
+  const receipt = normalizeCapabilityReceipt(settled.providerReceipt);
+  const measured = calculateCapabilityCharge(price, receipt);
+  const output = receipt.outputArtifact;
+  if (price.projectId !== input.projectId || measured.actual !== settled.actualMinor ||
+    measured.reserved !== settled.reservedMinor || measured.providerReserved !== settled.reservedProviderCostUsdMicros ||
+    measured.providerActual !== settled.actualProviderCostUsdMicros || !output ||
+    output.artifactId !== artifact.artifactId || output.revisionId !== artifact.revisionId ||
+    output.sha256 !== artifact.sha256 || output.byteLength !== artifact.byteLength || output.contentType !== artifact.contentType) {
+    throw new Error('Studio retirement settlement evidence mismatch.');
+  }
   const grants = await tx.select().from(studioArtifactRights).where(eq(studioArtifactRights.artifactId, input.artifactId));
   if (!grants.length || !grants.some((grant) => grant.contractId === input.contractId) ||
     grants.some((grant) => grant.retainUntil > now || grant.rightsUntil > now || grant.derivedReusePolicySha256 !== null ||
