@@ -22,7 +22,7 @@ export function growthTelegramOutcome(response:TelegramResult):"sent"|"retry"|"f
 }
 function retryDelay(response:TelegramResult){return Math.min(300,Math.max(1,Number(response.parameters?.retry_after)||15))}
 
-const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at
+export const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at
  FROM growth_campaigns g
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -34,7 +34,7 @@ const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,
 
 /** A dedicated bot-created invite is an acquisition correlation, not consent by itself.
  * The owner must attest affirmative upstream consent, document the source and control link distribution.
- * A redacted, forwarded/unknown or unverified owner-created invite never automatically grants consent.
+ * A redacted or unknown invite cannot auto-grant; Telegram cannot distinguish forwarding of the exact dedicated link.
  */
 export function externalConsentForJoin(row:any,request:any):string|null{
  const link=request?.invite_link;
@@ -78,6 +78,9 @@ export async function ingestGrowthJoin(db:D1Database,customerId:string,assistant
    .bind(joinId,eventId,String(request.chat.id),String(request.user_chat_id),requestedAt,now,customerId,assistantId,row.id,userId)
  ]);
  const persisted=await db.prepare("SELECT id FROM growth_join_requests WHERE customer_id=? AND assistant_id=? AND telegram_update_id=?").bind(customerId,assistantId,eventId).first<any>();
+ if(persisted&&row.acquisition_mode==="bot_first"){
+  await db.prepare("UPDATE growth_join_requests SET welcome_status='skipped' WHERE id=? AND customer_id=? AND assistant_id=? AND welcome_status='pending' AND EXISTS(SELECT 1 FROM growth_start_events st WHERE st.customer_id=growth_join_requests.customer_id AND st.assistant_id=growth_join_requests.assistant_id AND st.campaign_id=growth_join_requests.campaign_id AND st.contact_id=growth_join_requests.contact_id AND st.welcome_status IN ('sent','processing','unknown'))").bind(persisted.id,customerId,assistantId).run();
+ }
  if(persisted)await processGrowthJoin(db,customerId,assistantId,String(persisted.id),deps);
  return true;
 }
@@ -93,7 +96,7 @@ async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinI
  WHERE j.customer_id=? AND j.assistant_id=? AND j.id=? LIMIT 1`).bind(customerId,assistantId,joinId).first<any>();
 }
 
-async function actionMarkup(db:D1Database,row:any){
+export async function actionMarkup(db:D1Database,row:any){
  let keys:string[]=[];try{keys=JSON.parse(row.welcome_action_keys_json||"[]")}catch{}
  if(!Array.isArray(keys)||keys.length>8)throw new Error("invalid_growth_actions");
  if(!keys.length)return undefined;
