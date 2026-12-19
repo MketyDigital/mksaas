@@ -47,3 +47,19 @@ test("operator then owner opt-in, scoped and fail closed, revoke does not resume
  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events").get().n,6);
  db.close();
 });
+
+test("enabling Growth in an existing workspace leaves sibling assistants and other workspaces disabled",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("INSERT INTO assistants VALUES ('pilot','c1','New test assistant','active',2); INSERT INTO assistant_channels VALUES ('c1','pilot','telegram','active'); INSERT INTO assistant_channels VALUES ('c2','a2','telegram','active')");
+ const owner={customerId:"c1",userId:"owner",role:"owner"};
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM feature_policy WHERE growth_campaigns_enabled<>0").get().n,0);
+ assert.equal((await handleGrowthOperatorApi(patch("/api/ops/growth-entitlement",{customerId:"c1",enabled:true}),adapter,"ops")).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.equal(await growthEnabled(adapter,"c1","pilot"),false);
+ assert.equal((await handleGrowthPolicyApi(patch("/api/growth-policy",{assistantId:"pilot",enabled:true}),adapter,"c1",owner)).status,200);
+ assert.equal(await growthEnabled(adapter,"c1","pilot"),true);
+ assert.equal(await growthEnabled(adapter,"c1","a1"),false);
+ assert.equal(await growthEnabled(adapter,"c2","a2"),false);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_campaigns WHERE status='active'").get().n,0);
+ db.close();
+});

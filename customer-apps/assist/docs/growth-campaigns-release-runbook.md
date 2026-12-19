@@ -1,10 +1,10 @@
 # Growth & Campaigns — release acceptance runbook
 
-Status: implementation branch only; no production release authorized by this checklist alone. Use exact PR head, and record results and measured resource usage, not assumed passes. No production customer bot, channel, data or message is used for the disposable acceptance stage.
+Status: user-authorized disabled-by-default deployment after automated checks and code audit, followed by a controlled pilot on a newly created assistant within one existing workspace. No activation or existing customer audience is authorized by deployment. Use exact PR head and record actual results. Real live acceptance remains a gate before general advertising or rollout.
 
 ## Test environment
 
-Use an isolated Assist deployment/test D1 database (same migration chain), separate bot, private general and VIP channels, private content studio, disposable consenting accounts. Do not paste tokens or screenshots containing personal information into issues, logs or handoff. Keep the bot's token in the existing secret facility. Provide synthetic screenshots only. Existing production Worker, queue, database, DO, KV and R2 bindings must not be changed for acceptance. No new production resource is required.
+Preferred full isolation is a separate deployment/test database. User has selected a narrower production pilot after disabled-by-default deployment: use a fresh assistant in one existing workspace, new BotFather token never connected to any other assistant or Telegram Business connection, private general and VIP channels, optional private content studio, and consenting non-owner/non-admin test accounts. Existing owner/admin-linked Telegram accounts are intentionally ignored as customer senders. No advertising or existing subscribers until acceptance. Do not paste tokens or screenshots containing personal information into issues, logs or handoff. Keep the bot's token in the existing secret facility. Provide synthetic screenshots only. Existing production Worker, queue, database, DO, KV and R2 bindings must not be changed for acceptance. No new production resource is required.
 
 ## Disposable Telegram preflight
 
@@ -52,9 +52,9 @@ Owner-only explicit evidence removal is implemented for reviewed approved/reject
 
 ## Release and rollback
 
-1. Resolve all failed CI and live acceptance findings. Obtain exact-head results and resource evidence.
-2. Confirm production DB backup/export and migration compatibility. Apply additive migrations using the established deployment process; no destructive migrations. Deploy runtime disabled for everyone by default. Verify existing production health and no unexpected activity.
-3. Operator grants only pilot customer, owner opts in selected assistant and verifies channels and protected links. Owner configures content, actual consent source and qualification methods; confirm Human Operations. Activate only after disposable end-to-end checks.
+1. Resolve all failed automated CI checks and audit findings. Obtain exact-head normal and stress results. Live acceptance and actual resource evidence remain required before general rollout; user authorizes disabled deployment before these live tests.
+2. On initial Growth installation the existing deploy workflow captures a D1 Time Travel bookmark before migrations and verifies zero entitled workspaces, enabled assistants and active campaigns after migration, before Worker deploy. Deploy disabled for everyone; verify existing health and inference. No automatic database restore: it would lose subsequent writes.
+3. Operator grants only pilot customer, owner opts in selected assistant and verifies channels and protected links. Owner configures content, actual consent source and qualification methods; confirm Human Operations. Activate only the newly created test assistant with private test channels and consenting testers. Run the live end-to-end matrix here before advertising or enabling any other assistant.
 4. Start with small pilot audience and monitor. Pause campaign, disable assistant, or revoke Operator entitlement on anomalies. In-flight external requests cannot be recalled. Roll back Worker using existing procedure if required, retain additive tables. No forced broadcast, no production test sends without authorization.
 
 Record exact commit, environment, findings, metrics, CI links, approval/activation state and rollback result in handoff.
