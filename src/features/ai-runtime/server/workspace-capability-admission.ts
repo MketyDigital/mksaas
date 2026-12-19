@@ -16,7 +16,7 @@ import {
 } from './commercial-admission';
 import { conservativeInputTokenUpperBound } from './commercial-estimation';
 import { measureWorkspaceCapability } from './workspace-capability-measurement';
-import type { SharedCapabilityRequest } from '../providers/capability-contracts';
+import type { SharedCapabilityAdapter, SharedCapabilityRequest } from '../providers/capability-contracts';
 import type { executeScopedCapability } from '../providers/capability-runtime';
 
 type Admit = Parameters<typeof executeScopedCapability>[0]['admit'];
@@ -58,7 +58,7 @@ export function createWorkspaceCapabilityAdmission(config: {
   routeId: string;
   tariff: WorkspaceLanguageTariff;
   authorize?(): Promise<void>;
-}): Admit {
+}): (request: SharedCapabilityRequest, adapter: Pick<SharedCapabilityAdapter, 'route'>) => ReturnType<Admit> {
   return async (request, adapter) => {
     const { tenantId, projectId, tariff } = config;
     if (request.capability !== 'language' || request.scope.product !== 'ai-workspace' ||

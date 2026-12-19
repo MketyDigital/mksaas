@@ -29,6 +29,7 @@ export async function* streamCentralSdkStep(
   model: LanguageModel,
   request: CentralAiStreamRequest,
   nativeSearch?: ToolSet[string],
+  internal?: { statelessAzure: true; onStepEvidence(evidence: unknown): void },
 ): AsyncGenerator<CentralAiStreamEvent> {
   request.signal.throwIfAborted();
   const tools: ToolSet = Object.create(null);
@@ -64,12 +65,14 @@ export async function* streamCentralSdkStep(
       tools,
       stopWhen: stepCountIs(1),
       maxRetries: 0,
+      ...(internal?.statelessAzure ? { providerOptions: { azure: { store: false } } } : {}),
       abortSignal: signal,
       timeout: 60_000,
       onError: () => {},
     });
 
     let usage: { inputTokens?: number; outputTokens?: number } | undefined;
+    let evidence: unknown;
     for await (const event of result.fullStream) {
       signal.throwIfAborted();
       switch (event.type) {
@@ -92,12 +95,15 @@ export async function* streamCentralSdkStep(
         case 'abort':
           throw new Error('AI provider stream was aborted.');
         case 'finish-step':
+          if (internal && usage) throw new Error('Unexpected multiple provider steps.');
           usage = { inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens };
+          if (internal) evidence = event;
           break;
         case 'finish':
           if (event.finishReason === 'error' || event.finishReason === 'interrupted' || !usage) {
             throw new Error('AI provider stream failed or ended without a step receipt.');
           }
+          internal?.onStepEvidence(evidence);
           yield {
             type: 'finished',
             ...usage,

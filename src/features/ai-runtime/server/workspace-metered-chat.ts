@@ -20,7 +20,7 @@ const settingsSchema = z.strictObject({
   nativeSearch: meter.extend({ maxRequests: z.number().int().min(1).max(10) }).optional(),
 });
 
-function readMeteredChatSettings() {
+export function readMeteredChatSettings() {
   const raw = process.env.MKETY_WORKSPACE_METERED_LANGUAGE_POLICY;
   if (process.env.MKETY_WORKSPACE_METERED_CHAT_ENABLED !== 'true' || !raw) return null;
   try {
