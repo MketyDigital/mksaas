@@ -345,14 +345,17 @@ export function createProductContractService(database: Pick<Database, 'transacti
             byteLength: artifact.byteLength, contentType: artifact.contentType,
           });
         } else if (artifactIds?.length) throw new Error('Unexpected generated capability output.');
+        // Canonicalize after attaching local evidence too: JSONB key order and
+        // the insertion order of outputArtifact must not affect replay.
+        const canonicalReceipt = normalizeCapabilityReceipt(receipt);
         if (hold.providerReceipt !== null) {
-          if (JSON.stringify(normalizeCapabilityReceipt(hold.providerReceipt)) !== JSON.stringify(receipt)) {
+          if (JSON.stringify(normalizeCapabilityReceipt(hold.providerReceipt)) !== JSON.stringify(canonicalReceipt)) {
             throw new Error('Conflicting capability receipt requires review.');
           }
           return;
         }
         if (hold.status !== 'held') throw new Error('Capability hold unavailable.');
-        await tx.update(productContractUsage).set({ providerReceipt: receipt }).where(where);
+        await tx.update(productContractUsage).set({ providerReceipt: canonicalReceipt }).where(where);
       });
     },
     /** Trusted recovery entry point: no provider call and no current-rate lookup. */

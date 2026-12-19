@@ -51,6 +51,12 @@ it('binds generated output evidence to one settled agreement and requires a sepa
     await ledger.recordCapabilityReceipt(contract, agreement.id, key, receipt, [artifact.artifactId]);
     await ledger.recordCapabilityReceipt(contract, agreement.id, key, receipt, [artifact.artifactId]);
     await expect(rights.approve(contract, 'ops', grant, now)).rejects.toThrow('settlement unavailable');
+    await expect(ledger.recordCapabilityReceipt(contract, agreement.id, key, { ...receipt, providerRequestId: 'conflict' }, [artifact.artifactId])).rejects.toThrow('Conflicting');
+    await database.update(privateArtifactRevisions).set({ sha256: 'd'.repeat(64) }).where(eq(privateArtifactRevisions.artifactId, artifact.artifactId));
+    await expect(ledger.recordCapabilityReceipt(contract, agreement.id, key, receipt, [artifact.artifactId])).rejects.toThrow('Conflicting');
+    await database.update(privateArtifactRevisions).set({ sha256: artifact.sha256 }).where(eq(privateArtifactRevisions.artifactId, artifact.artifactId));
+    await ledger.settleRecordedCapability(contract, agreement.id, key);
+    await ledger.recordCapabilityReceipt(contract, agreement.id, key, receipt, [artifact.artifactId]);
     await ledger.settleRecordedCapability(contract, agreement.id, key);
     expect(await database.query.productContractUsage.findFirst({ where: eq(productContractUsage.requestKey, key) })).toMatchObject({
       status: 'settled', actualMinor: 2n, actualProviderCostUsdMicros: 3n, providerReceipt: { outputArtifact: {
