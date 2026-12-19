@@ -2,7 +2,7 @@ import { handleGrowthCampaignStart } from "./growth/bot-first";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
 import { processGrowthDeliveries } from "./growth/delivery";
-import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut } from "./growth/actions";
+import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription } from "./growth/actions";
 import { growthCallbackAction } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
 import { handleGrowthCampaignApi } from "./growth/config";
@@ -1740,6 +1740,8 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     }
   }
   if (Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private") {
+    const subscriptionHandled=await handleGrowthSubscription(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
+    if(subscriptionHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthSubscription:true});}
     const startHandled=await handleGrowthCampaignStart(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
     if(startHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthStart:true});}
     const vipHandled=await handleGrowthVipEvidence(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthVipDeps(env),token);

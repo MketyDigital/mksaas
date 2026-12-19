@@ -73,3 +73,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Activation portal and regression tests
 - Bot-first checkpoint b864d805 passed Assist CI 50498287389. Added activation/resume/pause portal, upstream consent acknowledgement, acquisition URL display, and activation tests for owner authority, explicit attestations, identity mismatch, audit and automatic pause on entitlement revocation. New cron wrapper uses one partial-index probe when no active campaign exists; paused pending work recovers on explicit reactivation. Latest CI pending. No actual Telegram sends, activation, merge or deployment.
+
+## Explicit Telegram consent
+- Added `/subscribe` for a single known active campaign and `/subscribe <campaign-id>` for explicit scope; only genuine private messages can restore consent, never a stale replay after withdrawal. First-party opt-in is separate from joining or starting the bot. UI shows the campaign-specific command and explains when upstream consent is appropriate. Added regression test. No outbound customer sends performed. CI pending.

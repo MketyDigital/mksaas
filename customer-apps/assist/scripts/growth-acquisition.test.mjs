@@ -1,3 +1,4 @@
+import { handleGrowthSubscription, withdrawGrowthConsent } from "../src/growth/actions.ts";
 import { handleGrowthActivationApi } from "../src/growth/activation.ts";
 import { handleGrowthCampaignStart, campaignStartUrl } from "../src/growth/bot-first.ts";
 import test from "node:test";
@@ -136,5 +137,22 @@ test("activation is owner-only, explicit, current-identity checked and pause sur
  db.exec("UPDATE feature_policy SET growth_campaigns_enabled=1");
  assert.equal(get().status,"paused");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events").get().n,3);
+ db.close();
+});
+
+test("explicit private subscribe grants only scoped consent, never from start alone or stale replay",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const at=Math.floor(Date.now()/1000)-10;
+ const deps={now:()=>at,token:"token",getToken:async()=>"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:m==="approveChatJoinRequest"?true:{message_id:5}}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/subscribe g"};
+ assert.equal(await handleGrowthSubscription(adapter,"c","a",msg,"51",deps),true);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
+ assert.equal(db.prepare("SELECT private_chat_id FROM growth_contacts").get().private_chat_id,"456");
+ assert.equal(await withdrawGrowthConsent(adapter,"c","a",{...msg,date:at+2,text:"/stop"}),true);
+ await handleGrowthSubscription(adapter,"c","a",msg,"51",deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
+ await handleGrowthSubscription(adapter,"c","a",{...msg,date:at+3},"53",deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
  db.close();
 });
