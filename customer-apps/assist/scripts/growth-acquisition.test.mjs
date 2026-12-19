@@ -156,3 +156,21 @@ test("explicit private subscribe grants only scoped consent, never from start al
  assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
  db.close();
 });
+
+test("owner-created general request links activate only with explicit attestation and a verified VIP link",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_campaigns SET status='draft',general_invite_url='https://t.me/+ownerGeneral',vip_invite_url='https://t.me/+vip123'; UPDATE growth_campaign_settings SET general_link_bot_id=NULL,general_link_verified_at=NULL,vip_link_bot_id='123',vip_link_verified_at=1");
+ const row=()=>db.prepare("SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.vip_link_bot_id,s.general_link_verified_at,s.vip_link_verified_at FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id").get();
+ const owner={customerId:"c",userId:"owner",role:"owner"},body={protectedLinksConfirmed:true,generalRequestsConfirmed:true,resumeScheduledConfirmed:true};
+ const deps={getToken:async()=>"token",register:async()=>true,verify:async()=>({botId:"123",username:"ExampleBot"})};
+ const invoke=(input=body)=>handleGrowthActivationApi(new Request("https://example.test/activate",{method:"POST",body:JSON.stringify(input)}),adapter,owner,row(),["api","growth","campaigns","g","activate"],deps);
+ assert.equal((await invoke({...body,protectedLinksConfirmed:false})).status,400);
+ db.exec("UPDATE growth_campaign_settings SET vip_link_verified_at=NULL");
+ assert.equal((await invoke()).status,409);
+ db.exec("UPDATE growth_campaign_settings SET vip_link_verified_at=1,general_link_bot_id='wrong',general_link_verified_at=1");
+ assert.equal((await invoke()).status,409);
+ db.exec("UPDATE growth_campaign_settings SET general_link_bot_id=NULL,general_link_verified_at=NULL");
+ assert.equal((await invoke()).status,200);
+ assert.equal(row().status,"active");
+ db.close();
+});

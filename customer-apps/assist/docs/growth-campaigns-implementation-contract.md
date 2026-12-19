@@ -51,3 +51,6 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 - [x] Optional inline action buttons on scheduled sequence/broadcast messages (0074).
 - [ ] Complete retention policy, representative resource measurements and delivery race hardening; live secretary/Telegram acceptance.
 - [ ] Execute full regression and real Telegram acceptance; production release gates.
+
+### General invitation compatibility
+General acquisition can use an existing owner-created join-request link or an Assist-generated link. Owner attestation is required for the former because another admin's invite settings are not verifiable via this bot. Verify live before promotion. Upstream consent auto-recording remains limited to the dedicated, verified bot-created general link with affirmative-consent attestation; other contacts need recorded evidence or an explicit subscribe command. VIP automated invite fulfillment always requires the verified bot-created protected link.

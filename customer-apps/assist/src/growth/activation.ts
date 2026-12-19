@@ -11,7 +11,10 @@ export function activationAttested(body:any){
 }
 export function activationConfigReady(row:any){
  return Boolean(row.verified_at&&row.verified_bot_id&&row.welcome_content_id&&Number(row.auto_approve)===1&&
- row.general_link_verified_at&&row.vip_link_verified_at&&row.general_link_bot_id===row.verified_bot_id&&row.vip_link_bot_id===row.verified_bot_id&&
+ row.vip_link_verified_at&&row.vip_link_bot_id===row.verified_bot_id&&
+ // General link can be supplied by the owner; actual admission is based on a channel join request.
+ // If bot-managed verification exists it must match the selected bot.
+ ((row.general_link_verified_at==null&&row.general_link_bot_id==null)||(row.general_link_verified_at&&row.general_link_bot_id===row.verified_bot_id))&&
  invite.test(String(row.general_invite_url??""))&&invite.test(String(row.vip_invite_url??"")));
 }
 export async function handleGrowthActivationApi(request:Request,db:D1Database,session:Session,row:any,path:string[],deps:Deps):Promise<Response|null>{
@@ -66,10 +69,10 @@ export async function handleGrowthActivationApi(request:Request,db:D1Database,se
      JOIN assistant_channels ch ON ch.customer_id=p.customer_id AND ch.assistant_id=p.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=?
      WHERE p.customer_id=growth_campaigns.customer_id AND p.assistant_id=growth_campaigns.assistant_id AND p.enabled=1)
     AND EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.campaign_id=growth_campaigns.id AND s.customer_id=growth_campaigns.customer_id AND s.assistant_id=growth_campaigns.assistant_id
-      AND s.verified_bot_id=? AND s.verified_at=? AND s.general_link_bot_id=? AND s.vip_link_bot_id=? AND s.general_link_verified_at=? AND s.vip_link_verified_at=?
+      AND s.verified_bot_id=? AND s.verified_at=? AND s.general_link_bot_id IS ? AND s.vip_link_bot_id=? AND s.general_link_verified_at IS ? AND s.vip_link_verified_at=?
       AND s.welcome_content_id=? AND s.welcome_mode=? AND s.welcome_action_keys_json IS ? AND s.fallback_text IS ?)
     AND NOT EXISTS(SELECT 1 FROM growth_vip_methods m WHERE m.customer_id=growth_campaigns.customer_id AND m.assistant_id=growth_campaigns.assistant_id AND m.campaign_id=growth_campaigns.id
-      AND NOT EXISTS(SELECT 1 FROM human_operations_settings hs WHERE hs.customer_id=m.customer_id AND hs.assistant_id=m.assistant_id AND hs.approvals_enabled=1 AND EXISTS(SELECT 1 FROM json_each(hs.allowed_kinds_json) j WHERE j.value=CASE m.kind WHEN 'partner_signup' THEN 'verify_partner_signup' WHEN 'retag' THEN 'verify_partner_signup' WHEN 'verified_purchase' THEN 'verify_payment' ELSE 'custom' END)))`).bind(at,...scope,row.status,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url,row.vip_invite_url,verified.botId,verified.botId,row.verified_at,verified.botId,verified.botId,row.general_link_verified_at,row.vip_link_verified_at,row.welcome_content_id,row.welcome_mode,row.welcome_action_keys_json??null,row.fallback_text??null),
+      AND NOT EXISTS(SELECT 1 FROM human_operations_settings hs WHERE hs.customer_id=m.customer_id AND hs.assistant_id=m.assistant_id AND hs.approvals_enabled=1 AND EXISTS(SELECT 1 FROM json_each(hs.allowed_kinds_json) j WHERE j.value=CASE m.kind WHEN 'partner_signup' THEN 'verify_partner_signup' WHEN 'retag' THEN 'verify_partner_signup' WHEN 'verified_purchase' THEN 'verify_payment' ELSE 'custom' END)))`).bind(at,...scope,row.status,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url,row.vip_invite_url,verified.botId,verified.botId,row.verified_at,row.general_link_bot_id??null,verified.botId,row.general_link_verified_at??null,row.vip_link_verified_at,row.welcome_content_id,row.welcome_mode,row.welcome_action_keys_json??null,row.fallback_text??null),
    audit("growth.campaign.activated",at),
    db.prepare("UPDATE growth_campaign_settings SET verified_at=?,verified_bot_username=?,activated_at=?,activated_by_user_id=?,protected_links_attested_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND changes()>0").bind(at,verified.username,at,session.userId,at,at,...scope)
   ]);
