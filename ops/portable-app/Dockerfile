@@ -5,6 +5,8 @@ WORKDIR /app
 ENV HUSKY=0 NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
+# Preserve the audited local braces dependency in the frozen install layer.
+COPY ops/vendor/braces ./ops/vendor/braces
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN SKIP_ENV_VALIDATION=true MKETY_OCI_BUILD=true pnpm build:next

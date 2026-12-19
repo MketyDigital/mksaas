@@ -42,7 +42,8 @@ export async function claimScopedDispatch(tx: Tx, raw: Scope, now?: Date) {
   if (row.requestsPerMinute === null) return;
   // DB clock is authoritative across app instances; explicit time only for fixtures.
   const [clock] = now ? [{ minute: new Date(Math.floor(now.getTime() / 60000) * 60000).toISOString() }]
-    : await tx.select({ minute: sql<string>`date_trunc('minute', clock_timestamp())::text` });
+    : await tx.select({ minute: sql<string>`date_trunc('minute', clock_timestamp())::text` })
+      .from(sharedRuntimeControls).where(eq(sharedRuntimeControls.id, row.id)).limit(1);
   const minute = new Date(clock.minute);
   if (!Number.isFinite(minute.getTime()) || row.windowCount < 0 ||
     (row.windowStart && row.windowStart > minute)) throw new Error('Scoped processing window unavailable.');

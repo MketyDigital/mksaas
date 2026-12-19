@@ -42,7 +42,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/sha
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { studioImageRoutes, studioLanguageRoutes, studioSpeechRoutes } from '@/shared/db/schema';
-import { formatProviderUsdMicros, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
+import { formatProviderUsdMicros, readScopedCostAlerts, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
 import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -154,6 +154,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let speechConnections = null;
   let runtimeControls = null;
   let runtimeControlHistory = null;
+  let scopedCostAlerts = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -205,6 +206,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       withAdminTimeout(createSharedRuntimeControls(db).list(), null),
       withAdminTimeout(createSharedRuntimeControls(db).history(), null),
     ]);
+    if (runtimeControls !== null) scopedCostAlerts = await withAdminTimeout(readScopedCostAlerts(db, runtimeControls), null);
   }
 
   if (isMediaConnector) {
@@ -339,7 +341,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
               <p className="text-sm text-muted-foreground">Cost overview unavailable. No zero-cost assumption.</p>
             )}
             <p className="mt-4 text-sm text-muted-foreground">
-              Supplier reconciliation, period filters, alerts and resource allocation telemetry are pending.
+              Supplier reconciliation, period filters and resource allocation telemetry are pending. Scoped cost alerts below are informational only.
             </p>
           </CardContent>
         </Card>
@@ -359,6 +361,17 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
                 <p>Monitoring threshold: {policy.alertUsdMicros === null ? 'Not set' : formatProviderUsdMicros(policy.alertUsdMicros.toString())}</p>
               </div>
             ))}
+            <div className="space-y-2">
+              <p className="font-medium">Cumulative scoped cost alerts</p>
+              <p className="text-xs text-muted-foreground">Known settled estimates plus held exposure; not supplier bills. No automatic pause, dispatch denial or customer charge.</p>
+              {scopedCostAlerts === null ? <p>Alert evaluation unavailable.</p> : scopedCostAlerts.length === 0 ? <p>No monitoring thresholds configured.</p> : scopedCostAlerts.map((alert) => (
+                <div key={alert.tenantId + ':' + alert.product} className="rounded border p-2 text-sm">
+                  <p>{alert.tenantId} · {alert.product} · {alert.status}</p>
+                  <p>Settled {formatProviderUsdMicros(alert.settledUsdMicros)} · Held {formatProviderUsdMicros(alert.heldUsdMicros)} · Threshold {formatProviderUsdMicros(alert.thresholdUsdMicros)}</p>
+                  <p>Unknown cost evidence: {alert.reviewRows}</p>
+                </div>
+              ))}
+            </div>
             <form action={saveSharedRuntimeControl.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
               <label className="block text-sm font-medium">Exact scoped policy JSON
                 <textarea name="policy" required maxLength={4000} rows={6} className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs"
