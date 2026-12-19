@@ -435,6 +435,13 @@
       "when": 1797494400005,
       "tag": "0061_studio_language_routes",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797667200000,
+      "tag": "0062_studio_image_routes",
+      "breakpoints": true
     }
   ]
 }
