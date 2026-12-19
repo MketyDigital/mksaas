@@ -46,8 +46,7 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 - [x] Bot-scoped media and transport-change invalidation (0065).
 - [x] Lazy sequence and broadcast delivery engine and sequence action enrollment (0066; activation remains unavailable).
 - [x] Schedule and audience UI, VIP application/review, scoped entitlement projection, protected invite generation and VIP admission (0067–0069).
-- [ ] Complete VIP UI, menu actions, bot-first welcome, campaign activation and final regression/live acceptance.
-- [ ] Telegram content studio, action routing, opt-out/activation integration and normal secretary handoff.
-- [ ] Scheduler, broadcast/sequence delivery, resource constraints.
-- [ ] Human approvals to VIP entitlements, membership reconciliation, portal.
+- [x] VIP UI, menus, fast join intake, opt-out and reconnect hardening, bot-first and guarded activation/pause (0070–0072).
+- [x] Bounded audience pagination, explicit existing-contact enrollment and capped on-demand summary (0073).
+- [ ] Complete retention policy, representative resource measurements and delivery race hardening; live secretary/Telegram acceptance.
 - [ ] Execute full regression and real Telegram acceptance; production release gates.

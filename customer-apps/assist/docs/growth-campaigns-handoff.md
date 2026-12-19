@@ -76,3 +76,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Explicit Telegram consent
 - Added `/subscribe` for a single known active campaign and `/subscribe <campaign-id>` for explicit scope; only genuine private messages can restore consent, never a stale replay after withdrawal. First-party opt-in is separate from joining or starting the bot. UI shows the campaign-specific command and explains when upstream consent is appropriate. Added regression test. No outbound customer sends performed. CI pending.
+
+## Audience management checkpoint
+- 61bca35c exact-head Assist CI 50498717672 passed. Added 0073 covering indexes for contact cursor and delivery history, 50-contact pagination, bounded owner-initiated enrollment of existing eligible contacts (versioned and idempotent), and on-demand audience summary capped at 10,001 rows, explicitly marked partial. No new scheduled scanning, consent grant, or resources. Tests authored; exact-head CI pending. Known contacts only, not a Telegram historical subscriber import. Remaining: live acceptance, resource measurement/throughput tuning, retention, delivery race hardening and root security audit. No production changes.

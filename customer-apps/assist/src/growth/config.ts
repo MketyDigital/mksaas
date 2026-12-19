@@ -1,3 +1,4 @@
+import { handleGrowthAudienceApi } from "./audience.ts";
 import { handleGrowthActivationApi } from "./activation.ts";
 import { handleGrowthVipApi } from "./vip-config.ts";
 import { handleGrowthScheduleApi } from "./schedule-config.ts";
@@ -100,14 +101,11 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const activation=await handleGrowthActivationApi(request,db,session,row,path,{...deps,verify:verifyGrowthChannels});if(activation)return activation;
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
  const vip=await handleGrowthVipApi(request,db,session,row,path,deps.media);if(vip)return vip;
+ const audience=await handleGrowthAudienceApi(request,db,session,row,path);if(audience)return audience;
  if(path.length===4&&request.method==="GET"){
   const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
   return json({campaign:row,content:content.results??[],actions:actions.results??[]});
- }
- if(path[4]==="contacts"&&path.length===5&&request.method==="GET"){
-  const rows=await db.prepare("SELECT id,telegram_user_id,first_name,general_membership,vip_membership,reachability,consent_state,consent_source,consent_at FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
-  return json({contacts:rows.results??[]});
  }
  if(path[4]==="contacts"&&validId(path[5])&&path[6]==="consent"&&path.length===7&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),source=str(body?.source,500),state=body?.state;

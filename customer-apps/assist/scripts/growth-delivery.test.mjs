@@ -1,3 +1,4 @@
+import { handleGrowthAudienceApi } from "../src/growth/audience.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -10,12 +11,13 @@ async function fixture(){
  CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT,automation_paused INTEGER); INSERT INTO customers VALUES ('c','active',0);
  CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT,status TEXT,automation_paused INTEGER); INSERT INTO assistants VALUES ('a','c','active',0);
  CREATE TABLE users(id TEXT PRIMARY KEY);
+ CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);
  CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c',1,1);
  CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c','a','telegram','active','123');
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -73,5 +75,23 @@ test("per-bot budget is bounded and sequence validation rejects unsafe values",a
  assert.equal(await reserveGrowthSend(adapter,"123",1000),false);
  assert.equal(await reserveGrowthSend(adapter,"123",1060),true);
  assert.throws(()=>normalizeSequence({key:"x",name:"Test",steps:[{contentId:"c",audience:"all",delaySeconds:-1}]}));
+ db.close();
+});
+
+test("contact pagination and explicit bounded backfill are scoped and idempotent",async()=>{
+ const {db,adapter}=await fixture();
+ for(let i=0;i<65;i++)db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES (?,'c','a','g',?,?,'eligible',?,1,1)").run("lead"+String(i).padStart(3,"0"),String(1000+i),String(1000+i),i===0?"withdrawn":"granted");
+ const row={id:"g",customer_id:"c",assistant_id:"a",status:"active"},owner={customerId:"c",userId:"owner",role:"owner"};
+ const req=(action,after="",session=owner)=>handleGrowthAudienceApi(new Request("https://example.test/contacts?after="+after),adapter,session,row,["api","growth","campaigns","g",action]);
+ const first=await (await req("contacts")).json();assert.equal(first.contacts.length,50);assert.ok(first.nextCursor);
+ const second=await (await req("contacts",first.nextCursor)).json();assert.equal(second.contacts.length,16);assert.equal(second.nextCursor,null);
+ assert.equal((await req("contacts","",{...owner,customerId:"other"})).status,403);
+ const summary=await (await req("audience-summary")).json();assert.equal(summary.counts.captured,66);assert.equal(summary.counts.messaging_candidates,65);
+ const enroll=(after="",session=owner)=>handleGrowthAudienceApi(new Request("https://example.test/enroll",{method:"POST",body:JSON.stringify({sequenceKey:"welcome",version:1,after,confirmed:true})}),adapter,session,row,["api","growth","campaigns","g","enroll-existing"]);
+ assert.equal((await enroll("",{...owner,role:"admin"})).status,403);
+ const b=await (await enroll()).json();assert.equal(b.scanned,50);assert.equal(b.enrolled,49);
+ assert.equal((await (await enroll()).json()).enrolled,0);
+ assert.equal((await (await enroll(b.nextCursor)).json()).enrolled,16);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,65);
  db.close();
 });
