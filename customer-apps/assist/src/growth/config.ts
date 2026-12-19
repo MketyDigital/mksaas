@@ -60,7 +60,7 @@ async function audit(db:D1Database,session:Session,action:string,targetId:string
  VALUES (?,'user',?,? ,?,'growth_campaign',?,?)`).bind(crypto.randomUUID(),session.userId,session.customerId,action,targetId,now()).run();
 }
 async function campaign(db:D1Database,customerId:string,id:string){
- return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.vip_link_bot_id,s.general_link_bot_id,s.vip_link_verified_at,s.general_link_verified_at
+ return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.vip_link_bot_id,s.general_link_bot_id,s.vip_link_verified_at,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at
  FROM growth_campaigns g LEFT JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  WHERE g.customer_id=? AND g.id=? LIMIT 1`).bind(customerId,id).first<any>();
 }
@@ -131,6 +131,16 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    WHERE customer_id=? AND assistant_id=? AND campaign_id=?`).bind(verified.botId,verified.username,now(),now(),...scope).run();
   await audit(db,session,"growth.channels.verified",row.id);
   return json({ok:true,botUsername:verified.username});
+ }
+ if(path[4]==="external-consent"&&path.length===5&&request.method==="PATCH"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  if(typeof body?.enabled!=="boolean")return json({error:"invalid_growth_consent"},400);
+  if(body.enabled&&(body.upstreamExplicitConsent!==true||body.dedicatedLinkControlled!==true||!row.consent_source||!row.general_link_verified_at||row.general_link_bot_id!==row.verified_bot_id))return json({error:"growth_external_consent_attestation_required"},409);
+  const at=now();
+  await db.prepare("UPDATE growth_campaign_settings SET external_consent_enabled=?,consent_attested_at=?,consent_attested_by=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=?").bind(body.enabled?1:0,body.enabled?at:null,body.enabled?session.userId:null,at,...scope).run();
+  await audit(db,session,"growth.external_consent.updated",row.id);
+  return json({ok:true});
  }
  if(path[4]==="invites"&&path.length===5&&request.method==="POST"){
   if(session.role!=="owner")return json({error:"owner_required"},403);

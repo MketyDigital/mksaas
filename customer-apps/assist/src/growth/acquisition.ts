@@ -22,7 +22,7 @@ export function growthTelegramOutcome(response:TelegramResult):"sent"|"retry"|"f
 }
 function retryDelay(response:TelegramResult){return Math.min(300,Math.max(1,Number(response.parameters?.retry_after)||15))}
 
-const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text
+const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at
  FROM growth_campaigns g
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -32,6 +32,18 @@ const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,
  JOIN customers c ON c.id=g.customer_id AND c.status='active' AND c.automation_paused=0
  WHERE g.status='active' AND s.verified_at IS NOT NULL`;
 
+/** A dedicated bot-created invite is an acquisition correlation, not consent by itself.
+ * The owner must attest affirmative upstream consent, document the source and control link distribution.
+ * A redacted, forwarded/unknown or unverified owner-created invite never automatically grants consent.
+ */
+export function externalConsentForJoin(row:any,request:any):string|null{
+ const link=request?.invite_link;
+ if(Number(row.external_consent_enabled)!==1||!row.consent_attested_at||!row.general_link_verified_at||
+   row.general_link_bot_id!==row.verified_bot_id||!row.consent_source||
+   link?.creates_join_request!==true||String(link.creator?.id??"")!==String(row.verified_bot_id)||
+   link.invite_link!==row.general_invite_url)return null;
+ return String(row.consent_source).slice(0,500);
+}
 /** Private join-request permission is never copied into a durable chat ID. */
 export async function ingestGrowthJoin(db:D1Database,customerId:string,assistantId:string,update:any,deps:Dependencies):Promise<boolean>{
  const request=update.chat_join_request,eventId=String(update.update_id??"");
@@ -44,18 +56,22 @@ export async function ingestGrowthJoin(db:D1Database,customerId:string,assistant
  if(!row)return false; // VIP never approved by the acquisition engine.
  const contactId=crypto.randomUUID(),joinId=crypto.randomUUID(),userId=String(request.from.id),requestedAt=Number(request.date),event=Number(eventId);
  if(!Number.isSafeInteger(event))return false;
+ const externalConsent=externalConsentForJoin(row,request);
  await db.batch([
-  db.prepare(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,first_name,general_membership,reachability,general_membership_at,general_event_id,created_at,updated_at)
-   VALUES (?,?,?,?,?,?,'requested','temporary',?,?,?,?)
+  db.prepare(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,first_name,general_membership,reachability,general_membership_at,general_event_id,created_at,updated_at,consent_state,consent_source,consent_at)
+   VALUES (?,?,?,?,?,?,'requested','temporary',?,?,?,?,?,?,?)
    ON CONFLICT(customer_id,assistant_id,campaign_id,telegram_user_id) DO UPDATE SET
    first_name=excluded.first_name,
    general_membership=CASE WHEN growth_contacts.general_membership='joined' THEN 'joined' ELSE 'requested' END,
    general_membership_at=excluded.general_membership_at,general_event_id=excluded.general_event_id,
    reachability=CASE WHEN growth_contacts.reachability='unknown' THEN 'temporary' ELSE growth_contacts.reachability END,
+   consent_state=CASE WHEN growth_contacts.consent_state='unknown' AND excluded.consent_state='granted' THEN 'granted' ELSE growth_contacts.consent_state END,
+   consent_source=CASE WHEN growth_contacts.consent_state='unknown' AND excluded.consent_state='granted' THEN excluded.consent_source ELSE growth_contacts.consent_source END,
+   consent_at=CASE WHEN growth_contacts.consent_state='unknown' AND excluded.consent_state='granted' THEN excluded.consent_at ELSE growth_contacts.consent_at END,
    updated_at=excluded.updated_at
    WHERE growth_contacts.general_membership_at<excluded.general_membership_at OR
     (growth_contacts.general_membership_at=excluded.general_membership_at AND growth_contacts.general_event_id<excluded.general_event_id)`)
-   .bind(contactId,customerId,assistantId,row.id,userId,String(request.from.first_name??"").slice(0,120),requestedAt,event,now,now),
+   .bind(contactId,customerId,assistantId,row.id,userId,String(request.from.first_name??"").slice(0,120),requestedAt,event,now,now,externalConsent?'granted':'unknown',externalConsent,externalConsent?now:null),
   db.prepare(`INSERT OR IGNORE INTO growth_join_requests(id,customer_id,assistant_id,campaign_id,contact_id,telegram_update_id,chat_id,temporary_chat_id,requested_at,retry_at)
    SELECT ?,g.customer_id,g.assistant_id,g.campaign_id,g.id,?,?,?,?,? FROM growth_contacts g
    WHERE g.customer_id=? AND g.assistant_id=? AND g.campaign_id=? AND g.telegram_user_id=?`)
@@ -183,10 +199,14 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
 export async function recoverGrowthJoins(db:D1Database,deps:Dependencies):Promise<void>{
  const now=(deps.now??seconds)();
  const rows=await db.prepare(`SELECT j.id,j.customer_id,j.assistant_id FROM growth_join_requests j
- JOIN growth_campaigns g ON g.id=j.campaign_id AND g.customer_id=j.customer_id AND g.assistant_id=j.assistant_id AND g.status='active'
+ JOIN growth_campaigns g ON g.id=j.campaign_id AND g.customer_id=j.customer_id AND g.assistant_id=j.assistant_id AND g.status='active' AND g.auto_approve=1
+ JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
+ JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+ JOIN assistants a ON a.id=g.assistant_id AND a.customer_id=g.customer_id AND a.status='active' AND a.automation_paused=0
+ JOIN customers c ON c.id=g.customer_id AND c.status='active' AND c.automation_paused=0
  JOIN growth_assistant_policies p ON p.customer_id=j.customer_id AND p.assistant_id=j.assistant_id AND p.enabled=1
  JOIN feature_policy fp ON fp.customer_id=j.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
- WHERE j.retry_at IS NOT NULL AND j.retry_at<=? AND j.approval_status IN ('pending','processing','unknown')
+ WHERE j.retry_at IS NOT NULL AND j.retry_at<=? AND j.approval_attempts<5 AND j.approval_status IN ('pending','processing','unknown')
  ORDER BY j.retry_at,j.id LIMIT 10`).bind(now).all<any>();
  for(const row of rows.results??[])await processGrowthJoin(db,row.customer_id,row.assistant_id,row.id,deps).catch(()=>undefined);
 }
@@ -195,7 +215,7 @@ export async function recoverGrowthJoins(db:D1Database,deps:Dependencies):Promis
 export async function ingestGrowthMembership(db:D1Database,customerId:string,assistantId:string,update:any):Promise<boolean>{
  const member=update.chat_member??update.my_chat_member;
  if(!member?.chat?.id||!Number.isSafeInteger(member.date)||!Number.isSafeInteger(Number(update.update_id)))return false;
- if(!await growthEnabled(db,customerId,assistantId))return false;
+ // Safety updates for previously captured contacts must survive entitlement revocation.
  const event=Number(update.update_id),at=Number(member.date),now=seconds();
  if(update.my_chat_member&&member.chat.type==="private"){
   const user=String(member.chat.id);

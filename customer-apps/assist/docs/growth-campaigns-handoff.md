@@ -61,3 +61,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## VIP portal checkpoint
 - Added owner/admin qualification method and application views, protected invite generation, authorized screenshot access, approval/rejection through the existing Human Approvals endpoint, sequence/menu/VIP method selection in the action composer. No production activation. Exact-head tests pending.
+
+## Activation hardening checkpoint
+- 97aeac00 VIP portal and admission tests passed Assist CI 50497276577. 0070 prevents overlapping active general/VIP/studio channels, records optional external affirmative consent attestation and ties it to exact bot-generated general request link. Unknown/redacted links are not auto-granted; forwarding a link alone cannot prove consent and owner must control distribution and retain evidence. Existing withdrawal never overwritten by acquisition. Fast authenticated join processing bypasses ordinary inbound queue, with durable join claim and 503 retry; previous queued join events still recover. Added webhook capability v3 preservation on same-bot reconnect, legacy repair guard and opt-out/block handling even with feature revoked. Existing traffic remains on old transport. Added tests, exact-head CI pending. Activation endpoint not yet exposed.

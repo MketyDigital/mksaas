@@ -10,6 +10,15 @@ type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:str
 export function isGrowthOptOut(text:string):boolean{
  return /^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing|reminders|follow-?ups)|unsubscribe (?:promotions|marketing|reminders|follow-?ups)|no (?:promotions|follow-?ups))\s*[.!]?$/i.test(text.trim());
 }
+export function isGrowthOnlyOptOut(text:string):boolean{
+ return /^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing)|unsubscribe (?:promotions|marketing)|no promotions)\s*[.!]?$/i.test(text.trim());
+}
+export async function withdrawGrowthConsent(db:D1Database,customerId:string,assistantId:string,message:any):Promise<boolean>{
+ if(message?.chat?.type!=="private"||message?.from?.is_bot||message.business_connection_id||!validId(message.from?.id)||!Number.isSafeInteger(message.date))return false;
+ const at=Number(message.date),userId=String(message.from.id);
+ const result=await db.prepare("UPDATE growth_contacts SET consent_state='withdrawn',consent_source='telegram_opt_out',consent_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND telegram_user_id=? AND (consent_at IS NULL OR consent_at<=?)").bind(at,now(),customerId,assistantId,userId,at).run();
+ return Number(result.meta.changes||0)>0;
+}
 const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.general_invite_url,g.admin_chat_url,g.name AS campaign_name,
  s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.reachability,ct.private_chat_id,ct.consent_state
  FROM growth_actions ga
