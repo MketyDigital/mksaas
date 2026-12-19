@@ -34,6 +34,7 @@ export function createPrivateMediaCapabilities(input: {
     active: input.active,
   });
   return {
+    content,
     uploads: createPrivateArtifactUploads({
       index,
       stores: input.stores,

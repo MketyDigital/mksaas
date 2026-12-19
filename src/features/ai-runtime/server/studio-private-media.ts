@@ -32,6 +32,8 @@ export function createStudioPrivateMedia(database: Database, fetcher: typeof fet
   const capabilities = createPrivateMediaCapabilities({ db: database, stores, active: blob.provider, fetcher });
   return {
     media: capabilities.media,
+    content: capabilities.content,
+    transcription: capabilities.transcription,
     /** Read-only preflight before paid generation. A private reachable container
      * is necessary but not proof of write RBAC; real write acceptance is P6.00.
      */

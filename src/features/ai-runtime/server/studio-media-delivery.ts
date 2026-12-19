@@ -1,0 +1,25 @@
+import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
+import { MAX_PRIVATE_MEDIA_BYTES, type createPrivateArtifactContent } from '@/shared/infrastructure/private-artifact-content';
+
+type Content = Pick<ReturnType<typeof createPrivateArtifactContent>, 'resolve' | 'read'>;
+
+/** Explicit media-delivery grant, independent of generation/reuse. Recheck
+ * immediately after byte verification; do not issue a bearer URL that outlives
+ * revocation. No new generation or commercial claim is performed here.
+ */
+export async function deliverStudioMedia(input: {
+  scope: ArtifactScope; artifactId: string; signal: AbortSignal;
+  content: Content; authorize(): Promise<void>;
+}) {
+  if (input.scope.product !== 'studio') throw new Error('Studio media unavailable.');
+  input.signal.throwIfAborted();
+  await input.authorize();
+  const artifact = await input.content.resolve(input.scope, input.artifactId, input.signal);
+  if (artifact.revision.product !== 'studio' || artifact.revision.tenantId !== input.scope.tenantId ||
+    artifact.revision.projectId !== input.scope.projectId || artifact.revision.artifactId !== input.artifactId ||
+    !['image/png', 'audio/wav', 'audio/mpeg'].includes(artifact.contentType)) throw new Error('Studio media unavailable.');
+  const bytes = await input.content.read(artifact, MAX_PRIVATE_MEDIA_BYTES, input.signal);
+  await input.authorize();
+  input.signal.throwIfAborted();
+  return { bytes, contentType: artifact.contentType };
+}
