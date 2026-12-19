@@ -45,3 +45,11 @@ test("scheduled follow-ups are cancelled by newer customer or human activity, no
   assert.match(processor, /rights\.can_reply!==true/);
   assert.doesNotMatch(processor, /isQuietHour/);
 });
+
+ test("private notification uses portal draft and callback rejects changed drafts", () => {
+  assert.match(notifications,/event \? \(event\.opportunity_draft \|\| ""\)/);
+  assert.match(callback,/o\.draft_text AS opportunity_draft/);
+  assert.match(callback,/shownDraftMatches/);
+  assert.match(callback,/draft_text=CASE WHEN \?=1 THEN \? ELSE draft_text END/);
+  assert.match(callback,/AND \(\?=0 OR o\.draft_text=\?\)/);
+});
