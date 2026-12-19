@@ -6,6 +6,7 @@ import {
 import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
 import type { CapabilityRoute, CapabilityUsage, SharedCapabilityAdapter } from './capability-contracts';
 import { readFoundryResponseStream } from './foundry-response-stream';
+import { measuredSpeechDuration, standardSpeechCharacters, wholeSecondPcmWav } from './speech-metering';
 import {
   mapCeramicRequest,
   mapCeramicResponse,
@@ -159,7 +160,7 @@ type MediaConfig =
       apiKey: string;
       sizes: Partial<Record<'1:1' | '3:2' | '2:3' | '16:9' | '9:16', string>>;
     }
-  | { kind: 'speech-synthesis'; region: string; apiKey: string; voices: readonly string[] };
+  | { kind: 'speech-synthesis'; region: string; apiKey: string; voices: readonly string[]; metering?: 'standard-ascii-v1' };
 
 type MediaRequest = Parameters<SharedCapabilityAdapter['execute']>[0];
 
@@ -214,6 +215,7 @@ export function createMediaCapability(
         artifact = { bytes, mimeType: mapped.mimeType };
         usage = mapped.usage;
       } else if (config.kind === 'speech-synthesis' && request.capability === 'speech-synthesis') {
+        const characters = config.metering === 'standard-ascii-v1' ? standardSpeechCharacters(request.text) : undefined;
         const mapped = mapSpeechSynthesisRequest(request, config.voices);
         response = await post(
           `https://${config.region}.tts.speech.microsoft.com/cognitiveservices/v1`,
@@ -238,6 +240,7 @@ export function createMediaCapability(
           throw new Error('Speech provider returned an invalid audio format.');
         }
         artifact = { bytes, mimeType };
+        if (characters !== undefined && response.status === 200) usage = { status: 'reported', units: [{ meter: 'speech-characters', quantity: String(characters) }] };
       } else {
         throw new Error('Expected the configured media capability.');
       }
@@ -281,7 +284,7 @@ type TranscriptionSource = {
 
 export function createTranscriptionCapability(
   route: CapabilityRoute,
-  config: { endpoint: string; apiKey: string },
+  config: { endpoint: string; apiKey: string; metering?: 'whole-second-pcm-v1'; maxSeconds?: number },
   source: TranscriptionSource,
   fetcher: typeof fetch = fetch,
 ): SharedCapabilityAdapter {
@@ -316,6 +319,8 @@ export function createTranscriptionCapability(
       signal.throwIfAborted();
       const bytes = await source.read(artifact, artifact.byteLength, signal);
       await verifyArtifactBytes(artifact, bytes);
+      const seconds = config.metering === 'whole-second-pcm-v1' ? wholeSecondPcmWav(bytes) : undefined;
+      if (seconds !== undefined && (artifact.contentType !== 'audio/wav' || !Number.isInteger(config.maxSeconds) || seconds > config.maxSeconds!)) throw new Error('Approved PCM WAV unavailable.');
       const form = new FormData();
       form.set('audio', new Blob([bytes], { type: artifact.contentType }), `audio.${extension}`);
       form.set('definition', JSON.stringify(mapSpeechTranscriptionDefinition(request)));
@@ -337,7 +342,7 @@ export function createTranscriptionCapability(
           deployment: route.deployment,
           version: route.version,
           providerRequestId: response.headers.get('x-ms-request-id') ?? undefined,
-          usage: mapped.usage,
+          usage: seconds === undefined ? mapped.usage : measuredSpeechDuration(seconds, mapped.sourceDurationMs),
         },
       };
     },

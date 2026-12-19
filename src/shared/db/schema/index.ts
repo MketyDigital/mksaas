@@ -52,6 +52,7 @@ export * from './shared-jobs';
 export * from './studio-artifact-rights';
 export * from './studio-language-routes';
 export * from './studio-image-routes';
+export * from './studio-speech-routes';
 export * from './tenant-credit-accounts';
 export * from './tenant-entitlement-overrides';
 export * from './tenants';
