@@ -9,8 +9,8 @@ import type { CentralAiStreamEvent, CentralAiStreamRequest, CentralAiToolDefinit
 
 type Scope = Parameters<typeof streamAdmittedCentralStep>[0]['scope'];
 type Proposal = Extract<CentralAiStreamEvent, { type: 'tool-call' }>;
-type ToolResult = { type: 'tool-result'; id: string; name: 'get_project_summary'; result: { name: string; slug: string; type: string } };
-export type WorkspaceReadOnlyEvent = CentralAiStreamEvent | ToolResult;
+export type WorkspaceReadOnlyToolResult = { type: 'tool-result'; id: string; name: 'get_project_summary'; result: { name: string; slug: string; type: string } };
+export type WorkspaceReadOnlyEvent = CentralAiStreamEvent | WorkspaceReadOnlyToolResult;
 
 const projectSummaryDefinition: CentralAiToolDefinition = {
   name: 'get_project_summary',
@@ -24,14 +24,16 @@ const emptyInput = z.strictObject({});
  * actor/project authorization check; no tool declarations from the client,
  * no arbitrary database queries, mutations, or automatic paid next step.
  */
-export async function* streamWorkspaceReadOnlyStep(input: {
+type ReadOnlyStepInput = {
   database: Pick<Database, 'select'>;
   scope: Scope;
   request: Omit<CentralAiStreamRequest, 'tools' | 'nativeSearch'>;
   authorize(scope: Scope): Promise<void>;
   admit(scope: Scope, request: CentralAiStreamRequest): Promise<ManagedStreamStepAdmission>;
   dispatch(request: CentralAiStreamRequest): AsyncIterable<CentralAiStreamEvent>;
-}): AsyncGenerator<WorkspaceReadOnlyEvent> {
+};
+
+export async function* streamWorkspaceReadOnlyStep(input: ReadOnlyStepInput): AsyncGenerator<WorkspaceReadOnlyEvent> {
   const { scope, request } = input;
   request.signal.throwIfAborted();
   await input.authorize(scope);
@@ -72,4 +74,68 @@ export async function* streamWorkspaceReadOnlyStep(input: {
   }
   request.signal.throwIfAborted();
   yield finished;
+}
+
+/** Trusted two-step SDK orchestration. Each step has its own durable admission
+ * identity. No client-supplied tool messages/results or third paid step.
+ * The concrete dispatcher/admission must support the pinned route's complete
+ * metering contract before this can be connected to a customer endpoint.
+ */
+export async function* streamWorkspaceReadOnlyConversation(input: ReadOnlyStepInput): AsyncGenerator<WorkspaceReadOnlyEvent> {
+  const { scope, request } = input;
+  if (scope.step !== 1 || request.messages.some((message) =>
+    !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string')) {
+    throw new Error('Workspace conversation must start with plain user and assistant messages.');
+  }
+  const results: WorkspaceReadOnlyToolResult[] = [];
+  let firstFinished: Extract<CentralAiStreamEvent, { type: 'finished' }> | undefined;
+  let firstText = '';
+  for await (const event of streamWorkspaceReadOnlyStep(input)) {
+    if (event.type === 'finished') firstFinished = event;
+    else if (event.type === 'tool-result') {
+      results.push(event);
+      yield event;
+    } else {
+      if (event.type === 'text') {
+        firstText += event.text;
+        if (firstText.length > 100_000) throw new Error('Workspace tool continuation exceeds limits.');
+      }
+      yield event;
+    }
+  }
+  if (!firstFinished) throw new Error('Workspace conversation receipt unavailable.');
+  if (!results.length) {
+    if (firstFinished.reason === 'tool-calls') throw new Error('Workspace tool results unavailable.');
+    yield firstFinished;
+    return;
+  }
+  if (firstFinished.reason !== 'tool-calls') throw new Error('Workspace tool continuation is unavailable.');
+  const nextScope = { ...scope, step: 2 };
+  request.signal.throwIfAborted();
+  await input.authorize(nextScope);
+  request.signal.throwIfAborted();
+  // The only possible tool is the server-owned empty-input project summary.
+  // Reconstruct its typed SDK call/result pair from verified local results.
+  const messages: CentralAiStreamRequest['messages'] = [...request.messages, {
+    role: 'assistant',
+    content: [
+      ...(firstText ? [{ type: 'text' as const, text: firstText }] : []),
+      ...results.map(({ id, name }) => ({ type: 'tool-call' as const, toolCallId: id, toolName: name, input: {} })),
+    ],
+  }, {
+    role: 'tool',
+    content: results.map(({ id, name, result }) => ({
+      type: 'tool-result' as const, toolCallId: id, toolName: name,
+      output: { type: 'json' as const, value: result },
+    })),
+  }];
+  for await (const event of streamAdmittedCentralStep({
+    scope: nextScope, request: { ...request, messages, tools: [], nativeSearch: false },
+    admit: input.admit, dispatch: input.dispatch,
+  })) {
+    if (event.type === 'tool-call' || (event.type === 'finished' && event.reason === 'tool-calls')) {
+      throw new Error('Workspace continuation cannot execute additional tools.');
+    }
+    yield event;
+  }
 }
