@@ -5,7 +5,8 @@ import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCom
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
 import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
 import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
-import { approveStudioSpeechRoute, setStudioSpeechRouteEnabled } from '@/features/ai-runtime/server/studio-speech-operator';
+import { createStudioSpeechConnections } from '@/features/ai-runtime/server/studio-speech-connections';
+import { approveStudioSpeechRoute, disableStudioSpeechConnection, saveStudioSpeechConnection, setStudioSpeechRouteEnabled } from '@/features/ai-runtime/server/studio-speech-operator';
 import { ENTERPRISE_AI_CONTRACT_ENTITLEMENTS } from '@/features/ai-runtime/server/enterprise-contract-entitlements';
 import {
   createEnterpriseAiContractVersion,
@@ -148,6 +149,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let studioRoutes = null;
   let imageRoutes = null;
   let speechRoutes = null;
+  let speechConnections = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -186,7 +188,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
@@ -195,6 +197,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       withAdminTimeout(db.select().from(studioLanguageRoutes).orderBy(studioLanguageRoutes.rateVersion), null),
       withAdminTimeout(db.select().from(studioImageRoutes).orderBy(studioImageRoutes.rateVersion), null),
       withAdminTimeout(db.select().from(studioSpeechRoutes).orderBy(studioSpeechRoutes.rateVersion), null),
+      withAdminTimeout(createStudioSpeechConnections(db).list(), null),
     ]);
   }
 
@@ -440,6 +443,35 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
           <CardHeader><CardTitle>Studio Speech routes and tariffs</CardTitle>
             <CardDescription>Separate immutable character or whole-second PCM profiles; no live processing authorization.</CardDescription></CardHeader>
           <CardContent className="space-y-4">
+            <div className="space-y-2 rounded-xl border p-4">
+              <p className="font-semibold">Encrypted Speech connections (Studio only)</p>
+              {speechConnections === null ? <p>Connections unavailable.</p> : speechConnections.map((connection) => (
+                <div key={connection.id} className="rounded border p-2 text-sm">
+                  <p>{String(connection.metadata.resource ?? '')} · {String(connection.metadata.region ?? '')} · {connection.status}</p>
+                  <p>Connection ID: {connection.id}</p>
+                  {connection.status === 'active' ? (
+                    <form action={disableStudioSpeechConnection.bind(null, tenant, connection.id)}>
+                      <ConfirmSubmitButton confirmMessage="Disable this Studio Speech connection?">Disable</ConfirmSubmitButton>
+                    </form>
+                  ) : null}
+                </div>
+              ))}
+              <form action={saveStudioSpeechConnection.bind(null, tenant)} className="space-y-2">
+                <label className="block text-sm">Connection ID (only for same-resource key rotation)
+                  <input name="connectionId" className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <label className="block text-sm">Resource name
+                  <input name="resource" required className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <label className="block text-sm">Region
+                  <input name="region" required className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <label className="block text-sm">Speech key (encrypted, never displayed)
+                  <input name="apiKey" type="password" autoComplete="new-password" required className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <ConfirmSubmitButton confirmMessage="Save this encrypted Studio-only connection?">Save connection</ConfirmSubmitButton>
+              </form>
+            </div>
             {speechRoutes === null ? <p>Speech registry unavailable.</p> : speechRoutes.map((route) => (
               <div key={route.id} className="space-y-2 rounded-xl border p-4">
                 <p>{route.capability} · {route.rateVersion} · {route.enabled ? 'Enabled' : 'Paused'}</p>
@@ -453,7 +485,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
               <label className="block text-sm">Approved Speech policy JSON
                 <textarea name="policy" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={6} maxLength={12000} required />
               </label>
-              <p className="text-sm text-muted-foreground">Specify resource, region, modelVersion, rateVersion, minorPerUnit, providerUsdMicrosPerUnit, capability and profile. Standard ASCII synthesis also requires voice, locale and maxCharacters; whole-second PCM transcription requires maxSeconds. Do not paste credentials.</p>
+              <p className="text-sm text-muted-foreground">Specify connectionId, resource, region, modelVersion, rateVersion, minorPerUnit, providerUsdMicrosPerUnit, capability and profile. Standard ASCII synthesis also requires voice, locale and maxCharacters; whole-second PCM transcription requires maxSeconds. Do not paste credentials.</p>
               <ConfirmSubmitButton confirmMessage="Approve this paused Speech tariff?">Approve paused Speech route</ConfirmSubmitButton>
             </form>
           </CardContent>

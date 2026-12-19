@@ -6,10 +6,11 @@ import { studioSpeechRoutes } from '@/shared/db/schema';
 import { standardSpeechCharacters, wholeSecondPcmWav } from '../providers/speech-metering';
 import type { CapabilityRoute, SharedCapabilityRequest } from '../providers/capability-contracts';
 import type { createStudioPrivateMedia } from './studio-private-media';
+import { createStudioSpeechConnections } from './studio-speech-connections';
 
 const version = z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/);
 const rate = z.string().regex(/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,12})?$/).refine((value) => /[1-9]/.test(value));
-const base = { rateVersion: version, resource: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
+const base = { connectionId: z.uuid(), rateVersion: version, resource: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
   region: z.string().regex(/^[a-z][a-z0-9]{1,40}$/), modelVersion: version,
   minorPerUnit: rate, providerUsdMicrosPerUnit: rate };
 const policySchema = z.discriminatedUnion('capability', [
@@ -20,12 +21,6 @@ const policySchema = z.discriminatedUnion('capability', [
 ]);
 type Policy = z.infer<typeof policySchema>;
 type Row = typeof studioSpeechRoutes.$inferSelect;
-function credentials(policy: Policy) {
-  const apiKey = process.env.MKETY_STUDIO_SPEECH_API_KEY;
-  if (!apiKey || process.env.MKETY_STUDIO_SPEECH_RESOURCE !== policy.resource ||
-    process.env.MKETY_STUDIO_SPEECH_REGION !== policy.region) throw new Error('Approved Speech resource unavailable.');
-  return apiKey;
-}
 function enabled() {
   return process.env.MKETY_STUDIO_CAPABILITIES_ENABLED === 'true' && process.env.MKETY_STUDIO_SPEECH_ENABLED === 'true';
 }
@@ -38,10 +33,17 @@ function price(row: Row, policy: Policy, projectId: string, quantity: number) {
   return value;
 }
 export function createStudioSpeechRegistry(database: Database, storage?: ReturnType<typeof createStudioPrivateMedia>) {
+  const connections = createStudioSpeechConnections(database);
+  async function credentials(policy: Policy) {
+    const connection = await connections.resolve(policy.connectionId);
+    if (connection.resource !== policy.resource || connection.region !== policy.region) throw new Error('Approved Speech resource unavailable.');
+    return connection.apiKey;
+  }
   return {
     async approve(raw: unknown, actor: string, now = new Date()) {
       const policy = policySchema.parse(raw);
       if (!actor) throw new Error('Speech approval unavailable.');
+      await credentials(policy);
       const candidate = { id: crypto.randomUUID(), capability: policy.capability, rateVersion: policy.rateVersion, policy,
         enabled: false, approvedBy: actor, approvedAt: now, changedBy: actor, changedAt: now };
       price(candidate, policy, 'fixture', policy.capability === 'speech-synthesis' ? policy.maxCharacters : policy.maxSeconds);
@@ -54,7 +56,7 @@ export function createStudioSpeechRegistry(database: Database, storage?: ReturnT
       if (!z.uuid().safeParse(id).success || !actor || typeof value !== 'boolean') throw new Error('Speech action unavailable.');
       const [row] = await database.select().from(studioSpeechRoutes).where(eq(studioSpeechRoutes.id, id)).limit(1);
       if (!row) throw new Error('Speech route unavailable.');
-      if (value) credentials(policySchema.parse(row.policy));
+      if (value) await credentials(policySchema.parse(row.policy));
       await database.update(studioSpeechRoutes).set({ enabled: value, changedBy: actor, changedAt: now }).where(eq(studioSpeechRoutes.id, id));
     },
     async selectRoute(capability: SharedCapabilityRequest['capability'], scope: Omit<SharedCapabilityRequest['scope'], 'idempotencyKey'>,
@@ -67,7 +69,7 @@ export function createStudioSpeechRegistry(database: Database, storage?: ReturnT
       if (!row) return null;
       const policy = policySchema.parse(row.policy);
       if (policy.capability !== capability || policy.rateVersion !== rateVersion) return null;
-      const apiKey = credentials(policy);
+      const apiKey = await credentials(policy);
       let quantity: number;
       if (policy.capability === 'speech-synthesis' && request.capability === 'speech-synthesis') {
         quantity = standardSpeechCharacters(request.text);
@@ -91,7 +93,7 @@ export function createStudioSpeechRegistry(database: Database, storage?: ReturnT
         const [current] = await database.select().from(studioSpeechRoutes).where(and(eq(studioSpeechRoutes.id, row.id),
           eq(studioSpeechRoutes.enabled, true))).limit(1);
         if (!enabled() || !current || JSON.stringify(policySchema.parse(current.policy)) !== JSON.stringify(policy) ||
-          credentials(policy) !== apiKey) throw new Error('Speech route paused or changed.');
+          await credentials(policy) !== apiKey) throw new Error('Speech route paused or changed.');
       } };
     },
   };
