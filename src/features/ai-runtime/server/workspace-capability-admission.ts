@@ -10,6 +10,7 @@ import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { runWithRequestDatabaseContext } from '@/shared/db/request-context';
 import { aiRequests, projects } from '@/shared/db/schema';
+import { claimScopedDispatch } from '@/shared/infrastructure/shared-runtime-controls';
 
 import {
   admitAiCommercialRequest, AI_COMMERCIAL_ADMISSION_ERROR_CODES, releaseAiCommercialRequest, settleAiCommercialRequest,
@@ -137,11 +138,14 @@ export function createWorkspaceCapabilityAdmission(config: {
     return {
       beginDispatch: () => withRequestDatabase(async () => {
         await config.authorize?.();
-        const [claim] = await db.update(aiRequests).set({ providerCostMetadata: metadata({ dispatchStarted: true }) })
-          .where(and(where, eq(aiRequests.status, 'authorized'),
-            sql`${aiRequests.providerCostMetadata}->'dispatchStarted' = 'false'::jsonb`))
-          .returning({ id: aiRequests.id });
-        if (!claim) throw new Error('Workspace dispatch claim is unavailable.');
+        await db.transaction(async (tx) => {
+          const [claim] = await tx.update(aiRequests).set({ providerCostMetadata: metadata({ dispatchStarted: true }) })
+            .where(and(where, eq(aiRequests.status, 'authorized'),
+              sql`${aiRequests.providerCostMetadata}->'dispatchStarted' = 'false'::jsonb`))
+            .returning({ id: aiRequests.id });
+          if (!claim) throw new Error('Workspace dispatch claim is unavailable.');
+          await claimScopedDispatch(tx, { tenantId, product: 'ai-workspace' });
+        });
       }),
       complete: ({ receipt: value }) => withRequestDatabase(async () => {
         const receipt = normalizeCapabilityReceipt(value);

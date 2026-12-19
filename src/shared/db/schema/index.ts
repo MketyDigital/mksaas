@@ -49,6 +49,7 @@ export * from './roles';
 export * from './schema';
 export * from './shared-gpu-slots';
 export * from './shared-jobs';
+export * from './shared-runtime-controls';
 export * from './studio-artifact-rights';
 export * from './studio-language-routes';
 export * from './studio-image-routes';

@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
+import { saveSharedRuntimeControl } from '@/features/ai-runtime/server/shared-runtime-control-operator';
 import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
 import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
 import { createStudioSpeechConnections } from '@/features/ai-runtime/server/studio-speech-connections';
@@ -42,6 +43,7 @@ import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { studioImageRoutes, studioLanguageRoutes, studioSpeechRoutes } from '@/shared/db/schema';
 import { formatProviderUsdMicros, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
+import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
@@ -150,6 +152,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let imageRoutes = null;
   let speechRoutes = null;
   let speechConnections = null;
+  let runtimeControls = null;
+  let runtimeControlHistory = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -188,7 +192,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections, runtimeControls, runtimeControlHistory] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
@@ -198,6 +202,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       withAdminTimeout(db.select().from(studioImageRoutes).orderBy(studioImageRoutes.rateVersion), null),
       withAdminTimeout(db.select().from(studioSpeechRoutes).orderBy(studioSpeechRoutes.rateVersion), null),
       withAdminTimeout(createStudioSpeechConnections(db).list(), null),
+      withAdminTimeout(createSharedRuntimeControls(db).list(), null),
+      withAdminTimeout(createSharedRuntimeControls(db).history(), null),
     ]);
   }
 
@@ -335,6 +341,40 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
             <p className="mt-4 text-sm text-muted-foreground">
               Supplier reconciliation, period filters, alerts and resource allocation telemetry are pending.
             </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Scoped processing controls</CardTitle>
+            <CardDescription>Only the selected tenant and product. No default restriction, no platform-wide cost stop. Enforcement flag: {sharedScopedControlsEnabled() ? 'Enabled' : 'Disabled'}.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {runtimeControls === null ? <p>Scoped policies unavailable.</p> : runtimeControls.length === 0 ? <p>No configured restrictions.</p> : runtimeControls.map((policy) => (
+              <div key={policy.id} className="rounded-xl border p-3 text-sm">
+                <p>{policy.tenantId} · {policy.product} · version {policy.version}</p>
+                <p>{policy.paused ? 'Paused' : 'Available'} · {policy.requestsPerMinute === null ? 'No request-rate override' : policy.requestsPerMinute + ' dispatches/minute'}</p>
+                <p>Monitoring threshold: {policy.alertUsdMicros === null ? 'Not set' : formatProviderUsdMicros(policy.alertUsdMicros.toString())}</p>
+              </div>
+            ))}
+            <form action={saveSharedRuntimeControl.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
+              <label className="block text-sm font-medium">Exact scoped policy JSON
+                <textarea name="policy" required maxLength={4000} rows={6} className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs"
+                  placeholder={'{"tenantId":"<UUID>","product":"ai-workspace","expectedVersion":0,"reason":"<approved operational reason>","policy":{"paused":false,"requestsPerMinute":null,"alertUsdMicros":null}}'} />
+              </label>
+              <p className="text-sm text-muted-foreground">Version 0 creates a policy. For changes use its displayed version. null removes an optional rate override or alert threshold. Cost threshold is monitoring only, never used in admission.</p>
+              <ConfirmSubmitButton confirmMessage="Approve this scoped policy change? Only the specified tenant and product will be affected when enforcement is enabled.">Save audited scoped policy</ConfirmSubmitButton>
+            </form>
+            <p className="font-medium">Recent policy changes (Ops only)</p>
+            {runtimeControlHistory === null ? <p>Audit history unavailable.</p> : runtimeControlHistory.map((event) => (
+              <div key={event.id} className="border-t py-2 text-xs">
+                <p>{event.createdAt.toISOString()} · {event.tenantId} · {event.product} · version {event.version} · {event.actor}</p>
+                <p>{event.reason}</p>
+                <pre className="overflow-auto">{JSON.stringify({ previous: event.previous, next: event.next }, null, 2)}</pre>
+              </div>
+            ))}
           </CardContent>
         </Card>
       ) : null}

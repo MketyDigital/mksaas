@@ -4,6 +4,7 @@ import { createProductContractService } from '@/features/product-contracts/serve
 import { isStudioGeneratedCapability, studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
 import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import type { Database } from '@/shared/db';
+import { claimScopedDispatch, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
 
 import { createStudioCapabilityAdmission, type StudioCapabilityPrice } from './studio-capability-admission';
 import { capabilityRequestSchema, type SharedCapabilityAdapter, type SharedCapabilityRequest } from '../providers/capability-contracts';
@@ -51,7 +52,10 @@ export function createStudioCapabilityRuntime(input: {
     return executeScopedCapability({
       request, scope, routeId: adapter.route.id, billingMode: 'managed', signal, resolve: async () => boundAdapter,
       admit: createStudioCapabilityAdmission({ ledger, contract, contractId, projectId: scope.projectId,
-        authorize, price: async () => price, beforeDispatch: selected.beforeDispatch }),
+        authorize, price: async () => price, beforeDispatch: async () => {
+          await selected.beforeDispatch?.();
+          if (sharedScopedControlsEnabled()) await input.database.transaction((tx) => claimScopedDispatch(tx, { tenantId: scope.tenantId, product: 'studio' }));
+        } }),
     });
   };
 }
