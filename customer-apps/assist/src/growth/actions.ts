@@ -1,3 +1,4 @@
+import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
@@ -60,7 +61,7 @@ async function finish(db:D1Database,row:any,id:string,status:string){
 async function execute(db:D1Database,row:any,chatId:string,userId:string,updateId:string,deps:Deps):Promise<boolean>{
  if(!row.contact_id||!await growthEnabled(db,row.customer_id,row.assistant_id))return false;
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return false;
- if(!["content","url","ai","human"].includes(row.kind))return false; // VIP/menu/sequence are wired in later checkpoints.
+ if(!["content","url","ai","human","sequence"].includes(row.kind))return false; // VIP/menu wired in later checkpoints.
  const claimed=await claim(db,row,row.contact_id,updateId);if(!claimed)return true;
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
@@ -71,7 +72,10 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    await finish(db,row,claimed,"handled");return true;
   }
   let payload;
-  if(row.kind==="content"){
+  if(row.kind==="sequence"){
+   const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
+   payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You are enrolled in the selected updates. Send /stop at any time to stop promotional messages.":"Your request was received. Updates are available when your contact is eligible."});
+  }else if(row.kind==="content"){
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content)throw new Error("content_unavailable");

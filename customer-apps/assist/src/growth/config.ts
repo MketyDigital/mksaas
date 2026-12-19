@@ -1,3 +1,4 @@
+import { handleGrowthScheduleApi } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { normalizeGrowthAdminUrl, growthTelegramPayload, growthActionMarkup, type GrowthMode } from "./telegram.ts";
 
@@ -93,6 +94,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const row=await campaign(db,customerId,path[3]);
  if(!row)return json({error:"campaign_not_found"},404);
  const scope=[customerId,String(row.assistant_id),String(row.id)];
+ const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
  if(path.length===4&&request.method==="GET"){
   const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
@@ -141,6 +143,10 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(kind==="content"){
    if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
    config.contentId=body.contentId;
+  }else if(kind==="sequence"){
+   const key=str(body.sequenceKey,48),version=Number(body.sequenceVersion);
+   if(!keyPattern.test(key)||!Number.isSafeInteger(version)||version<1||!await db.prepare("SELECT id FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=?").bind(...scope,key,version).first())return json({error:"growth_sequence_not_found"},404);
+   config.sequenceKey=key;config.sequenceVersion=version;
   }else if(kind==="url"){
    try{config.url=normalizeGrowthAdminUrl(str(body.url,256))}catch{return json({error:"invalid_growth_admin_url"},400)}
   }
