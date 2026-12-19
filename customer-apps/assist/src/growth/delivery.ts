@@ -111,7 +111,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
    .bind(membership==="left"?"not_member":membership,at,clock(),row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,at).run();
  }
  const fresh=await loadDelivery(db,id);
- if(!fresh||fresh.status!=="processing"||fresh.claimed_at!==claimed.claimed_at){await finish(db,row,clock(),"suppressed","campaign_or_delivery_changed");return true}
+ if(!fresh||fresh.status!=="processing"||fresh.claimed_at!==claimed.claimed_at||fresh.verified_bot_id!==row.verified_bot_id||fresh.private_chat_id!==row.private_chat_id){await finish(db,row,clock(),"suppressed","campaign_or_delivery_changed");return true}
  row=fresh;
  if(!eligible(row)||!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){
   await finish(db,row,clock(),"suppressed","recipient_or_automation_ineligible");return true;

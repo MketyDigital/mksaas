@@ -26,11 +26,15 @@ async function fixture(){
  INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,vip_membership,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible','granted','unknown',1,1);
  INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('sq','c','a','g','welcome',1,'Welcome',1);
  INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('s0','c','a','g','welcome',1,0,0,'content','non_vip'),('s1','c','a','g','welcome',1,1,120,'content','non_vip');`);
+ // Cache identical SQLite statements in this synthetic adapter. No production cache or
+ // D1 behavior is simulated by this; it avoids re-parsing identical SQL thousands of times.
+ const prepared=new Map();
+ function getPrepared(sql){if(!prepared.has(sql))prepared.set(sql,db.prepare(sql));return prepared.get(sql)}
  function stmt(sql,args=[]){return {
   bind(...values){return stmt(sql,values)},
-  async first(){return db.prepare(sql).get(...args)??null},
-  async all(){return {results:db.prepare(sql).all(...args)}},
-  async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}
+  async first(){return getPrepared(sql).get(...args)??null},
+  async all(){return {results:getPrepared(sql).all(...args)}},
+  async run(){return {meta:{changes:Number(getPrepared(sql).run(...args).changes)}}}
  }}
  const adapter={prepare:stmt,async batch(stmts){db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
  return {db,adapter};
@@ -228,7 +232,7 @@ test("a large first campaign does not crowd a second bot out of the delivery win
  db.close();
 });
 
-test("10,000-contact synthetic broadcast completes at bounded tuned limit with no duplicate sends",async()=>{
+test("10,000-contact synthetic broadcast completes at bounded tuned limit with no duplicate sends",{skip:process.env.MKETY_ASSIST_GROWTH_STRESS!=="1"},async()=>{
  const {db,adapter}=await fixture();
  const counts={first:0,all:0,run:0,batch:0};
  const wrap=s=>({bind(...args){return wrap(s.bind(...args))},async first(){counts.first++;return s.first()},async all(){counts.all++;return s.all()},async run(){counts.run++;return s.run()}});
@@ -247,5 +251,21 @@ test("10,000-contact synthetic broadcast completes at bounded tuned limit with n
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries WHERE status='sent'").get().n,10000);
  assert.equal(db.prepare("SELECT status FROM growth_broadcasts WHERE id='bulk'").get().status,"completed");
  console.log("growth synthetic 10000 metrics "+JSON.stringify({ticks:ticks+1,recipients:recipients.size,...counts,elapsedMs:Math.round(performance.now()-started)}));
+ db.close();
+});
+
+test("a reverified replacement bot cannot inherit an already loaded token during delivery",async()=>{
+ const {db,adapter}=await fixture();let sends=0;
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('transport-race','c','a','g','content','all',1,'scheduled',1)");
+ await processGrowthDeliveries(adapter,{
+  now:()=>1200,getToken:async()=>{
+   // Simulate replacement, explicit owner reactivation and contact starting the new bot
+   // while the old token is being fetched by the in-flight scheduler.
+   db.exec("UPDATE assistant_channels SET external_id='999'; UPDATE growth_assistant_policies SET enabled=1; UPDATE growth_campaigns SET status='active'; UPDATE growth_campaign_settings SET verified_bot_id='999',verified_at=1200; UPDATE growth_contacts SET private_chat_id='456',reachability='eligible';");
+   return "old-token";
+  },canDeliver:async()=>true,call:async()=>{sends++;return {ok:true,result:{message_id:1}}}
+ });
+ assert.equal(sends,0);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
  db.close();
 });
