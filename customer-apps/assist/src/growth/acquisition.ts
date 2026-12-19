@@ -87,7 +87,7 @@ export async function ingestGrowthJoin(db:D1Database,customerId:string,assistant
 
 async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinId:string){
  return db.prepare(`SELECT j.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,
- g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.fallback_text,g.verified_bot_username,
+ g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.fallback_text,g.verified_bot_username,g.verified_bot_id,
  gc.kind AS content_kind,gc.text AS content_text,gc.telegram_file_id,gc.entities_json
  FROM growth_join_requests j
  JOIN growth_contacts ct ON ct.customer_id=j.customer_id AND ct.assistant_id=j.assistant_id AND ct.campaign_id=j.campaign_id AND ct.id=j.contact_id
@@ -134,6 +134,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
  let row=await loadJoin(db,customerId,assistantId,joinId);
  if(!row||["approved","denied","failed"].includes(row.approval_status))return;
  if(Number(row.retry_at??0)>now)return;
+ const botId=row.verified_bot_id;
  const token=await deps.getToken(assistantId);
  if(!token)return;
  // A crashed/ambiguous welcome is not repeated, even if the original request was accepted.
@@ -141,7 +142,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
   WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status='processing' AND claimed_at<=?`)
  .bind(now,customerId,assistantId,joinId,now-GROWTH_JOIN_LEASE_SECONDS).run();
  row=await loadJoin(db,customerId,assistantId,joinId);
- if(!row)return;
+ if(!row||row.verified_bot_id!==botId||["approved","denied","failed"].includes(row.approval_status))return;
  if(row.welcome_status==="pending"){
   const claim=await db.prepare(`UPDATE growth_join_requests SET welcome_status='processing',welcome_attempts=welcome_attempts+1,claimed_at=?,retry_at=?
    WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status='pending' AND approval_status='pending' AND retry_at<=? RETURNING claimed_at,welcome_attempts`)
@@ -160,11 +161,17 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
     const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
     payload=growthTelegramPayload(target,content,markup);
    }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)})}
+   const stillWelcome=async()=>{
+    const fresh=await loadJoin(db,customerId,assistantId,joinId);
+    return fresh&&fresh.verified_bot_id===botId&&fresh.welcome_status==="processing"&&fresh.approval_status==="pending"&&fresh.claimed_at===row.claimed_at&&fresh.reachability!=="blocked"&&fresh.consent_state!=="withdrawn"&&String(fresh.reachability==="eligible"&&fresh.private_chat_id?fresh.private_chat_id:fresh.temporary_chat_id)===target&&(permanent||welcomeWindowOpen(Number(fresh.requested_at),clock(),false));
+   };
+   if(!await stillWelcome()){await finishWelcome(db,row,"skipped",clock(),"welcome_state_changed");return}
    let sent=await call(token,payload.method,payload.body);
    let outcome=growthTelegramOutcome(sent);
    if(outcome==="failed"&&!fallback&&sent.error_code===400&&welcomeWindowOpen(Number(row.requested_at),clock(),false)){
     // A definite 400 means Telegram did not accept the media. A plain fallback is safe.
     const plain=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)});
+    if(!await stillWelcome()){await finishWelcome(db,row,"skipped",clock(),"welcome_state_changed");return}
     sent=await call(token,plain.method,plain.body);outcome=growthTelegramOutcome(sent);
    }
    if(outcome==="sent")await finishWelcome(db,row,"sent",clock(),null,sent.result?.message_id==null?null:String(sent.result.message_id));
@@ -174,7 +181,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
   }
  }
  row=await loadJoin(db,customerId,assistantId,joinId);
- if(!row||["pending","processing"].includes(row.welcome_status))return;
+ if(!row||row.verified_bot_id!==botId||["pending","processing"].includes(row.welcome_status))return;
  const at=clock();
  if(!await growthEnabled(db,customerId,assistantId))return;
  const claimed=await db.prepare(`UPDATE growth_join_requests SET approval_status='processing',approval_attempts=approval_attempts+1,claimed_at=?,retry_at=?
@@ -185,10 +192,13 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
   .bind(at,at+GROWTH_JOIN_LEASE_SECONDS,customerId,assistantId,joinId,at,MAX_APPROVAL_ATTEMPTS,at-GROWTH_JOIN_LEASE_SECONDS).first<any>();
  if(!claimed)return;
  row={...row,...claimed};
+ const stillApproval=async()=>{const fresh=await loadJoin(db,customerId,assistantId,joinId);return fresh&&fresh.verified_bot_id===botId&&fresh.approval_status==='processing'&&fresh.claimed_at===row.claimed_at};
+ if(!await stillApproval())return;
  if(Number(row.approval_attempts)>1){
   const current=await call(token,"getChatMember",{chat_id:row.chat_id,user_id:row.telegram_user_id});
   if(current.ok&&telegramMembership(current.result)==="joined"){await approveConfirmed(db,row,clock());return}
  }
+ if(!await stillApproval())return;
  const approved=await call(token,"approveChatJoinRequest",{chat_id:row.chat_id,user_id:row.telegram_user_id});
  if(approved.ok&&approved.result===true){await approveConfirmed(db,row,clock());return}
  const current=await call(token,"getChatMember",{chat_id:row.chat_id,user_id:row.telegram_user_id});

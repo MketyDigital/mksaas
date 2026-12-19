@@ -180,3 +180,23 @@ test("disabling or changing retention cancels old scheduled purges without delet
   db.close();
  }
 });
+
+test("VIP delivery never uses old token after replacement and re-verification",async()=>{
+ for(const variant of ["invite","join"]){
+  const {db,adapter}=await fixture(),app=await apply(db,adapter,[]),calls=[];
+  db.exec("UPDATE growth_campaign_settings SET vip_link_bot_id='123',vip_link_verified_at=1000");
+  await decideHumanApproval(adapter,{customerId:"c",assistantId:"a",approvalId:app.approval_id,actorUserId:"reviewer",decision:"approved",decisionText:"Verified",now:1001});
+  let replaced=false;
+  const deps={now:()=>1001,getToken:async()=>{
+   if(!replaced){
+    replaced=true;
+    db.exec("UPDATE assistant_channels SET external_id='999'; UPDATE growth_assistant_policies SET enabled=1; UPDATE growth_campaigns SET status='active'; UPDATE growth_campaign_settings SET verified_bot_id='999',verified_at=1001,vip_link_bot_id='999',vip_link_verified_at=1001; UPDATE growth_contacts SET reachability='eligible',private_chat_id='456';");
+   }
+   return "old-token";
+  },call:async(_t,m)=>{calls.push(m);return {ok:true,result:true}}};
+  if(variant==="invite")await processGrowthVipAccess(adapter,deps);
+  else await ingestGrowthVipJoin(adapter,"c","a",{update_id:999,chat_join_request:{chat:{type:"channel",id:-100222},from:{id:456},date:1001}},deps);
+  assert.deepEqual(calls,[]);
+  db.close();
+ }
+});

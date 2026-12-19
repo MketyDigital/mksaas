@@ -174,3 +174,17 @@ test("owner-created general request links activate only with explicit attestatio
  assert.equal(row().status,"active");
  db.close();
 });
+
+test("general join does not use a loaded token after bot replacement or campaign pause",async()=>{
+ for(const variant of ["replacement","pause"]){
+  const {db,adapter}=await fixture(),calls=[];
+  const deps={now:()=>1001,getToken:async()=>{
+   if(variant==="replacement")db.exec("UPDATE assistant_channels SET external_id='999'; UPDATE growth_assistant_policies SET enabled=1; UPDATE growth_campaigns SET status='active'; UPDATE growth_campaign_settings SET verified_bot_id='999',verified_at=1001");
+   else db.exec("UPDATE growth_campaigns SET status='paused'");
+   return "old-token";
+  },call:async(_t,m)=>{calls.push(m);return {ok:true,result:true}}};
+  await ingestGrowthJoin(adapter,"c","a",event(),deps);
+  assert.deepEqual(calls,[]);
+  db.close();
+ }
+});
