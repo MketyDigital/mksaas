@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { env } from 'cloudflare:workers';
+import { env } from '@/shared/runtime/worker-bindings';
 
 import type { EnterpriseAiChannelCredentials } from './credentials';
 import type { EnterpriseAiInboundMedia } from './inbound';

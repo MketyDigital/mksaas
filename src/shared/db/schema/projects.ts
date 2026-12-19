@@ -19,6 +19,7 @@ export const projects = appSchema.table(
   },
   (table) => [
     uniqueIndex('projects_tenant_slug_idx').on(table.tenantId, table.slug),
+    uniqueIndex('projects_tenant_id_idx').on(table.tenantId, table.id),
     index('projects_tenant_idx').on(table.tenantId),
   ],
 );

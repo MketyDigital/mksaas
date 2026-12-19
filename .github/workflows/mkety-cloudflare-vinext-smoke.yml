@@ -38,7 +38,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Check vinext compatibility
-        run: pnpx vinext check
+        run: pnpm exec vinext check
       - name: Build Cloudflare Worker with vinext
         env:
           SKIP_ENV_VALIDATION: 'true'

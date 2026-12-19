@@ -1,0 +1,127 @@
+import { z } from 'zod';
+
+const identifier = z.string().min(1).max(200);
+const meter = z.string().regex(/^[a-z][a-z0-9-]{0,79}$/);
+// Strings preserve exact meter values across JSON and database replay.
+const quantity = z.string().regex(/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,12})?$/);
+const positive = quantity.refine((value) => /[1-9]/.test(value));
+const scale = 10n ** 12n;
+const productScale = scale * scale;
+
+function decimalAtoms(value: string): bigint {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole) * scale + BigInt(fraction.padEnd(12, '0'));
+}
+
+function canonicalDecimal(value: string): string {
+  return value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value;
+}
+
+// Convert to each ledger's integer unit once per operation, after summing.
+function charge(atoms: bigint): bigint {
+  return (atoms + productScale - 1n) / productScale;
+}
+
+const identity = {
+  routeId: identifier,
+  provider: identifier,
+  deployment: identifier,
+  version: identifier,
+};
+
+export const capabilityPriceSnapshot = z.strictObject({
+  ...identity,
+  projectId: identifier,
+  rateVersion: identifier,
+  arithmetic: z.literal('decimal-v1').optional(),
+  meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: positive, providerUsdMicrosPerUnit: positive.optional() })).min(1).max(32),
+});
+export const generatedArtifactEvidence = z.strictObject({
+  artifactId: z.uuid(), revisionId: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  byteLength: z.number().int().min(1).max(24_000_000),
+  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg']),
+});
+export const capabilityReceiptSnapshot = z.strictObject({
+  ...identity,
+  providerRequestId: identifier.optional(),
+  outputArtifact: generatedArtifactEvidence.optional(),
+  usage: z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('unknown') }),
+    z.strictObject({ status: z.literal('reported'), units: z.array(z.strictObject({ meter, quantity })).max(32) }),
+  ]),
+});
+export type CapabilityPriceSnapshot = z.infer<typeof capabilityPriceSnapshot>;
+export type CapabilityReceiptSnapshot = z.infer<typeof capabilityReceiptSnapshot>;
+
+export function normalizeCapabilityPrice(value: unknown) {
+  const price = capabilityPriceSnapshot.parse(value);
+  if (!price.arithmetic && price.meters.some((item) =>
+    [item.maxQuantity, item.minorPerUnit, item.providerUsdMicrosPerUnit].some((value) => value?.includes('.')))) {
+    throw new Error('Fractional pricing requires a versioned arithmetic policy.');
+  }
+  price.meters.sort((a, b) => a.meter.localeCompare(b.meter));
+  if (new Set(price.meters.map((item) => item.meter)).size !== price.meters.length) {
+    throw new Error('Duplicate capability price meter.');
+  }
+  for (const item of price.meters) {
+    item.maxQuantity = canonicalDecimal(item.maxQuantity);
+    item.minorPerUnit = canonicalDecimal(item.minorPerUnit);
+    if (item.providerUsdMicrosPerUnit !== undefined) {
+      item.providerUsdMicrosPerUnit = canonicalDecimal(item.providerUsdMicrosPerUnit);
+    }
+  }
+  const reserved = charge(price.meters.reduce((total, item) =>
+    total + decimalAtoms(item.maxQuantity) * decimalAtoms(item.minorPerUnit), 0n));
+  if (reserved <= 0n || reserved > 9_999_999_999_999_999n) throw new Error('Invalid capability price total.');
+  const metered = price.meters.filter((item) => item.providerUsdMicrosPerUnit !== undefined);
+  if (metered.length !== 0 && metered.length !== price.meters.length) throw new Error('Incomplete provider pricing.');
+  const providerReserved = metered.length ? charge(metered.reduce((total, item) =>
+    total + decimalAtoms(item.maxQuantity) * decimalAtoms(item.providerUsdMicrosPerUnit!), 0n)) : null;
+  if (providerReserved !== null && (providerReserved <= 0n || providerReserved > 9_999_999_999_999_999n)) {
+    throw new Error('Invalid provider reservation.');
+  }
+  return { price, reserved, providerReserved };
+}
+
+export function normalizeCapabilityReceipt(value: unknown) {
+  const receipt = capabilityReceiptSnapshot.parse(value);
+  if (receipt.usage.status === 'reported') {
+    receipt.usage.units.sort((a, b) => a.meter.localeCompare(b.meter));
+    for (const unit of receipt.usage.units) unit.quantity = canonicalDecimal(unit.quantity);
+  }
+  return receipt;
+}
+
+export function assertCapabilityReceiptIdentity(price: CapabilityPriceSnapshot, receipt: CapabilityReceiptSnapshot) {
+  if (receipt.routeId !== price.routeId || receipt.provider !== price.provider ||
+      receipt.deployment !== price.deployment || receipt.version !== price.version) {
+    throw new Error('Capability receipt route mismatch.');
+  }
+}
+
+/** Recompute only from stored, bounded, complete measurements and the original price. */
+export function calculateCapabilityCharge(priceValue: unknown, receiptValue: unknown) {
+  const { price, reserved, providerReserved } = normalizeCapabilityPrice(priceValue);
+  const receipt = normalizeCapabilityReceipt(receiptValue);
+  assertCapabilityReceiptIdentity(price, receipt);
+  if (receipt.usage.status !== 'reported') throw new Error('Capability usage requires reconciliation.');
+  const meters = new Map(price.meters.map((item) => [item.meter, item]));
+  let customerAtoms = 0n;
+  let providerAtoms = 0n;
+  const seen = new Set<string>();
+  for (const unit of receipt.usage.units) {
+    const rate = meters.get(unit.meter);
+    if (!rate || seen.has(unit.meter) || (!price.arithmetic && unit.quantity.includes('.')) ||
+      decimalAtoms(unit.quantity) > decimalAtoms(rate.maxQuantity)) {
+      throw new Error('Capability usage exceeds or conflicts with the reservation.');
+    }
+    seen.add(unit.meter);
+    customerAtoms += decimalAtoms(unit.quantity) * decimalAtoms(rate.minorPerUnit);
+    if (rate.providerUsdMicrosPerUnit !== undefined) {
+      providerAtoms += decimalAtoms(unit.quantity) * decimalAtoms(rate.providerUsdMicrosPerUnit);
+    }
+  }
+  const actual = charge(customerAtoms);
+  if (seen.size !== meters.size || actual > reserved) throw new Error('Capability usage is incomplete.');
+  return { actual, reserved, providerReserved, providerActual: providerReserved === null ? null : charge(providerAtoms) };
+}

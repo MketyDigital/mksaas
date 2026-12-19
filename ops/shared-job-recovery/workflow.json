@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "callbackUrl": { "type": "String" },
+    "recoverySecret": { "type": "SecureString" }
+  },
+  "triggers": {
+    "Every_five_minutes": {
+      "type": "Recurrence",
+      "recurrence": { "frequency": "Minute", "interval": 5 },
+      "runtimeConfiguration": { "concurrency": { "runs": 1 } }
+    }
+  },
+  "actions": {
+    "Recover_shared_jobs": {
+      "type": "Http",
+      "runAfter": {},
+      "inputs": {
+        "uri": "@parameters('callbackUrl')",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer @{parameters('recoverySecret')}"
+        },
+        "retryPolicy": { "type": "Fixed", "count": 2, "interval": "PT30S" }
+      },
+      "runtimeConfiguration": {
+        "secureData": { "properties": ["inputs", "outputs"] }
+      }
+    }
+  },
+  "outputs": {}
+}

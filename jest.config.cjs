@@ -36,6 +36,7 @@ module.exports = {
     '^.+\\.(css|sass|scss|less)$': '<rootDir>/__mocks__/styleMock.cjs',
     '^.+\\.(jpg|jpeg|png|gif|webp|avif|svg|ttf|woff|woff2)$': '<rootDir>/__mocks__/fileMock.cjs',
     '^cloudflare:workers$': '<rootDir>/__mocks__/cloudflare-workers.cjs',
+    '^@/shared/runtime/worker-bindings$': '<rootDir>/src/shared/runtime/worker-bindings.cloudflare.ts',
     '^@/(.*)$': '<rootDir>/src/$1',
   },
   transformIgnorePatterns: ['/node_modules/(?!(next-intl|use-intl|next-themes|@heroicons|lucide-react|drizzle-orm)/)'],

@@ -1,3 +1,5 @@
+import type { CentralAiStreamEvent, CentralAiStreamRequest } from './sdk-stream';
+
 export const CENTRAL_AI_PROVIDER_IDS = [
   'openai',
   'azure-openai',
@@ -41,6 +43,7 @@ export interface CentralAiGenerateResponse {
 export interface CentralAiProviderAdapter {
   id: CentralAiProviderId;
   generate(request: CentralAiGenerateRequest): Promise<CentralAiGenerateResponse>;
+  streamStep?(request: CentralAiStreamRequest): AsyncGenerator<CentralAiStreamEvent>;
 }
 
 export interface CentralAiProviderError extends Error {

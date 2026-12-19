@@ -17,6 +17,19 @@ const runtimeConnectionAlias = {
   ),
 };
 
+const runtimeBindingsNodePath = fileURLToPath(
+  new URL('./src/shared/runtime/worker-bindings.ts', import.meta.url)
+);
+
+const runtimeBindingsAlias = {
+  find: '@/shared/runtime/worker-bindings',
+  replacement: fileURLToPath(
+    new URL('./src/shared/runtime/worker-bindings.cloudflare.ts', import.meta.url)
+  ),
+};
+
+const runtimeAliases = [runtimeConnectionAlias, runtimeBindingsAlias];
+
 function prioritizeRuntimeConnectionAlias(): Plugin {
   return {
     name: 'mkety-runtime-connection-alias-precedence',
@@ -31,19 +44,25 @@ function prioritizeRuntimeConnectionAlias(): Plugin {
         return runtimeConnectionAlias.replacement;
       }
 
+      if (
+        source === runtimeBindingsAlias.find ||
+        sourceWithoutQuery === runtimeBindingsNodePath
+      ) {
+        return runtimeBindingsAlias.replacement;
+      }
+
       return null;
     },
     configResolved(config) {
       const aliases = config.resolve.alias;
-      const existingIndex = aliases.findIndex(
-        (alias) => alias.find === runtimeConnectionAlias.find
-      );
-
-      if (existingIndex >= 0) {
-        aliases.splice(existingIndex, 1);
+      for (const runtimeAlias of runtimeAliases) {
+        const existingIndex = aliases.findIndex(
+          (alias) => alias.find === runtimeAlias.find
+        );
+        if (existingIndex >= 0) aliases.splice(existingIndex, 1);
       }
 
-      aliases.unshift(runtimeConnectionAlias);
+      aliases.unshift(...runtimeAliases);
     },
   };
 }
@@ -52,6 +71,7 @@ export default defineConfig({
   resolve: {
     alias: {
       [runtimeConnectionAlias.find]: runtimeConnectionAlias.replacement,
+      [runtimeBindingsAlias.find]: runtimeBindingsAlias.replacement,
     },
   },
   plugins: [

@@ -351,6 +351,125 @@
       "when": 1792795000000,
       "tag": "0049_deployment_production_alias_promotion",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797414242833,
+      "tag": "0050_shared_product_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797428499398,
+      "tag": "0051_private_artifact_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797437535755,
+      "tag": "0052_shared_job_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797438313866,
+      "tag": "0053_shared_job_inputs",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797438473645,
+      "tag": "0054_shared_gpu_slots",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797479399025,
+      "tag": "0055_product_contracts",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797494400000,
+      "tag": "0056_product_capability_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797494400001,
+      "tag": "0057_product_provider_cost",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797494400002,
+      "tag": "0058_internal_contract_cost_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797494400003,
+      "tag": "0059_studio_artifact_rights",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797494400004,
+      "tag": "0060_studio_lineage_and_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797494400005,
+      "tag": "0061_studio_language_routes",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797667200000,
+      "tag": "0062_studio_image_routes",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797667200001,
+      "tag": "0063_studio_speech_routes",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797667200002,
+      "tag": "0064_private_artifact_retirement",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1797667200003,
+      "tag": "0065_shared_runtime_controls",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1797667200004,
+      "tag": "0066_shared_runtime_alert_reviews",
+      "breakpoints": true
     }
   ]
 }

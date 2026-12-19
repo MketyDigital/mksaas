@@ -1,0 +1,52 @@
+name: Mkety Portable Application
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mkety-portable-application-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  node-oci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native OCI image without production secrets
+        run: docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:smoke .
+      - uses: actions/checkout@v4
+        with:
+          ref: 97bbbf27cafaf3482efbc64f18d435a43067b8b0
+          path: rollback-baseline
+          persist-credentials: false
+      - name: Build previous portable revision
+        run: docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:previous rollback-baseline
+      - name: Verify disposable application and database
+        run: sh ops/portable-app/smoke.sh mkety-portable-app:smoke mkety-portable-app:previous
+      - name: Record local image identity
+        run: docker image inspect mkety-portable-app:smoke --format '{{.Id}} {{.Config.User}}'
+  isolated-shared-job-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build and load disabled independent worker
+        run: |
+          node scripts/build-shared-job-functions.mjs
+          MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false node dist/shared-job-functions/index.js
+          test -f dist/shared-job-functions/host.json
+          test -f dist/shared-job-functions/package.json
+      - name: Record package digest
+        run: sha256sum dist/shared-job-functions/index.js dist/shared-job-functions/host.json dist/shared-job-functions/package.json

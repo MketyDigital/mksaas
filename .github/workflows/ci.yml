@@ -45,6 +45,11 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Build and load isolated Azure shared-job Functions
+        run: |
+          node scripts/build-shared-job-functions.mjs
+          MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false node dist/shared-job-functions/index.js
+
   type-check:
     name: Type-check
     runs-on: ubuntu-latest
@@ -149,7 +154,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/mkety_enterprise_test
           PGPASSWORD: postgres
-        run: pnpm test --runTestsByPath src/features/ai-runtime/server/enterprise-commercial-postgres.test.ts src/features/platform-content/server/editorial-drafts-concurrency.test.ts
+        run: pnpm test --runTestsByPath src/features/ai-runtime/server/enterprise-commercial-postgres.test.ts src/features/platform-content/server/editorial-drafts-concurrency.test.ts src/features/product-contracts/server/service.test.ts src/features/ai-runtime/server/workspace-capability-admission.test.ts src/shared/infrastructure/shared-runtime-controls.test.ts src/shared/infrastructure/shared-runtime-alert-reviews.test.ts src/shared/infrastructure/shared-job-telemetry.test.ts src/shared/infrastructure/shared-capability-cost-overview.test.ts
       - name: Build audited operations images
         run: |
           docker build -f ops/pgbouncer-v2/Dockerfile -t mkety-pgbouncer-test .

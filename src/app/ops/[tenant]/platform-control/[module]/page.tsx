@@ -3,6 +3,11 @@ import { notFound } from 'next/navigation';
 
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
+import { reviewSharedRuntimeAlert, saveSharedRuntimeControl } from '@/features/ai-runtime/server/shared-runtime-control-operator';
+import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
+import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
+import { createStudioSpeechConnections } from '@/features/ai-runtime/server/studio-speech-connections';
+import { approveStudioSpeechRoute, disableStudioSpeechConnection, saveStudioSpeechConnection, setStudioSpeechRouteEnabled } from '@/features/ai-runtime/server/studio-speech-operator';
 import { ENTERPRISE_AI_CONTRACT_ENTITLEMENTS } from '@/features/ai-runtime/server/enterprise-contract-entitlements';
 import {
   createEnterpriseAiContractVersion,
@@ -29,10 +34,18 @@ import { getPublishedAppExperience , getPublishedControlCenterModule } from '@/f
 import { PlatformContentDraftForm } from '@/features/platform-content/components/admin/PlatformContentDraftForm';
 import { requirePlatformControlAccess } from '@/features/platform-content/server/authorization';
 import { getEditorialDraft } from '@/features/platform-content/server/editorial-drafts';
+import { reviewStudioRetirement } from '@/features/product-contracts/server/studio-retirement-operator';
+import { readStudioRetentionOverview } from '@/features/product-contracts/server/studio-retention-overview';
 import { grantManualTenantCredits } from '@/features/usage-credits/server/admin-actions';
 import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui';
+import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
+import { studioImageRoutes, studioLanguageRoutes, studioSpeechRoutes } from '@/shared/db/schema';
+import { formatProviderUsdMicros, readScopedCostAlerts, readSharedCapabilityCostOverview } from '@/shared/infrastructure/shared-capability-cost-overview';
+import { readSharedJobTelemetry } from '@/shared/infrastructure/shared-job-telemetry';
+import { createSharedRuntimeAlertReviews } from '@/shared/infrastructure/shared-runtime-alert-reviews';
+import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
@@ -135,6 +148,17 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let paymentReadiness = { nowpayments: false, flutterwave: false, kora: false };
   let mailOperations = null;
   let aiCommercialOverview = null;
+  let sharedCapabilityCosts = null;
+  let studioRetention = null;
+  let studioRoutes = null;
+  let imageRoutes = null;
+  let speechRoutes = null;
+  let speechConnections = null;
+  let runtimeControls = null;
+  let runtimeControlHistory = null;
+  let scopedCostAlerts = null;
+  let alertReviews = null;
+  let sharedJobTelemetry = null;
   let enterpriseAiContracts = null;
   let enterpriseAiCustomerWorkspaces = null;
   let mediaLinks = null;
@@ -173,11 +197,22 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections, runtimeControls, runtimeControlHistory] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
+      withAdminTimeout(readSharedCapabilityCostOverview(db), null),
+      withAdminTimeout(readStudioRetentionOverview(db), null),
+      withAdminTimeout(db.select().from(studioLanguageRoutes).orderBy(studioLanguageRoutes.rateVersion), null),
+      withAdminTimeout(db.select().from(studioImageRoutes).orderBy(studioImageRoutes.rateVersion), null),
+      withAdminTimeout(db.select().from(studioSpeechRoutes).orderBy(studioSpeechRoutes.rateVersion), null),
+      withAdminTimeout(createStudioSpeechConnections(db).list(), null),
+      withAdminTimeout(createSharedRuntimeControls(db).list(), null),
+      withAdminTimeout(createSharedRuntimeControls(db).history(), null),
     ]);
+    sharedJobTelemetry = await withAdminTimeout(readSharedJobTelemetry(db), null);
+    if (runtimeControls !== null) scopedCostAlerts = await withAdminTimeout(readScopedCostAlerts(db, runtimeControls), null);
+    alertReviews = await withAdminTimeout(createSharedRuntimeAlertReviews(db).list(), null);
   }
 
   if (isMediaConnector) {
@@ -283,6 +318,263 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
         </Card>
       ) : null}
 
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Shared AI provider cost monitoring</CardTitle>
+            <CardDescription>
+              Workspace and Studio capability ledgers only. Monitoring does not stop funded requests.
+              Known cumulative estimates and held exposure are separate from verified supplier bills.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {sharedCapabilityCosts ? (
+              <div className="grid gap-4 md:grid-cols-2">
+                {([
+                  ['AI Workspace', sharedCapabilityCosts.workspace],
+                  ['Studio', sharedCapabilityCosts.studio],
+                ] as const).map(([name, cost]) => (
+                  <div key={name} className="rounded-xl border p-4 space-y-2">
+                    <p className="font-semibold">{name}</p>
+                    <p className="text-sm">Settled estimate: {formatProviderUsdMicros(cost.settledUsdMicros)}</p>
+                    <p className="text-sm">Outstanding exposure: {formatProviderUsdMicros(cost.heldUsdMicros)}</p>
+                    <p className="text-sm">Unresolved operations: {cost.unresolvedRows}</p>
+                    <p className="text-sm">Missing or invalid cost evidence: {cost.reviewRows}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Cost overview unavailable. No zero-cost assumption.</p>
+            )}
+            <p className="mt-4 text-sm text-muted-foreground">
+              Supplier reconciliation, period filters and resource allocation telemetry are pending. Scoped cost alerts below are informational only.
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Scoped processing controls</CardTitle>
+            <CardDescription>Only the selected tenant and product. No default restriction, no platform-wide cost stop. Enforcement flag: {sharedScopedControlsEnabled() ? 'Enabled' : 'Disabled'}.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {runtimeControls === null ? <p>Scoped policies unavailable.</p> : runtimeControls.length === 0 ? <p>No configured restrictions.</p> : runtimeControls.map((policy) => (
+              <div key={policy.id} className="rounded-xl border p-3 text-sm">
+                <p>{policy.tenantId} · {policy.product} · version {policy.version}</p>
+                <p>{policy.paused ? 'Paused' : 'Available'} · {policy.requestsPerMinute === null ? 'No request-rate override' : policy.requestsPerMinute + ' dispatches/minute'}</p>
+                <p>Monitoring threshold: {policy.alertUsdMicros === null ? 'Not set' : formatProviderUsdMicros(policy.alertUsdMicros.toString())}</p>
+              </div>
+            ))}
+            <div className="space-y-2">
+              <p className="font-medium">Shared job telemetry</p>
+              <p className="text-xs text-muted-foreground">Read-only database state; due deliveries and expired leases are subsets, not additional jobs.</p>
+              {sharedJobTelemetry === null ? <p>Job telemetry unavailable.</p> : sharedJobTelemetry.length === 0 ? <p>No shared jobs recorded.</p> : sharedJobTelemetry.map((job) => (
+                <div key={job.product} className="rounded border p-2 text-sm">
+                  <p>{job.product}</p>
+                  <p>Queued {job.queued} · Due {job.deliveryDue} · Leased {job.leased} · Expired {job.expiredLeases}</p>
+                  <p>Reconcile {job.reconcile} · Completed {job.completed} · Failed {job.failed} · Unknown {job.unknown}</p>
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <p className="font-medium">Cumulative scoped cost alerts</p>
+              <p className="text-xs text-muted-foreground">Known settled estimates plus held exposure; not supplier bills. No automatic pause, dispatch denial or customer charge.</p>
+              {scopedCostAlerts === null ? <p>Alert evaluation unavailable.</p> : scopedCostAlerts.length === 0 ? <p>No monitoring thresholds configured.</p> : scopedCostAlerts.map((alert) => (
+                <div key={alert.tenantId + ':' + alert.product} className="rounded border p-2 text-sm">
+                  <p>{alert.tenantId} · {alert.product} · {alert.status}</p>
+                  <p>Settled {formatProviderUsdMicros(alert.settledUsdMicros)} · Held {formatProviderUsdMicros(alert.heldUsdMicros)} · Threshold {formatProviderUsdMicros(alert.thresholdUsdMicros)}</p>
+                  <p>Unknown cost evidence: {alert.reviewRows}</p>
+                  {alert.status !== 'below-threshold' && runtimeControls?.filter((policy) => policy.tenantId === alert.tenantId && policy.product === alert.product).map((policy) => (
+                    <form key={policy.id} action={reviewSharedRuntimeAlert.bind(null, tenant, policy.id, policy.version, alert.status)}>
+                      <ConfirmSubmitButton confirmMessage="Record the current server-verified alert for review? No processing or billing change.">Record alert review</ConfirmSubmitButton>
+                    </form>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <p className="font-medium">Recent recorded alert reviews (Ops only)</p>
+              {alertReviews === null ? <p>Alert history unavailable.</p> : alertReviews.length === 0 ? <p>No recorded reviews.</p> : alertReviews.map((review) => (
+                <div key={review.id} className="rounded border p-2 text-xs">
+                  <p>{review.reviewedAt.toISOString()} · {review.tenantId} · {review.product} · policy {review.policyVersion} · {review.status} · {review.actor}</p>
+                  <pre className="overflow-auto">{JSON.stringify(review.evidence, null, 2)}</pre>
+                </div>
+              ))}
+            </div>
+            <form action={saveSharedRuntimeControl.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
+              <label className="block text-sm font-medium">Exact scoped policy JSON
+                <textarea name="policy" required maxLength={4000} rows={6} className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs"
+                  placeholder={'{"tenantId":"<UUID>","product":"ai-workspace","expectedVersion":0,"reason":"<approved operational reason>","policy":{"paused":false,"requestsPerMinute":null,"alertUsdMicros":null}}'} />
+              </label>
+              <p className="text-sm text-muted-foreground">Version 0 creates a policy. For changes use its displayed version. null removes an optional rate override or alert threshold. Cost threshold is monitoring only, never used in admission.</p>
+              <ConfirmSubmitButton confirmMessage="Approve this scoped policy change? Only the specified tenant and product will be affected when enforcement is enabled.">Save audited scoped policy</ConfirmSubmitButton>
+            </form>
+            <p className="font-medium">Recent policy changes (Ops only)</p>
+            {runtimeControlHistory === null ? <p>Audit history unavailable.</p> : runtimeControlHistory.map((event) => (
+              <div key={event.id} className="border-t py-2 text-xs">
+                <p>{event.createdAt.toISOString()} · {event.tenantId} · {event.product} · version {event.version} · {event.actor}</p>
+                <p>{event.reason}</p>
+                <pre className="overflow-auto">{JSON.stringify({ previous: event.previous, next: event.next }, null, 2)}</pre>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Studio media retention review</CardTitle>
+            <CardDescription>Rights and retention review only. No automatic deletion or storage mutation.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {studioRetention ? (
+              <div className="grid gap-2 text-sm md:grid-cols-2">
+                <p>Indexed revisions: {studioRetention.totalRevisions}</p>
+                <p>Retired revisions: {studioRetention.retiredRevisions}</p>
+                <p>Storage deletion accepted (not permanent erasure): {studioRetention.storageDeleteAccepted}</p>
+                <p>Without direct grant: {studioRetention.unreviewedRevisions}</p>
+                <p>Derived revisions (separate lineage review): {studioRetention.derivedRevisions}</p>
+                <p>Direct retention deadlines elapsed: {studioRetention.directRetentionReview}</p>
+                <p>Revoked grants: {studioRetention.revokedGrants}</p>
+                <p>Expired rights grants: {studioRetention.expiredRightsGrants}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Retention review unavailable.</p>
+            )}
+            <p className="mt-4 text-sm text-muted-foreground">
+              Review all agreement grants, legal retention, job references and storage lifecycle before approving deletion.
+            </p>
+            {process.env.MKETY_STUDIO_RETIREMENT_REVIEW_ENABLED === 'true' ? (
+              <form action={reviewStudioRetirement.bind(null, tenant)} className="mt-4 space-y-2 rounded-xl border p-4">
+                <label className="block text-sm font-medium">Explicit generated-media retirement review JSON
+                  <textarea name="review" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={6} maxLength={6000} required />
+                </label>
+                <p className="text-sm text-muted-foreground">Exact tenantId, projectId, artifactId, revisionId, contractId, sha256, account, container, evidenceRef and legalAndDependencyReviewComplete: true required. Retirement stops reads but does not delete stored bytes.</p>
+                <ConfirmSubmitButton confirmMessage="Retire only this reviewed expired generated revision?">Approve retirement</ConfirmSubmitButton>
+              </form>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Studio language routes and tariffs</CardTitle>
+            <CardDescription>Immutable rate versions; new approvals are paused. Activation is separate from the Studio runtime flag. No global spending stop.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {studioRoutes === null ? <p>Route registry unavailable.</p> : studioRoutes.length === 0 ? <p>No approved Studio routes.</p> : studioRoutes.map((route) => (
+              <div key={route.id} className="space-y-2 rounded-xl border p-4">
+                <p className="font-semibold">{route.rateVersion} · {route.deployment} · {route.modelVersion}</p>
+                <p className="text-sm">{route.resource} · Connection {route.connectionId} · {route.enabled ? 'Enabled' : 'Paused'}</p>
+                <pre className="overflow-auto text-xs">{JSON.stringify(route.tariff, null, 2)}</pre>
+                <form action={setStudioLanguageRouteEnabled.bind(null, tenant, route.id, !route.enabled)}>
+                  <ConfirmSubmitButton confirmMessage={route.enabled ? 'Pause this Studio route?' : 'Enable this approved route? Live execution still requires separate runtime authorization.'}>
+                    {route.enabled ? 'Pause' : 'Enable'}
+                  </ConfirmSubmitButton>
+                </form>
+              </div>
+            ))}
+            <form action={approveStudioLanguageRoute.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
+              <label className="block text-sm font-medium">Approved tariff policy JSON
+                <textarea name="policy" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={8} maxLength={12000} required
+                  placeholder={'{"connectionId":"<UUID>","resource":"<resource>","deployment":"<deployment>","modelVersion":"<version>","rateVersion":"<rate-version>","tariff":{"input":{"minorPerUnit":"<rate>","providerUsdMicrosPerUnit":"<rate>"},"cachedInput":{},"output":{}}}'} />
+              </label>
+              <p className="text-sm text-muted-foreground">Input, cached input and output require separately approved customer minor-unit and provider USD-micro rates; optional nativeSearch adds maxRequests. Do not paste credentials.</p>
+              <ConfirmSubmitButton confirmMessage="Approve this immutable Studio rate version in paused state?">Approve paused route</ConfirmSubmitButton>
+            </form>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Studio image routes and tariffs</CardTitle>
+            <CardDescription>Independent, immutable rate versions and approved output sizes. Route approval does not authorize live processing.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {imageRoutes === null ? <p>Image registry unavailable.</p> : imageRoutes.length === 0 ? <p>No approved Studio image routes.</p> : imageRoutes.map((route) => (
+              <div key={route.id} className="space-y-2 rounded-xl border p-4">
+                <p className="font-semibold">{route.rateVersion} · {route.deployment} · {route.modelVersion}</p>
+                <p className="text-sm">{route.resource} · Connection {route.connectionId} · {route.enabled ? 'Enabled' : 'Paused'}</p>
+                <pre className="overflow-auto text-xs">{JSON.stringify({ tariff: route.tariff, sizes: route.sizes }, null, 2)}</pre>
+                <form action={setStudioImageRouteEnabled.bind(null, tenant, route.id, !route.enabled)}>
+                  <ConfirmSubmitButton confirmMessage={route.enabled ? 'Pause this Studio image route?' : 'Enable this approved image route? Live processing still requires separate authorization.'}>
+                    {route.enabled ? 'Pause' : 'Enable'}
+                  </ConfirmSubmitButton>
+                </form>
+              </div>
+            ))}
+            <form action={approveStudioImageRoute.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
+              <label className="block text-sm font-medium">Approved image policy JSON
+                <textarea name="policy" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={8} maxLength={12000} required
+                  placeholder={'{"connectionId":"<UUID>","resource":"<resource>","deployment":"<deployment>","modelVersion":"<version>","rateVersion":"<rate-version>","tariff":{"inputText":{},"cachedInputText":{},"inputImage":{},"cachedInputImage":{},"outputImage":{}},"sizes":{"1:1":{"dimensions":"<width>x<height>","maxOutputTokens":"<approved integer>"}}}'} />
+              </label>
+              <p className="text-sm text-muted-foreground">Each meter requires approved minorPerUnit and providerUsdMicrosPerUnit decimal strings. Output bounds must be verified for the selected deployment and size. Do not paste credentials. No platform-wide spending stop.</p>
+              <ConfirmSubmitButton confirmMessage="Approve this immutable image policy in paused state?">Approve paused image route</ConfirmSubmitButton>
+            </form>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader><CardTitle>Studio Speech routes and tariffs</CardTitle>
+            <CardDescription>Separate immutable character or whole-second PCM profiles; no live processing authorization.</CardDescription></CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-2 rounded-xl border p-4">
+              <p className="font-semibold">Encrypted Speech connections (Studio only)</p>
+              {speechConnections === null ? <p>Connections unavailable.</p> : speechConnections.map((connection) => (
+                <div key={connection.id} className="rounded border p-2 text-sm">
+                  <p>{String(connection.metadata.resource ?? '')} · {String(connection.metadata.region ?? '')} · {connection.status}</p>
+                  <p>Connection ID: {connection.id}</p>
+                  {connection.status === 'active' ? (
+                    <form action={disableStudioSpeechConnection.bind(null, tenant, connection.id)}>
+                      <ConfirmSubmitButton confirmMessage="Disable this Studio Speech connection?">Disable</ConfirmSubmitButton>
+                    </form>
+                  ) : null}
+                </div>
+              ))}
+              <form action={saveStudioSpeechConnection.bind(null, tenant)} className="space-y-2">
+                <label className="block text-sm">Connection ID (only for same-resource key rotation)
+                  <input name="connectionId" className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <label className="block text-sm">Resource name
+                  <input name="resource" required className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <label className="block text-sm">Region
+                  <input name="region" required className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <label className="block text-sm">Speech key (encrypted, never displayed)
+                  <input name="apiKey" type="password" autoComplete="new-password" required className="mt-1 w-full rounded border bg-background p-2" />
+                </label>
+                <ConfirmSubmitButton confirmMessage="Save this encrypted Studio-only connection?">Save connection</ConfirmSubmitButton>
+              </form>
+            </div>
+            {speechRoutes === null ? <p>Speech registry unavailable.</p> : speechRoutes.map((route) => (
+              <div key={route.id} className="space-y-2 rounded-xl border p-4">
+                <p>{route.capability} · {route.rateVersion} · {route.enabled ? 'Enabled' : 'Paused'}</p>
+                <pre className="overflow-auto text-xs">{JSON.stringify(route.policy, null, 2)}</pre>
+                <form action={setStudioSpeechRouteEnabled.bind(null, tenant, route.id, !route.enabled)}>
+                  <ConfirmSubmitButton confirmMessage="Change this Speech route's enabled state?">{route.enabled ? 'Pause' : 'Enable'}</ConfirmSubmitButton>
+                </form>
+              </div>
+            ))}
+            <form action={approveStudioSpeechRoute.bind(null, tenant)} className="space-y-2">
+              <label className="block text-sm">Approved Speech policy JSON
+                <textarea name="policy" className="mt-2 w-full rounded-lg border bg-background p-3 font-mono text-xs" rows={6} maxLength={12000} required />
+              </label>
+              <p className="text-sm text-muted-foreground">Specify connectionId, resource, region, modelVersion, rateVersion, minorPerUnit, providerUsdMicrosPerUnit, capability and profile. Standard ASCII synthesis also requires voice, locale and maxCharacters; whole-second PCM transcription requires maxSeconds. Do not paste credentials.</p>
+              <ConfirmSubmitButton confirmMessage="Approve this paused Speech tariff?">Approve paused Speech route</ConfirmSubmitButton>
+            </form>
+          </CardContent>
+        </Card>
+      ) : null}
       {isAiOperations && aiCommercialOverview ? (
         <div className="space-y-6">
           <AiCommercialControlPanel tenant={tenant} overview={aiCommercialOverview} />

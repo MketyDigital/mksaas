@@ -1,0 +1,124 @@
+name: Mkety AI SDK migration probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mkety-ai-sdk-migration-probe.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'next.config.mjs'
+      - 'vite.config.ts'
+      - 'jest.config.cjs'
+      - 'src/shared/runtime/**'
+      - 'src/shared/db/**'
+      - 'src/features/ai-runtime/providers/**'
+  workflow_dispatch:
+    inputs:
+      resolve_latest:
+        description: 'Generate a disposable latest-SDK candidate instead of checking the committed lockfile'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  offline-provider-migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SKIP_ENV_VALIDATION: 'true'
+      HUSKY: '0'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Confirm baseline lockfile
+        run: pnpm install --frozen-lockfile
+      - name: Validate Jest configuration
+        run: node --check jest.config.cjs
+      - name: Apply scoped semver security overrides in disposable checkout
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'package.json';
+          const pkg = JSON.parse(readFileSync(path, 'utf8'));
+          pkg.pnpm ??= {};
+          pkg.pnpm.overrides ??= {};
+          pkg.pnpm.overrides['semver@>=6.0.0 <6.3.2'] = '^6.3.2';
+          pkg.pnpm.overrides['semver@>=7.0.0 <7.8.6'] = '^7.8.6';
+          writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n');
+          JS
+      - name: Resolve current stable SDK family in disposable checkout
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure)
+          specs=()
+          for package in "${packages[@]}"; do
+            version="$(npm view "$package@latest" version)"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            specs+=("$package@$version")
+            npm view "$package@$version" peerDependencies engines --json
+          done
+          printf '%s\n' "${specs[@]}" | tee /tmp/mkety-sdk-versions.txt
+          pnpm add --save-exact "${specs[@]}"
+          # Enforce exact manifest versions even where package-manager configuration
+          # preserves a previous range. Resolve the lockfile using pnpm itself.
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          for (const spec of readFileSync('/tmp/mkety-sdk-versions.txt', 'utf8').trim().split('\n')) {
+            const at = spec.lastIndexOf('@');
+            pkg.dependencies[spec.slice(0, at)] = spec.slice(at + 1);
+          }
+          writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          JS
+          pnpm install --lockfile-only
+          pnpm install --frozen-lockfile
+          pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
+      - name: Record reviewed manifest patch
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
+        shell: bash
+        run: |
+          echo MKETY_SDK_PATCH_BEGIN
+          git diff --no-ext-diff --no-color -- package.json pnpm-lock.yaml
+          echo MKETY_SDK_PATCH_END
+      - name: Preserve generated candidate manifests for review
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.resolve_latest }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-sdk-migration-candidate
+          path: |
+            package.json
+            pnpm-lock.yaml
+            /tmp/mkety-sdk-versions.txt
+          retention-days: 7
+      - name: Verify committed SDK lockfile
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.resolve_latest }}
+        run: |
+          pnpm list --depth 0 ai @ai-sdk/react @ai-sdk/openai @ai-sdk/azure
+          git diff --exit-code -- package.json pnpm-lock.yaml
+      - name: Security audit
+        run: pnpm audit --audit-level low
+      - name: Typecheck
+        run: pnpm type-check
+      - name: Regression tests
+        run: pnpm test
+      - name: Lint
+        run: pnpm lint
+      - name: Vinext compatibility
+        run: pnpm exec vinext check
+      - name: Worker build
+        run: pnpm build
+      - name: Node build
+        run: pnpm build:next
