@@ -1,3 +1,13 @@
+import { handleGrowthCampaignStart } from "./growth/bot-first";
+import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
+import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
+import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery";
+import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription } from "./growth/actions";
+import { growthCallbackAction } from "./growth/telegram";
+import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
+import { handleGrowthCampaignApi } from "./growth/config";
+import { ingestGrowthStudioPost } from "./growth/studio";
+import { handleGrowthPolicyApi } from "./growth/policy";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
 import { recoverDueReplyJobs } from "./queues/recovery";
@@ -53,6 +63,8 @@ type AssistEnv = {
   AI: AiBinding;
   MEDIA: R2Bucket;
   MKETY_ASSIST_SECRET_ENCRYPTION_KEY: string;
+  MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE?: string;
+  MKETY_ASSIST_GROWTH_SENDS_PER_TICK?: string;
   MKETY_ASSIST_TELEGRAM_AUTH_BOT_TOKEN: string;
   PORTAL_CNAME_TARGET: string;
   REPLY_QUEUE: {
@@ -86,6 +98,25 @@ export async function handleRuntimeApi(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
+
+  const growthPolicyResponse = await handleGrowthPolicyApi(request, env.DB, customer.customerId, session);
+  if (growthPolicyResponse) return growthPolicyResponse;
+  if (url.pathname.startsWith("/api/growth/campaigns")) {
+    const growthResponse = await handleGrowthCampaignApi(request, env.DB, session, {
+      media: env.MEDIA,
+      getToken: assistantId => getAssistantSecret(env, assistantId, "telegram_bot_token"),
+      register: async (assistantId, token) => {
+        const secret = await getAssistantSecret(env, assistantId, "telegram_webhook_secret");
+        if (!secret) return false;
+        const result = await telegramSetWebhook(token, `https://${env.PORTAL_CNAME_TARGET}/api/telegram/${encodeURIComponent(assistantId)}`, secret, true);
+        if(result?.ok!==true)return false;
+        await env.DB.prepare(`INSERT INTO telegram_webhook_capabilities(assistant_id,customer_id,version,last_synced_at,last_error) VALUES (?,?,3,?,NULL)
+          ON CONFLICT(assistant_id) DO UPDATE SET customer_id=excluded.customer_id,version=3,last_synced_at=excluded.last_synced_at,last_error=NULL`).bind(assistantId,customer.customerId,unix()).run();
+        return true;
+      },
+    });
+    if (growthResponse) return growthResponse;
+  }
 
   if (url.pathname === "/api/raw-model-api" && request.method === "GET") {
     const settings = await env.DB.prepare(
@@ -1322,7 +1353,7 @@ export async function handleRuntimeApi(
 
     if (parts[3] === "telegram" && request.method === "POST") {
       requireAdmin(session);
-      const feature = await env.DB.prepare("SELECT telegram_enabled FROM feature_policy WHERE customer_id=?")
+      const feature = await env.DB.prepare("SELECT telegram_enabled,growth_campaigns_enabled FROM feature_policy WHERE customer_id=?")
         .bind(customer.customerId).first<any>();
       if (!feature?.telegram_enabled) return json({ error: "telegram_not_enabled" }, 403);
       const body = await readJson(request);
@@ -1334,7 +1365,8 @@ export async function handleRuntimeApi(
       const encryptedWebhookSecret = await protectSecret(webhookSecret, env.MKETY_ASSIST_SECRET_ENCRYPTION_KEY);
       const now = unix();
       const webhookUrl = `https://${env.PORTAL_CNAME_TARGET}/api/telegram/${assistantId}`;
-      const webhook = await telegramSetWebhook(botToken, webhookUrl, webhookSecret);
+      const growthWebhook=Number(feature.growth_campaigns_enabled)===1&&await shouldPreserveGrowthWebhook(env.DB,customer.customerId,assistantId,String(me.result.id));
+      const webhook = await telegramSetWebhook(botToken, webhookUrl, webhookSecret, growthWebhook);
       if (!webhook.ok) return json({ error: "telegram_webhook_registration_failed", details: webhook.description || null }, 502);
       await env.DB.batch([
         upsertSecret(env.DB, customer.customerId, assistantId, "telegram_bot_token", encryptedToken, now),
@@ -1346,6 +1378,7 @@ export async function handleRuntimeApi(
            VALUES (?,?,2,?,NULL)
            ON CONFLICT(assistant_id) DO UPDATE SET customer_id=excluded.customer_id,version=excluded.version,last_synced_at=excluded.last_synced_at,last_error=NULL`,
         ).bind(assistantId,customer.customerId,now),
+        ...(growthWebhook?[env.DB.prepare("UPDATE telegram_webhook_capabilities SET version=3 WHERE assistant_id=? AND customer_id=?").bind(assistantId,customer.customerId)]:[]),
         env.DB.prepare(
           `INSERT INTO assistant_channels (id,customer_id,assistant_id,channel,external_id,status,config_json,created_at,updated_at)
            VALUES (?,?,?,?,?,?,?,?,?)
@@ -1472,7 +1505,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   const assistantId = match[1];
 
   const assistant = await env.DB.prepare(
-    `SELECT a.*,c.name AS customer_name,fp.vision_enabled,fp.voice_enabled,fp.knowledge_enabled,fp.human_handoff_enabled,fp.tools_enabled
+    `SELECT a.*,c.name AS customer_name,fp.vision_enabled,fp.voice_enabled,fp.knowledge_enabled,fp.human_handoff_enabled,fp.tools_enabled,fp.growth_campaigns_enabled
      FROM assistants a
      JOIN customers c ON c.id=a.customer_id
      JOIN feature_policy fp ON fp.customer_id=a.customer_id
@@ -1502,8 +1535,24 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     ).bind(assistant.customer_id, assistantId, "telegram", checkedAt, checkedAt).run();
   }
   if (update.callback_query) {
+    if (growthCallbackAction(String(update.callback_query.data ?? ""))) {
+      const token = await getAssistantSecret(env,assistantId,"telegram_bot_token");
+      if (token && Number(assistant.growth_campaigns_enabled)===1) {
+        await handleGrowthCallback(env.DB,String(assistant.customer_id),assistantId,update.callback_query,updateId,growthActionDeps(env,assistant,token)).catch(()=>undefined);
+      }
+      return json({ok:true,growthCallback:true});
+    }
     await processHumanApprovalTelegramCallback(env, assistantId, update.callback_query).catch(() => undefined);
     return json({ ok: true, callback: true });
+  }
+  if (!replayed && update.chat_join_request) {
+    // Join requests have a short private-message window; persist their own durable claim before sending,
+    // instead of waiting behind AI/media inbound jobs. Ordinary updates retain the existing queue.
+    try {
+      const customerId=String(assistant.customer_id),deps={getToken:(id:string)=>getAssistantSecret(env,id,"telegram_bot_token")};
+      const handled=Number(assistant.growth_campaigns_enabled)===1&&(await ingestGrowthVipJoin(env.DB,customerId,assistantId,update,deps)||await ingestGrowthJoin(env.DB,customerId,assistantId,update,deps));
+      return json({ok:true,growthJoin:handled});
+    }catch{return json({error:"growth_join_processing_unavailable",retryable:true},503);}
   }
   if (!replayed) {
     try {
@@ -1524,6 +1573,21 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     ).bind(webhookSource, updateId).first<any>();
     if (["processed","ignored"].includes(String(existingEvent?.status || ""))) return json({ ok: true, duplicate: true });
     return json({ error: "inbound_event_in_progress", retryable: true }, 503);
+  }
+
+  if (update.chat_join_request || update.chat_member || update.my_chat_member) {
+    const customerId = String(assistant.customer_id);
+    const handled = update.chat_join_request
+      ? Number(assistant.growth_campaigns_enabled) === 1 && (await ingestGrowthVipJoin(env.DB,customerId,assistantId,update,{getToken:id=>getAssistantSecret(env,id,"telegram_bot_token")}) || await ingestGrowthJoin(env.DB, customerId, assistantId, update, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") }))
+      : await ingestGrowthMembership(env.DB, customerId, assistantId, update);
+    await markWebhook(env.DB, assistantId, updateId, handled ? "processed" : "ignored");
+    return json({ ok: true, growthEvent: handled });
+  }
+
+  if (update.channel_post || update.edited_channel_post) {
+    const stored = Number(assistant.growth_campaigns_enabled) === 1 && await ingestGrowthStudioPost(env.DB, String(assistant.customer_id), assistantId, update);
+    await markWebhook(env.DB, assistantId, updateId, stored ? "processed" : "ignored");
+    return json({ ok: true, growthStudio: stored });
   }
 
   if (update.business_connection?.id && update.business_connection?.user?.id) {
@@ -1668,6 +1732,24 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     await telegramSend(token, chatId, "This Mkety Assist recovery-link request has expired. Return to your portal and start again.");
     await markWebhook(env.DB, assistantId, updateId, "processed");
     return json({ ok: true });
+  }
+
+  if (!businessConnectionId && update.message === message && message.chat?.type==="private" && (isGrowthOptOut(messageText)||isFollowUpOptOut(messageText))) {
+    const withdrawn=await withdrawGrowthConsent(env.DB,String(assistant.customer_id),assistantId,message);
+    if(withdrawn&&isGrowthOnlyOptOut(messageText)&&!isFollowUpOptOut(messageText)){
+      await telegramSend(token,chatId,"Promotional messages are disabled. You can still ask for assistance here.");
+      await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthOptOut:true});
+    }
+  }
+  if (Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private") {
+    const subscriptionHandled=await handleGrowthSubscription(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
+    if(subscriptionHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthSubscription:true});}
+    const startHandled=await handleGrowthCampaignStart(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
+    if(startHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthStart:true});}
+    const vipHandled=await handleGrowthVipEvidence(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthVipDeps(env),token);
+    if(vipHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthVipEvidence:true});}
+    const handled=await handleGrowthPrivateAction(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
+    if (handled) { await markWebhook(env.DB,assistantId,updateId,"processed"); return json({ok:true,growthAction:true}); }
   }
 
   const conversation = await upsertConversation(env.DB, assistant.customer_id, assistantId, chatId);
@@ -2095,6 +2177,14 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
   return { retry: false, delaySeconds: 0, delivered: true };
 }
 
+async function shouldPreserveGrowthWebhook(db:D1Database,customerId:string,assistantId:string,botId?:string){
+  const current=await db.prepare(`SELECT 1 FROM growth_campaign_settings s
+    JOIN growth_assistant_policies p ON p.customer_id=s.customer_id AND p.assistant_id=s.assistant_id AND p.enabled=1
+    JOIN feature_policy fp ON fp.customer_id=s.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
+    JOIN assistant_channels ch ON ch.customer_id=s.customer_id AND ch.assistant_id=s.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+    WHERE s.customer_id=? AND s.assistant_id=? AND s.verified_at IS NOT NULL AND (? IS NULL OR s.verified_bot_id=?) LIMIT 1`).bind(customerId,assistantId,botId??null,botId??null).first();
+  return Boolean(current);
+}
 export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): Promise<void> {
   const now = unix();
   const rows = await env.DB.prepare(
@@ -2114,10 +2204,14 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
       const token = await getAssistantSecret(env, assistantId, "telegram_bot_token");
       const secret = await getAssistantSecret(env, assistantId, "telegram_webhook_secret");
       if (!token || !secret) throw new Error("telegram_credentials_unavailable");
+      const capabilities=await env.DB.prepare("SELECT version FROM telegram_webhook_capabilities WHERE customer_id=? AND assistant_id=?").bind(customerId,assistantId).first<any>();
+      if(Number(capabilities?.version||0)>=2)continue;
+      const growthWebhook=await shouldPreserveGrowthWebhook(env.DB,customerId,assistantId);
       const result = await telegramSetWebhook(
         token,
         `https://mkety-assist.mkety.app/api/telegram/${encodeURIComponent(assistantId)}`,
         secret,
+        growthWebhook,
       );
       if (!result?.ok) throw new Error(String(result?.description || "telegram_set_webhook_failed"));
       const now = unix();
@@ -2126,7 +2220,7 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
          VALUES (?,?,?,?,NULL)
          ON CONFLICT(assistant_id) DO UPDATE SET
            customer_id=excluded.customer_id,version=excluded.version,last_synced_at=excluded.last_synced_at,last_error=NULL`,
-      ).bind(assistantId,customerId,2,now).run();
+      ).bind(assistantId,customerId,growthWebhook?3:2,now).run();
     } catch (error) {
       const now = unix();
       await env.DB.prepare(
@@ -2137,6 +2231,70 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
       ).bind(assistantId,customerId,now,String(error instanceof Error ? error.message : error).slice(0,500)).run();
     }
   }
+}
+
+function growthActionDeps(env:AssistEnv,assistant:any,token:string){
+  const customerId=String(assistant.customer_id),assistantId=String(assistant.id);
+  return {
+    token,
+    canInteract:async(userId:string,chatId:string)=>{
+      const sender=await effectiveSenderControl(env.DB,customerId,assistantId,"telegram",userId);
+      if(sender.state!=="active")return false;
+      const conv=await env.DB.prepare("SELECT id,business_connection_id FROM conversations WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND external_conversation_id=? LIMIT 1").bind(customerId,assistantId,chatId).first<any>();
+      if(conv?.business_connection_id)return false; // never mutate secretary conversation state
+      const automation=await resolveAutomationState(env.DB,customerId,assistantId,String(conv?.id||""));
+      if(automation.paused)return false;
+      if(conv&&await env.DB.prepare("SELECT 1 FROM human_handoffs WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status='open' LIMIT 1").bind(customerId,assistantId,conv.id).first())return false;
+      return true;
+    },
+    onVip:async(row:any,methodId:string,chatId:string,userId:string)=>{
+      const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
+      await env.DB.prepare("UPDATE conversations SET last_sender_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND business_connection_id IS NULL").bind(userId,unix(),conversation.id,customerId,assistantId).run();
+      return beginGrowthVipApplication(env.DB,{customerId,assistantId,campaignId:row.campaign_id,contactId:row.contact_id},methodId,conversation.id,userId,chatId,growthVipDeps(env),token);
+    },
+    onHuman:async(chatId:string,userId:string)=>{
+      if(!assistant.human_handoff_enabled)return false;
+      const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
+      await env.DB.prepare("UPDATE conversations SET last_sender_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND business_connection_id IS NULL").bind(userId,unix(),conversation.id,customerId,assistantId).run();
+      await openHandoff(env.DB,customerId,assistantId,conversation.id,"Human assistance requested via Growth action");
+      await notifyLinkedOwners(env,customerId,assistantId,"handoff","Human handoff requested via Growth. Open the Mkety Assist portal to take over.").catch(()=>undefined);
+      await telegramSend(token,chatId,"I’ve handed this conversation to a human team member. They can reply here when available.").catch(()=>undefined);
+      return true;
+    },
+  };
+}
+
+function growthVipDeps(env:AssistEnv){
+  return {
+    media:env.MEDIA,getToken:(id:string)=>getAssistantSecret(env,id,"telegram_bot_token"),
+    notify:async(input:Parameters<typeof notifyHumanApprovalOwners>[1])=>{
+      await Promise.all([notifyHumanApprovalOwners(env,input),notifyHumanOpsDestinations(env,input)]);
+    },
+  };
+}
+export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
+  await processGrowthVipReviews(env.DB,growthVipDeps(env));
+  await processGrowthVipAccess(env.DB,{
+    perBotLimit:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK).perBot,
+    getToken:id=>getAssistantSecret(env,id,"telegram_bot_token"),
+    canDeliver:(customerId,assistantId,userId,chatId)=>growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId),
+  });
+}
+
+export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> {
+  await processGrowthDeliveries(env.DB, {
+    limits:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK),
+    getToken: id => getAssistantSecret(env,id,"telegram_bot_token"),
+    canDeliver: async (customerId,assistantId,userId,chatId) => {
+      const conversation=await env.DB.prepare("SELECT reminders_opt_out FROM conversations WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND external_conversation_id=? LIMIT 1").bind(customerId,assistantId,chatId).first<any>();
+      if(Number(conversation?.reminders_opt_out||0))return false;
+      return growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId);
+    },
+  });
+}
+
+export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {
+  await recoverGrowthJoins(env.DB, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") });
 }
 
 export async function processDueReminders(env: AssistEnv): Promise<void> {
@@ -5995,7 +6153,7 @@ async function telegramGetMe(token: string) {
   return fetch(`https://api.telegram.org/bot${token}/getMe`).then((r) => r.json<any>());
 }
 
-async function telegramSetWebhook(token: string, url: string, secret: string) {
+async function telegramSetWebhook(token: string, url: string, secret: string, growth = false) {
   return fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -6009,6 +6167,7 @@ async function telegramSetWebhook(token: string, url: string, secret: string) {
         "business_message",
         "edited_business_message",
         "deleted_business_messages",
+        ...(growth ? ["callback_query", "chat_join_request", "chat_member", "my_chat_member", "channel_post", "edited_channel_post"] : []),
       ],
       drop_pending_updates: false,
     }),

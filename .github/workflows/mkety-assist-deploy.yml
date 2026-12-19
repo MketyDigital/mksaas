@@ -421,6 +421,35 @@ jobs:
           console.log(`Validated Luna endpoint passed text and image probes; expected Luna primary count after migration is ${expectedLunaPrimaries}.`);
           NODE
 
+      - name: Record first Growth migration recovery bookmark
+        id: growth_preflight
+        working-directory: customer-apps/assist
+        env:
+          D1_TOKEN_SOURCE: ${{ steps.cloudflare.outputs.d1_token_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$CLOUDFLARE_API_TOKEN"
+          if [ "$D1_TOKEN_SOURCE" = "saas" ]; then token="$MKETY_ASSIST_CF_SAAS_TOKEN"; fi
+          CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 execute DB --remote --json --config wrangler.deploy.jsonc \
+            --command "PRAGMA table_info(feature_policy);" > /tmp/assist-growth-schema.json
+          first_install="$(node - <<'NODE'
+          const fs=require('node:fs');
+          const result=JSON.parse(fs.readFileSync('/tmp/assist-growth-schema.json','utf8'));
+          const rows=result?.[0]?.results;
+          if(!Array.isArray(rows)||!rows.some(x=>x.name==='customer_id'))throw Error('Cannot verify existing Assist feature_policy schema');
+          console.log(rows.some(x=>x.name==='growth_campaigns_enabled')?'false':'true');
+          NODE
+          )"
+          echo "first_install=$first_install" >> "$GITHUB_OUTPUT"
+          if [ "$first_install" = "true" ]; then
+            CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 time-travel info DB --config wrangler.deploy.jsonc > /tmp/assist-growth-bookmark.txt
+            bookmark="$(grep -Eo '[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}' /tmp/assist-growth-bookmark.txt | sort -u)"
+            [[ "$bookmark" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}$ ]] || { echo "::error::Cannot verify D1 recovery bookmark; refusing first Growth migration"; exit 1; }
+            printf '### Assist pre-Growth D1 recovery point\n\nBookmark: `%s` (recorded %s UTC). Do not restore automatically; restoring would discard subsequent live writes.\n' "$bookmark" "$(date -u +%FT%TZ)" >> "$GITHUB_STEP_SUMMARY"
+            echo 'D1 recovery bookmark captured before first Growth migration.'
+          fi
+
       - name: Apply Assist D1 migrations
         working-directory: customer-apps/assist
         env:
@@ -431,6 +460,25 @@ jobs:
           token="$CLOUDFLARE_API_TOKEN"
           if [ "$D1_TOKEN_SOURCE" = "saas" ]; then token="$MKETY_ASSIST_CF_SAAS_TOKEN"; fi
           CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc
+
+      - name: Verify Growth is disabled on initial migration
+        if: steps.growth_preflight.outputs.first_install == 'true'
+        working-directory: customer-apps/assist
+        env:
+          D1_TOKEN_SOURCE: ${{ steps.cloudflare.outputs.d1_token_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$CLOUDFLARE_API_TOKEN"
+          if [ "$D1_TOKEN_SOURCE" = "saas" ]; then token="$MKETY_ASSIST_CF_SAAS_TOKEN"; fi
+          CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 execute DB --remote --json --config wrangler.deploy.jsonc \
+            --command "SELECT (SELECT COUNT(*) FROM feature_policy WHERE growth_campaigns_enabled<>0) AS entitled, (SELECT COUNT(*) FROM growth_assistant_policies WHERE enabled<>0) AS enabled, (SELECT COUNT(*) FROM growth_campaigns WHERE status='active') AS active;" > /tmp/assist-growth-initial.json
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const row=JSON.parse(fs.readFileSync('/tmp/assist-growth-initial.json','utf8'))?.[0]?.results?.[0];
+          if(!row||['entitled','enabled','active'].some(k=>row[k]==null||Number(row[k])!==0))throw Error('Growth initial disabled-state verification failed');
+          console.log('Growth initial disabled-state verification passed (0 entitled workspaces, 0 enabled assistants, 0 active campaigns).');
+          NODE
 
       - name: Verify Sol removal and Luna route creation before Worker deploy
         working-directory: customer-apps/assist
