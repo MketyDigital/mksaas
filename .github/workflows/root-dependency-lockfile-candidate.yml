@@ -1,0 +1,38 @@
+name: Root dependency lockfile candidate
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/root-dependency-lockfile-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  regenerate:
+    if: github.head_ref == 'fix/root-vite-semver-security'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate candidate lockfile without running dependency scripts
+        run: pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+      - name: Verify candidate dependency audit
+        run: pnpm audit --audit-level low
+      - name: Record generated lockfile patch
+        if: always()
+        run: |
+          git diff -- pnpm-lock.yaml > /tmp/root-lockfile.patch
+          echo ROOT_LOCKFILE_PATCH_BEGIN
+          cat /tmp/root-lockfile.patch
+          echo ROOT_LOCKFILE_PATCH_END
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: root-lockfile-candidate
+          path: pnpm-lock.yaml
+          retention-days: 3
