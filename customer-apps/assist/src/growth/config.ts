@@ -1,3 +1,4 @@
+import { handleGrowthActivationApi } from "./activation.ts";
 import { handleGrowthVipApi } from "./vip-config.ts";
 import { handleGrowthScheduleApi } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
@@ -60,7 +61,7 @@ async function audit(db:D1Database,session:Session,action:string,targetId:string
  VALUES (?,'user',?,? ,?,'growth_campaign',?,?)`).bind(crypto.randomUUID(),session.userId,session.customerId,action,targetId,now()).run();
 }
 async function campaign(db:D1Database,customerId:string,id:string){
- return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.vip_link_bot_id,s.general_link_bot_id,s.vip_link_verified_at,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at
+ return db.prepare(`SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.verified_at,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.vip_link_bot_id,s.general_link_bot_id,s.vip_link_verified_at,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at,s.activated_at,s.protected_links_attested_at
  FROM growth_campaigns g LEFT JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  WHERE g.customer_id=? AND g.id=? LIMIT 1`).bind(customerId,id).first<any>();
 }
@@ -96,6 +97,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const row=await campaign(db,customerId,path[3]);
  if(!row)return json({error:"campaign_not_found"},404);
  const scope=[customerId,String(row.assistant_id),String(row.id)];
+ const activation=await handleGrowthActivationApi(request,db,session,row,path,{...deps,verify:verifyGrowthChannels});if(activation)return activation;
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
  const vip=await handleGrowthVipApi(request,db,session,row,path,deps.media);if(vip)return vip;
  if(path.length===4&&request.method==="GET"){
@@ -217,6 +219,5 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   await audit(db,session,"growth.welcome.updated",row.id);
   return json({ok:true});
  }
- // Activation is deliberately not exposed until end-to-end processing is implemented.
  return json({error:"growth_action_unavailable"},404);
 }

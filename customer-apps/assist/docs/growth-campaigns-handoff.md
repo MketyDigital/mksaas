@@ -67,3 +67,6 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Bot-first onboarding
 - Added 0071 durable start claims, genuine private `/start gc_<campaign>` onboarding, welcome/actions and general-channel request link, no automatic consent grant. Channel-first pinned start requires known contact or confirmed general membership. Duplicate webhook start is suppressed; bot-first join avoids repeating the welcome. 138a9637 Assist CI 50497666387 passed. This commit awaits its own CI. Activation, operator UI and release acceptance still pending.
+
+## Guarded activation API
+- 0072 adds owner activation metadata and explicit pause on entitlement/policy revocation. Activation requires owner attestations, both bot-managed request-only links, verified welcome, fresh bot/channel permission and webhook check, live tenant and assistant gates, and Human Operations settings when VIP methods exist. Atomic status+audit transaction rechecks config after external verification and rejects overlapping channels. Admin/owner pause remains allowed after entitlement revocation. No actual activation or deployment performed. CI and portal controls pending.
