@@ -36,29 +36,54 @@ WHEN NOT EXISTS (
  JOIN growth_vip_methods m ON m.id=app.method_id AND m.customer_id=app.customer_id AND m.assistant_id=app.assistant_id AND m.campaign_id=app.campaign_id
  JOIN human_approval_requests h ON h.id=NEW.approval_id AND h.customer_id=app.customer_id AND h.assistant_id=app.assistant_id AND h.conversation_id=app.conversation_id
  JOIN growth_contacts ct ON ct.id=app.contact_id AND ct.customer_id=app.customer_id AND ct.assistant_id=app.assistant_id AND ct.campaign_id=app.campaign_id
- JOIN conversations cv ON cv.id=app.conversation_id AND cv.customer_id=app.customer_id AND cv.assistant_id=app.assistant_id AND cv.channel='telegram' AND cv.external_conversation_id=ct.private_chat_id
+ JOIN conversations cv ON cv.id=app.conversation_id AND cv.customer_id=app.customer_id AND cv.assistant_id=app.assistant_id AND cv.channel='telegram' AND cv.external_conversation_id=ct.private_chat_id AND cv.business_connection_id IS NULL
  WHERE app.id=NEW.application_id AND app.customer_id=NEW.customer_id AND app.assistant_id=NEW.assistant_id AND app.campaign_id=NEW.campaign_id AND app.contact_id=NEW.contact_id
  AND m.kind=NEW.method AND h.requested_by='growth:'||app.id
- AND h.kind=CASE m.kind WHEN 'partner_signup' THEN 'verify_partner_signup' WHEN 'retag' THEN 'verify_partner_signup' WHEN 'verified_purchase' THEN 'verify_payment' ELSE 'custom' END
+ AND ((m.kind IN ('partner_signup','retag') AND h.kind='verify_partner_signup') OR (m.kind='verified_purchase' AND h.kind='verify_payment') OR (m.kind='custom' AND h.kind='custom'))
  AND EXISTS(SELECT 1 FROM json_each(h.evidence_message_ids_json) WHERE value=app.evidence_message_id)
  AND NEW.status='pending'
 )
 BEGIN SELECT RAISE(ABORT,'growth_vip_approval_scope_mismatch'); END;
--- Existing portal and Telegram approval paths already write the decision and audit atomically.
--- An audit alone is insufficient: the persisted decision must match actor/action and unexpired approval.
-CREATE TRIGGER IF NOT EXISTS growth_vip_decision_audit AFTER INSERT ON human_approval_audit
-WHEN NEW.action IN ('approved','rejected','answered','expired','cancelled')
+-- Existing portal and Telegram decisions write their audit atomically.
+-- Split triggers avoid nested CASE END ambiguity in the Wrangler migration parser.
+CREATE TRIGGER IF NOT EXISTS growth_vip_approved_audit AFTER INSERT ON human_approval_audit
+WHEN NEW.action='approved'
 BEGIN
- UPDATE growth_vip_entitlements SET status=CASE NEW.action WHEN 'approved' THEN 'granted' WHEN 'expired' THEN 'expired' ELSE 'rejected' END,updated_at=NEW.created_at
+ UPDATE growth_vip_entitlements SET status='granted',updated_at=NEW.created_at
  WHERE customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND approval_id=NEW.approval_id AND status='pending'
  AND EXISTS(SELECT 1 FROM human_approval_requests h WHERE h.id=NEW.approval_id AND h.customer_id=NEW.customer_id AND h.assistant_id=NEW.assistant_id
- AND h.status=NEW.action AND (NEW.action<>'approved' OR (h.decided_by_user_id=NEW.actor_user_id AND h.decided_at IS NOT NULL AND h.decided_at<h.expires_at)));
+ AND h.status='approved' AND h.decided_by_user_id=NEW.actor_user_id AND h.decided_at IS NOT NULL AND h.decided_at<h.expires_at);
 END;
-CREATE TRIGGER IF NOT EXISTS growth_vip_application_decision AFTER UPDATE OF status ON growth_vip_entitlements
-WHEN OLD.status='pending' AND NEW.status IN ('granted','rejected','expired')
+CREATE TRIGGER IF NOT EXISTS growth_vip_rejected_audit AFTER INSERT ON human_approval_audit
+WHEN NEW.action IN ('rejected','answered','cancelled')
 BEGIN
- UPDATE growth_vip_applications SET status=CASE NEW.status WHEN 'granted' THEN 'approved' WHEN 'expired' THEN 'expired' ELSE 'rejected' END,
- updated_at=NEW.updated_at,invite_retry_at=CASE NEW.status WHEN 'granted' THEN NEW.updated_at ELSE NULL END
+ UPDATE growth_vip_entitlements SET status='rejected',updated_at=NEW.created_at
+ WHERE customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND approval_id=NEW.approval_id AND status='pending'
+ AND EXISTS(SELECT 1 FROM human_approval_requests h WHERE h.id=NEW.approval_id AND h.customer_id=NEW.customer_id AND h.assistant_id=NEW.assistant_id AND h.status=NEW.action);
+END;
+CREATE TRIGGER IF NOT EXISTS growth_vip_expired_audit AFTER INSERT ON human_approval_audit
+WHEN NEW.action='expired'
+BEGIN
+ UPDATE growth_vip_entitlements SET status='expired',updated_at=NEW.created_at
+ WHERE customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND approval_id=NEW.approval_id AND status='pending'
+ AND EXISTS(SELECT 1 FROM human_approval_requests h WHERE h.id=NEW.approval_id AND h.customer_id=NEW.customer_id AND h.assistant_id=NEW.assistant_id AND h.status='expired');
+END;
+CREATE TRIGGER IF NOT EXISTS growth_vip_application_approved AFTER UPDATE OF status ON growth_vip_entitlements
+WHEN OLD.status='pending' AND NEW.status='granted'
+BEGIN
+ UPDATE growth_vip_applications SET status='approved',updated_at=NEW.updated_at,invite_retry_at=NEW.updated_at
+ WHERE id=NEW.application_id AND customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND campaign_id=NEW.campaign_id AND contact_id=NEW.contact_id AND status IN ('evidence_ready','review');
+END;
+CREATE TRIGGER IF NOT EXISTS growth_vip_application_rejected AFTER UPDATE OF status ON growth_vip_entitlements
+WHEN OLD.status='pending' AND NEW.status='rejected'
+BEGIN
+ UPDATE growth_vip_applications SET status='rejected',updated_at=NEW.updated_at,invite_retry_at=NULL
+ WHERE id=NEW.application_id AND customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND campaign_id=NEW.campaign_id AND contact_id=NEW.contact_id AND status IN ('evidence_ready','review');
+END;
+CREATE TRIGGER IF NOT EXISTS growth_vip_application_expired AFTER UPDATE OF status ON growth_vip_entitlements
+WHEN OLD.status='pending' AND NEW.status='expired'
+BEGIN
+ UPDATE growth_vip_applications SET status='expired',updated_at=NEW.updated_at,invite_retry_at=NULL
  WHERE id=NEW.application_id AND customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND campaign_id=NEW.campaign_id AND contact_id=NEW.contact_id AND status IN ('evidence_ready','review');
 END;
 CREATE TRIGGER IF NOT EXISTS growth_vip_approval_deleted BEFORE DELETE ON human_approval_requests
