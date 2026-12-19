@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, like, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, like, sql } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
 import { privateArtifactRevisions as revisions } from '@/shared/db/schema/private-artifact-revisions';
@@ -13,6 +13,7 @@ function scopeFilter(scope: ArtifactScope) {
     eq(revisions.tenantId, scope.tenantId),
     eq(revisions.projectId, scope.projectId),
     eq(revisions.product, scope.product),
+    isNull(revisions.retiredAt),
   );
 }
 

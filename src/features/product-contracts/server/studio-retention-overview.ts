@@ -12,6 +12,8 @@ export async function readStudioRetentionOverview(database: Pick<Database, 'sele
   const revisions = database.select({
     artifactId: privateArtifactRevisions.artifactId,
     requestKey: privateArtifactRevisions.idempotencyKey,
+    retiredAt: privateArtifactRevisions.retiredAt,
+    storageDeleteAcceptedAt: privateArtifactRevisions.storageDeleteAcceptedAt,
     grantCount: sql<string>`count(${studioArtifactRights.id})::text`.as('grant_count'),
     latestRetention: sql<Date | null>`max(${studioArtifactRights.retainUntil})`.as('latest_retention'),
     revokedCount: sql<string>`count(*) filter (where ${studioArtifactRights.revokedAt} is not null)::text`.as('revoked_count'),
@@ -22,6 +24,8 @@ export async function readStudioRetentionOverview(database: Pick<Database, 'sele
     .groupBy(privateArtifactRevisions.artifactId, privateArtifactRevisions.idempotencyKey).as('studio_retention');
   const [result] = await database.select({
     totalRevisions: sql<string>`count(*)::text`,
+    retiredRevisions: sql<string>`count(*) filter (where ${revisions.retiredAt} is not null)::text`,
+    storageDeleteAccepted: sql<string>`count(*) filter (where ${revisions.storageDeleteAcceptedAt} is not null)::text`,
     unreviewedRevisions: sql<string>`count(*) filter (where ${revisions.grantCount} = '0')::text`,
     derivedRevisions: sql<string>`count(*) filter (where ${revisions.requestKey} like 'derived-result:%')::text`,
     directRetentionReview: sql<string>`count(*) filter (where ${revisions.grantCount} <> '0'

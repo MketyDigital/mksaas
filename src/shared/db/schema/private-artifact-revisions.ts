@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, integer, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { check, foreignKey, integer, jsonb, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import type { ArtifactProduct, ArtifactStorageProvider } from '@/shared/infrastructure/private-artifacts';
 
@@ -20,6 +20,9 @@ export const privateArtifactRevisions = appSchema.table(
     byteLength: integer('byte_length').notNull(),
     contentType: varchar('content_type', { length: 127 }).notNull(),
     readyAt: timestamp('ready_at', { withTimezone: true }),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    retirementReview: jsonb('retirement_review'),
+    storageDeleteAcceptedAt: timestamp('storage_delete_accepted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

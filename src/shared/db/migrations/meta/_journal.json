@@ -449,6 +449,13 @@
       "when": 1797667200001,
       "tag": "0063_studio_speech_routes",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797667200002,
+      "tag": "0064_private_artifact_retirement",
+      "breakpoints": true
     }
   ]
 }

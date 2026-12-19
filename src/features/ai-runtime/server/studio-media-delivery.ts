@@ -1,5 +1,5 @@
+import { type createPrivateArtifactContent, MAX_PRIVATE_MEDIA_BYTES } from '@/shared/infrastructure/private-artifact-content';
 import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
-import { MAX_PRIVATE_MEDIA_BYTES, type createPrivateArtifactContent } from '@/shared/infrastructure/private-artifact-content';
 
 type Content = Pick<ReturnType<typeof createPrivateArtifactContent>, 'resolve' | 'read'>;
 

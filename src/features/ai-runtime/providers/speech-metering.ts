@@ -3,7 +3,7 @@ import type { CapabilityUsage } from './capability-contracts';
 /** Narrow documented standard neural speech profile: plain printable ASCII,
  * no XML markup, entity or ambiguous Unicode/whitespace accounting. */
 export function standardSpeechCharacters(text: string) {
-  if (!/^[A-Za-z0-9 .,!?;:'"()\-]+$/.test(text) || !text.trim() || text.length > 2000) {
+  if (!/^[A-Za-z0-9 .,!?;:()\-]+$/.test(text) || !text.trim() || text.length > 2000) {
     throw new Error('Text exceeds approved standard speech profile.');
   }
   return text.length;
