@@ -1,3 +1,5 @@
+import { handleGrowthCampaignApi } from "./growth/config";
+import { ingestGrowthStudioPost } from "./growth/studio";
 import { handleGrowthPolicyApi } from "./growth/policy";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
@@ -90,6 +92,18 @@ export async function handleRuntimeApi(
 
   const growthPolicyResponse = await handleGrowthPolicyApi(request, env.DB, customer.customerId, session);
   if (growthPolicyResponse) return growthPolicyResponse;
+  if (url.pathname.startsWith("/api/growth/campaigns")) {
+    const growthResponse = await handleGrowthCampaignApi(request, env.DB, session, {
+      getToken: assistantId => getAssistantSecret(env, assistantId, "telegram_bot_token"),
+      register: async (assistantId, token) => {
+        const secret = await getAssistantSecret(env, assistantId, "telegram_webhook_secret");
+        if (!secret) return false;
+        const result = await telegramSetWebhook(token, `https://${env.PORTAL_CNAME_TARGET}/api/telegram/${encodeURIComponent(assistantId)}`, secret, true);
+        return result?.ok === true;
+      },
+    });
+    if (growthResponse) return growthResponse;
+  }
 
   if (url.pathname === "/api/raw-model-api" && request.method === "GET") {
     const settings = await env.DB.prepare(
@@ -1476,7 +1490,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   const assistantId = match[1];
 
   const assistant = await env.DB.prepare(
-    `SELECT a.*,c.name AS customer_name,fp.vision_enabled,fp.voice_enabled,fp.knowledge_enabled,fp.human_handoff_enabled,fp.tools_enabled
+    `SELECT a.*,c.name AS customer_name,fp.vision_enabled,fp.voice_enabled,fp.knowledge_enabled,fp.human_handoff_enabled,fp.tools_enabled,fp.growth_campaigns_enabled
      FROM assistants a
      JOIN customers c ON c.id=a.customer_id
      JOIN feature_policy fp ON fp.customer_id=a.customer_id
@@ -1528,6 +1542,12 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     ).bind(webhookSource, updateId).first<any>();
     if (["processed","ignored"].includes(String(existingEvent?.status || ""))) return json({ ok: true, duplicate: true });
     return json({ error: "inbound_event_in_progress", retryable: true }, 503);
+  }
+
+  if (update.channel_post || update.edited_channel_post) {
+    const stored = Number(assistant.growth_campaigns_enabled) === 1 && await ingestGrowthStudioPost(env.DB, String(assistant.customer_id), assistantId, update);
+    await markWebhook(env.DB, assistantId, updateId, stored ? "processed" : "ignored");
+    return json({ ok: true, growthStudio: stored });
   }
 
   if (update.business_connection?.id && update.business_connection?.user?.id) {
@@ -5999,7 +6019,7 @@ async function telegramGetMe(token: string) {
   return fetch(`https://api.telegram.org/bot${token}/getMe`).then((r) => r.json<any>());
 }
 
-async function telegramSetWebhook(token: string, url: string, secret: string) {
+async function telegramSetWebhook(token: string, url: string, secret: string, growth = false) {
   return fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -6013,6 +6033,7 @@ async function telegramSetWebhook(token: string, url: string, secret: string) {
         "business_message",
         "edited_business_message",
         "deleted_business_messages",
+        ...(growth ? ["callback_query", "chat_join_request", "chat_member", "my_chat_member", "channel_post", "edited_channel_post"] : []),
       ],
       drop_pending_updates: false,
     }),
