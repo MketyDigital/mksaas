@@ -1,0 +1,236 @@
+import { growthEnabled } from "./policy.ts";
+import { growthTelegramCall, type TelegramResult } from "./config.ts";
+import { growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
+
+const seconds=()=>Math.floor(Date.now()/1000);
+const validUser=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
+const validChannel=(value:unknown)=>/^-100\d{1,16}$/.test(String(value??""));
+type Dependencies={getToken:(assistantId:string)=>Promise<string|null>;call?:typeof growthTelegramCall;now?:()=>number};
+const MAX_WELCOME_ATTEMPTS=2,MAX_APPROVAL_ATTEMPTS=5;
+export const GROWTH_JOIN_LEASE_SECONDS=60;
+
+export function telegramMembership(member:any):"joined"|"left"|"unknown"{
+ if(["creator","administrator","member"].includes(member?.status)||member?.status==="restricted"&&member.is_member===true)return "joined";
+ if(["left","kicked"].includes(member?.status)||member?.status==="restricted"&&member.is_member===false)return "left";
+ return "unknown";
+}
+export function growthTelegramOutcome(response:TelegramResult):"sent"|"retry"|"failed"|"unknown"{
+ if(response.ok)return "sent";
+ if(response.transportUnknown||!response.error_code||response.error_code>=500)return "unknown";
+ if(response.error_code===429)return "retry";
+ return "failed";
+}
+function retryDelay(response:TelegramResult){return Math.min(300,Math.max(1,Number(response.parameters?.retry_after)||15))}
+
+const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text
+ FROM growth_campaigns g
+ JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
+ JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+ JOIN growth_assistant_policies p ON p.customer_id=g.customer_id AND p.assistant_id=g.assistant_id AND p.enabled=1
+ JOIN feature_policy fp ON fp.customer_id=g.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
+ JOIN assistants a ON a.id=g.assistant_id AND a.customer_id=g.customer_id AND a.status='active' AND a.automation_paused=0
+ JOIN customers c ON c.id=g.customer_id AND c.status='active' AND c.automation_paused=0
+ WHERE g.status='active' AND s.verified_at IS NOT NULL`;
+
+/** Private join-request permission is never copied into a durable chat ID. */
+export async function ingestGrowthJoin(db:D1Database,customerId:string,assistantId:string,update:any,deps:Dependencies):Promise<boolean>{
+ const request=update.chat_join_request,eventId=String(update.update_id??"");
+ if(!request||request.chat?.type!=="channel"||!validChannel(request.chat.id)||!validUser(request.from?.id)||
+   !validUser(request.user_chat_id)||request.from?.is_bot||!/^\d{1,20}$/.test(eventId)||!Number.isSafeInteger(request.date)||request.date<0)return false;
+ const now=(deps.now??seconds)();
+ if(request.date>now+60)return false;
+ const row=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND g.general_chat_id=? AND g.auto_approve=1 LIMIT 1")
+  .bind(customerId,assistantId,String(request.chat.id)).first<any>();
+ if(!row)return false; // VIP never approved by the acquisition engine.
+ const contactId=crypto.randomUUID(),joinId=crypto.randomUUID(),userId=String(request.from.id),requestedAt=Number(request.date),event=Number(eventId);
+ if(!Number.isSafeInteger(event))return false;
+ await db.batch([
+  db.prepare(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,first_name,general_membership,reachability,general_membership_at,general_event_id,created_at,updated_at)
+   VALUES (?,?,?,?,?,?,'requested','temporary',?,?,?,?)
+   ON CONFLICT(customer_id,assistant_id,campaign_id,telegram_user_id) DO UPDATE SET
+   first_name=excluded.first_name,
+   general_membership=CASE WHEN growth_contacts.general_membership='joined' THEN 'joined' ELSE 'requested' END,
+   general_membership_at=excluded.general_membership_at,general_event_id=excluded.general_event_id,
+   reachability=CASE WHEN growth_contacts.reachability='unknown' THEN 'temporary' ELSE growth_contacts.reachability END,
+   updated_at=excluded.updated_at
+   WHERE growth_contacts.general_membership_at<excluded.general_membership_at OR
+    (growth_contacts.general_membership_at=excluded.general_membership_at AND growth_contacts.general_event_id<excluded.general_event_id)`)
+   .bind(contactId,customerId,assistantId,row.id,userId,String(request.from.first_name??"").slice(0,120),requestedAt,event,now,now),
+  db.prepare(`INSERT OR IGNORE INTO growth_join_requests(id,customer_id,assistant_id,campaign_id,contact_id,telegram_update_id,chat_id,temporary_chat_id,requested_at,retry_at)
+   SELECT ?,g.customer_id,g.assistant_id,g.campaign_id,g.id,?,?,?,?,? FROM growth_contacts g
+   WHERE g.customer_id=? AND g.assistant_id=? AND g.campaign_id=? AND g.telegram_user_id=?`)
+   .bind(joinId,eventId,String(request.chat.id),String(request.user_chat_id),requestedAt,now,customerId,assistantId,row.id,userId)
+ ]);
+ const persisted=await db.prepare("SELECT id FROM growth_join_requests WHERE customer_id=? AND assistant_id=? AND telegram_update_id=?").bind(customerId,assistantId,eventId).first<any>();
+ if(persisted)await processGrowthJoin(db,customerId,assistantId,String(persisted.id),deps);
+ return true;
+}
+
+async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinId:string){
+ return db.prepare(`SELECT j.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,
+ g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.fallback_text,g.verified_bot_username,
+ gc.kind AS content_kind,gc.text AS content_text,gc.telegram_file_id,gc.entities_json
+ FROM growth_join_requests j
+ JOIN growth_contacts ct ON ct.customer_id=j.customer_id AND ct.assistant_id=j.assistant_id AND ct.campaign_id=j.campaign_id AND ct.id=j.contact_id
+ JOIN (${ACTIVE_CAMPAIGN_SQL}) g ON g.id=j.campaign_id AND g.customer_id=j.customer_id AND g.assistant_id=j.assistant_id AND g.general_chat_id=j.chat_id AND g.auto_approve=1
+ LEFT JOIN growth_content gc ON gc.id=g.welcome_content_id AND gc.customer_id=j.customer_id AND gc.assistant_id=j.assistant_id AND gc.campaign_id=j.campaign_id
+ WHERE j.customer_id=? AND j.assistant_id=? AND j.id=? LIMIT 1`).bind(customerId,assistantId,joinId).first<any>();
+}
+
+async function actionMarkup(db:D1Database,row:any){
+ let keys:string[]=[];try{keys=JSON.parse(row.welcome_action_keys_json||"[]")}catch{}
+ if(!Array.isArray(keys)||keys.length>8)throw new Error("invalid_growth_actions");
+ if(!keys.length)return undefined;
+ const rows=await db.prepare(`SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (${keys.map(()=>"?").join(",")})`)
+  .bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
+ const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");return {key,label:String(action.label)}});
+ return growthActionMarkup(row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
+}
+
+async function finishWelcome(db:D1Database,row:any,status:string,now:number,error:string|null,messageId:string|null=null,retryAt=now){
+ await db.prepare(`UPDATE growth_join_requests SET welcome_status=?,welcome_message_id=?,last_error=?,claimed_at=NULL,retry_at=?
+  WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status='processing' AND claimed_at=?`)
+  .bind(status,messageId,error,retryAt,row.customer_id,row.assistant_id,row.id,row.claimed_at).run();
+}
+async function approveConfirmed(db:D1Database,row:any,now:number){
+ await db.batch([
+  db.prepare(`UPDATE growth_join_requests SET approval_status='approved',claimed_at=NULL,retry_at=NULL,last_error=NULL
+   WHERE customer_id=? AND assistant_id=? AND id=? AND approval_status='processing' AND claimed_at=?`)
+   .bind(row.customer_id,row.assistant_id,row.id,row.claimed_at),
+  db.prepare(`UPDATE growth_contacts SET general_membership='joined',general_membership_at=?,updated_at=?
+   WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND general_membership_at<=?
+   AND EXISTS(SELECT 1 FROM growth_join_requests j WHERE j.id=? AND j.customer_id=? AND j.assistant_id=? AND j.approval_status='approved')`)
+   .bind(now,now,row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,now,row.id,row.customer_id,row.assistant_id)
+ ]);
+}
+async function finishApproval(db:D1Database,row:any,status:string,retryAt:number|null,error:string){
+ await db.prepare(`UPDATE growth_join_requests SET approval_status=?,claimed_at=NULL,retry_at=?,last_error=?
+ WHERE customer_id=? AND assistant_id=? AND id=? AND approval_status='processing' AND claimed_at=?`)
+ .bind(status,retryAt,error,row.customer_id,row.assistant_id,row.id,row.claimed_at).run();
+}
+
+/** At-most-one claimed welcome send; uncertain sends are not retried. Approval is independent. */
+export async function processGrowthJoin(db:D1Database,customerId:string,assistantId:string,joinId:string,deps:Dependencies):Promise<void>{
+ const clock=deps.now??seconds,now=clock(),call=deps.call??growthTelegramCall;
+ let row=await loadJoin(db,customerId,assistantId,joinId);
+ if(!row||["approved","denied","failed"].includes(row.approval_status))return;
+ if(Number(row.retry_at??0)>now)return;
+ const token=await deps.getToken(assistantId);
+ if(!token)return;
+ // A crashed/ambiguous welcome is not repeated, even if the original request was accepted.
+ await db.prepare(`UPDATE growth_join_requests SET welcome_status='unknown',claimed_at=NULL,last_error='welcome_outcome_unknown',retry_at=?
+  WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status='processing' AND claimed_at<=?`)
+ .bind(now,customerId,assistantId,joinId,now-GROWTH_JOIN_LEASE_SECONDS).run();
+ row=await loadJoin(db,customerId,assistantId,joinId);
+ if(!row)return;
+ if(row.welcome_status==="pending"){
+  const claim=await db.prepare(`UPDATE growth_join_requests SET welcome_status='processing',welcome_attempts=welcome_attempts+1,claimed_at=?,retry_at=?
+   WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status='pending' AND approval_status='pending' AND retry_at<=? RETURNING claimed_at,welcome_attempts`)
+   .bind(now,now+GROWTH_JOIN_LEASE_SECONDS,customerId,assistantId,joinId,now).first<any>();
+  if(!claim)return;
+  row={...row,...claim};
+  const permanent=row.reachability==="eligible"&&row.private_chat_id;
+  if(!await growthEnabled(db,customerId,assistantId)){await finishWelcome(db,row,"skipped",clock(),"growth_disabled");return}
+  if(row.reachability==="blocked"||row.consent_state==="withdrawn"){await finishWelcome(db,row,"skipped",clock(),"recipient_unavailable")}
+  else if(!permanent&&!welcomeWindowOpen(Number(row.requested_at),clock(),false)){await finishWelcome(db,row,"expired",clock(),"temporary_window_expired")}
+  else {
+   const target=String(permanent?row.private_chat_id:row.temporary_chat_id);
+   let payload;let fallback=false;
+   try{
+    const markup=await actionMarkup(db,row);
+    const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
+    payload=growthTelegramPayload(target,content,markup);
+   }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)})}
+   let sent=await call(token,payload.method,payload.body);
+   let outcome=growthTelegramOutcome(sent);
+   if(outcome==="failed"&&!fallback&&sent.error_code===400&&welcomeWindowOpen(Number(row.requested_at),clock(),false)){
+    // A definite 400 means Telegram did not accept the media. A plain fallback is safe.
+    const plain=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)});
+    sent=await call(token,plain.method,plain.body);outcome=growthTelegramOutcome(sent);
+   }
+   if(outcome==="sent")await finishWelcome(db,row,"sent",clock(),null,sent.result?.message_id==null?null:String(sent.result.message_id));
+   else if(outcome==="retry"&&Number(row.welcome_attempts)<MAX_WELCOME_ATTEMPTS&&welcomeWindowOpen(Number(row.requested_at),clock()+retryDelay(sent),false)){
+    await finishWelcome(db,row,"pending",clock(),"telegram_rate_limited",null,clock()+retryDelay(sent));return;
+   }else await finishWelcome(db,row,outcome==="unknown"?"unknown":"failed",clock(),outcome==="unknown"?"welcome_outcome_unknown":"welcome_delivery_failed");
+  }
+ }
+ row=await loadJoin(db,customerId,assistantId,joinId);
+ if(!row||["pending","processing"].includes(row.welcome_status))return;
+ const at=clock();
+ if(!await growthEnabled(db,customerId,assistantId))return;
+ const claimed=await db.prepare(`UPDATE growth_join_requests SET approval_status='processing',approval_attempts=approval_attempts+1,claimed_at=?,retry_at=?
+  WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status NOT IN ('pending','processing')
+  AND retry_at<=? AND approval_attempts<?
+  AND (approval_status IN ('pending','unknown') OR (approval_status='processing' AND claimed_at<=?))
+  RETURNING claimed_at,approval_attempts`)
+  .bind(at,at+GROWTH_JOIN_LEASE_SECONDS,customerId,assistantId,joinId,at,MAX_APPROVAL_ATTEMPTS,at-GROWTH_JOIN_LEASE_SECONDS).first<any>();
+ if(!claimed)return;
+ row={...row,...claimed};
+ if(Number(row.approval_attempts)>1){
+  const current=await call(token,"getChatMember",{chat_id:row.chat_id,user_id:row.telegram_user_id});
+  if(current.ok&&telegramMembership(current.result)==="joined"){await approveConfirmed(db,row,clock());return}
+ }
+ const approved=await call(token,"approveChatJoinRequest",{chat_id:row.chat_id,user_id:row.telegram_user_id});
+ if(approved.ok&&approved.result===true){await approveConfirmed(db,row,clock());return}
+ const current=await call(token,"getChatMember",{chat_id:row.chat_id,user_id:row.telegram_user_id});
+ if(current.ok&&telegramMembership(current.result)==="joined"){await approveConfirmed(db,row,clock());return}
+ const outcome=growthTelegramOutcome(approved);
+ const retryable=outcome==="retry"||outcome==="unknown";
+ const retry=retryable&&Number(row.approval_attempts)<MAX_APPROVAL_ATTEMPTS;
+ await finishApproval(db,row,retry?"unknown":outcome==="unknown"?"unknown":"failed",retry?clock()+retryDelay(approved):null,retry?"approval_retry_pending":outcome==="unknown"?"approval_outcome_unknown":"approval_failed");
+}
+
+export async function recoverGrowthJoins(db:D1Database,deps:Dependencies):Promise<void>{
+ const now=(deps.now??seconds)();
+ const rows=await db.prepare(`SELECT j.id,j.customer_id,j.assistant_id FROM growth_join_requests j
+ JOIN growth_campaigns g ON g.id=j.campaign_id AND g.customer_id=j.customer_id AND g.assistant_id=j.assistant_id AND g.status='active'
+ JOIN growth_assistant_policies p ON p.customer_id=j.customer_id AND p.assistant_id=j.assistant_id AND p.enabled=1
+ JOIN feature_policy fp ON fp.customer_id=j.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
+ WHERE j.retry_at IS NOT NULL AND j.retry_at<=? AND j.approval_status IN ('pending','processing','unknown')
+ ORDER BY j.retry_at,j.id LIMIT 10`).bind(now).all<any>();
+ for(const row of rows.results??[])await processGrowthJoin(db,row.customer_id,row.assistant_id,row.id,deps).catch(()=>undefined);
+}
+
+/** Scope membership updates to known contacts. Separate timestamps prevent older events overriding new state. */
+export async function ingestGrowthMembership(db:D1Database,customerId:string,assistantId:string,update:any):Promise<boolean>{
+ const member=update.chat_member??update.my_chat_member;
+ if(!member?.chat?.id||!Number.isSafeInteger(member.date)||!Number.isSafeInteger(Number(update.update_id)))return false;
+ if(!await growthEnabled(db,customerId,assistantId))return false;
+ const event=Number(update.update_id),at=Number(member.date),now=seconds();
+ if(update.my_chat_member&&member.chat.type==="private"){
+  const user=String(member.chat.id);
+  if(!validUser(user))return false;
+  const status=member.new_chat_member?.status;
+  if(status!=="kicked"&&status!=="member")return false;
+  await db.prepare(`UPDATE growth_contacts SET reachability=?,reachability_at=?,reachability_event_id=?,updated_at=?
+   WHERE customer_id=? AND assistant_id=? AND telegram_user_id=? AND
+   (reachability_at<? OR (reachability_at=? AND reachability_event_id<?))`)
+   .bind(status==="kicked"?"blocked":"unknown",at,event,now,customerId,assistantId,user,at,at,event).run();
+  return true;
+ }
+ if(member.chat.type!=="channel"||!validChannel(member.chat.id))return false;
+ if(update.my_chat_member){
+  const status=member.new_chat_member?.status;
+  if(!["administrator","creator"].includes(status)||status==="administrator"&&member.new_chat_member.can_invite_users!==true){
+   const chat=String(member.chat.id);
+   await db.batch([
+    db.prepare("UPDATE growth_campaign_settings SET verified_at=NULL WHERE customer_id=? AND assistant_id=? AND campaign_id IN (SELECT id FROM growth_campaigns WHERE customer_id=? AND assistant_id=? AND (general_chat_id=? OR vip_chat_id=? OR studio_chat_id=?))").bind(customerId,assistantId,customerId,assistantId,chat,chat,chat),
+    db.prepare("UPDATE growth_campaigns SET status='paused',updated_at=? WHERE customer_id=? AND assistant_id=? AND status='active' AND (general_chat_id=? OR vip_chat_id=? OR studio_chat_id=?)").bind(now,customerId,assistantId,chat,chat,chat)
+   ]);
+  }
+  return true;
+ }
+ const user=String(member.new_chat_member?.user?.id??""),status=telegramMembership(member.new_chat_member);
+ if(!validUser(user)||status==="unknown")return false;
+ const chat=String(member.chat.id);
+ for(const kind of ["general","vip"] as const){
+  await db.prepare(`UPDATE growth_contacts SET ${kind}_membership=?,${kind}_membership_at=?,${kind}_event_id=?,updated_at=?
+   WHERE customer_id=? AND assistant_id=? AND telegram_user_id=? AND
+    (${kind}_membership_at<? OR (${kind}_membership_at=? AND ${kind}_event_id<?))
+    AND campaign_id IN (SELECT g.id FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
+    JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+    WHERE g.customer_id=? AND g.assistant_id=? AND g.${kind}_chat_id=? AND g.status IN ('active','paused') AND s.verified_at IS NOT NULL)`)
+   .bind(status,at,event,now,customerId,assistantId,user,at,at,event,customerId,assistantId,chat).run();
+ }
+ return true;
+}

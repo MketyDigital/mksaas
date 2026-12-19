@@ -1,0 +1,64 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { ingestGrowthJoin, growthTelegramOutcome, telegramMembership, recoverGrowthJoins } from "../src/growth/acquisition.ts";
+
+async function fixture(){
+ const db=new DatabaseSync(":memory:");
+ db.exec(`PRAGMA foreign_keys=ON;
+ CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT,automation_paused INTEGER); INSERT INTO customers VALUES ('c','active',0);
+ CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT,status TEXT,automation_paused INTEGER); INSERT INTO assistants VALUES ('a','c','active',0);
+ CREATE TABLE users(id TEXT PRIMARY KEY);
+ CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c',1,1);
+ CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c','a','telegram','active','123');
+ CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);`);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
+ INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
+ INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
+ INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('content','c','a','g','text','Welcome',1);
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,welcome_content_id,updated_at) VALUES ('g','c','a','123','ExampleBot',1,'content',1);`);
+ const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ return {db,adapter};
+}
+const event=(chat=-100111,date=1000)=>({update_id:50,chat_join_request:{chat:{id:chat,type:"channel"},from:{id:456,first_name:"Test"},user_chat_id:999,date}});
+test("join sends before approval, uses temporary chat only, and ignores duplicate/VIP events",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const deps={now:()=>1001,getToken:async()=>"token",call:async(_token,method,body)=>{calls.push([method,body]);return {ok:true,result:method==="sendMessage"?{message_id:5}:true}}};
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",event(),deps),true);
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",event(),deps),true);
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",{...event(-100222),update_id:51},deps),false);
+ assert.deepEqual(calls.map(c=>c[0]),["sendMessage","approveChatJoinRequest"]);
+ assert.equal(calls[0][1].chat_id,"999");
+ assert.equal(calls[1][1].user_id,"456");
+ const contact=db.prepare("SELECT * FROM growth_contacts").get();
+ assert.equal(contact.general_membership,"joined");
+ assert.equal(contact.private_chat_id,null);
+ assert.equal(contact.reachability,"temporary");
+ assert.equal(contact.consent_state,"unknown");
+ assert.equal(db.prepare("SELECT approval_status FROM growth_join_requests").get().approval_status,"approved");
+ db.close();
+});
+test("ambiguous welcome is never repeated; expired welcome still permits approval",async()=>{
+ for(const date of [1000,600]){
+ const {db,adapter}=await fixture(),calls=[];
+ const deps={now:()=>1001,getToken:async()=>"token",call:async(_token,method)=>{calls.push(method);return method==="sendMessage"?{ok:false,transportUnknown:true}:{ok:true,result:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,date),deps);
+ await recoverGrowthJoins(adapter,deps);
+ assert.deepEqual(calls,date===1000?["sendMessage","approveChatJoinRequest"]:["approveChatJoinRequest"]);
+ assert.equal(db.prepare("SELECT welcome_status FROM growth_join_requests").get().welcome_status,date===1000?"unknown":"expired");
+ db.close();
+ }
+});
+test("disabled entitlement has no join side effects and outcomes distinguish ambiguous from rate limit",async()=>{
+ const {db,adapter}=await fixture();db.exec("UPDATE feature_policy SET growth_campaigns_enabled=0");
+ assert.equal(await ingestGrowthJoin(adapter,"c","a",event(),{now:()=>1001,getToken:async()=>{throw new Error("must not get token")}}),false);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_contacts").get().n,0);
+ assert.equal(growthTelegramOutcome({ok:false,error_code:429}),"retry");
+ assert.equal(growthTelegramOutcome({ok:false,error_code:502}),"unknown");
+ assert.equal(growthTelegramOutcome({ok:false,error_code:400}),"failed");
+ assert.equal(telegramMembership({status:"restricted",is_member:true}),"joined");
+ assert.equal(telegramMembership({status:"kicked"}),"left");
+ db.close();
+});

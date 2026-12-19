@@ -1,7 +1,7 @@
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
+import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueGrowthJoins, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
 import { finishOperatorOidc, startOperatorOidc } from "./operator-oidc";
 import { renderCustomerPortal, renderOperatorPortal } from "./ui";
 import { customerUsageProjection } from "./billing/metering";
@@ -172,6 +172,7 @@ export default {
     await Promise.all([
       processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); }),
       processDueReminders(env),
+      processDueGrowthJoins(env).catch(() => { console.error("growth join recovery failed"); }),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),

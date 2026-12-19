@@ -1,3 +1,4 @@
+import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
 import { handleGrowthCampaignApi } from "./growth/config";
 import { ingestGrowthStudioPost } from "./growth/studio";
 import { handleGrowthPolicyApi } from "./growth/policy";
@@ -1544,6 +1545,15 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     return json({ error: "inbound_event_in_progress", retryable: true }, 503);
   }
 
+  if (update.chat_join_request || update.chat_member || update.my_chat_member) {
+    const customerId = String(assistant.customer_id);
+    const handled = Number(assistant.growth_campaigns_enabled) === 1 && (update.chat_join_request
+      ? await ingestGrowthJoin(env.DB, customerId, assistantId, update, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") })
+      : await ingestGrowthMembership(env.DB, customerId, assistantId, update));
+    await markWebhook(env.DB, assistantId, updateId, handled ? "processed" : "ignored");
+    return json({ ok: true, growthEvent: handled });
+  }
+
   if (update.channel_post || update.edited_channel_post) {
     const stored = Number(assistant.growth_campaigns_enabled) === 1 && await ingestGrowthStudioPost(env.DB, String(assistant.customer_id), assistantId, update);
     await markWebhook(env.DB, assistantId, updateId, stored ? "processed" : "ignored");
@@ -2161,6 +2171,10 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
       ).bind(assistantId,customerId,now,String(error instanceof Error ? error.message : error).slice(0,500)).run();
     }
   }
+}
+
+export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {
+  await recoverGrowthJoins(env.DB, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") });
 }
 
 export async function processDueReminders(env: AssistEnv): Promise<void> {

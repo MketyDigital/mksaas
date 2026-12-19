@@ -41,7 +41,8 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 - [x] Design contract, schema foundation, pure Telegram action and eligibility primitives and unit-test coverage authored.
 - [x] Operator entitlement and owner-only assistant opt-in, separate audit-backed endpoints and portal controls (0061).
 - [x] Draft creation/configuration UI, welcome/action records, explicit channel/bot permission verification, opt-in webhook subscription and Telegram studio content intake (0062; activation remains unavailable).
-- [ ] Runtime integration: welcome/approval state machine, join/member/block and action routing.
+- [x] General-channel acquisition state machine, bounded approval recovery, membership/block intake (0063; activation remains unavailable).
+- [ ] Action routing, durable messaging activation, consent/opt-out intake, campaign activation.
 - [ ] Telegram content studio, action routing, opt-out/activation integration and normal secretary handoff.
 - [ ] Scheduler, broadcast/sequence delivery, resource constraints.
 - [ ] Human approvals to VIP entitlements, membership reconciliation, portal.

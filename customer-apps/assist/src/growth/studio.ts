@@ -1,4 +1,4 @@
-import { growthEnabled } from "./policy";
+import { growthEnabled } from "./policy.ts";
 
 export function extractGrowthStudioContent(message:any){
  const text=typeof message?.text==="string"?message.text:typeof message?.caption==="string"?message.caption:"";

@@ -1,12 +1,12 @@
-import { growthEnabled } from "./policy";
-import { normalizeGrowthAdminUrl, growthTelegramPayload, growthActionMarkup, type GrowthMode } from "./telegram";
+import { growthEnabled } from "./policy.ts";
+import { normalizeGrowthAdminUrl, growthTelegramPayload, growthActionMarkup, type GrowthMode } from "./telegram.ts";
 
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
 type TelegramDeps={
  getToken:(assistantId:string)=>Promise<string|null>;
  register:(assistantId:string,token:string)=>Promise<boolean>;
 };
-type TelegramResult={ok:boolean;result?:any;description?:string};
+export type TelegramResult={ok:boolean;result?:any;description?:string;error_code?:number;parameters?:{retry_after?:number};transportUnknown?:boolean};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
 const now=()=>Math.floor(Date.now()/1000);
 const str=(value:unknown,max:number)=>typeof value==="string"?value.trim().slice(0,max):"";
@@ -33,8 +33,8 @@ export async function growthTelegramCall(token:string,method:string,body:Record<
  try{
   const response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
   const data=await response.json<TelegramResult>();
-  return data&&typeof data.ok==="boolean"?data:{ok:false};
- }catch{return {ok:false};}
+  return data&&typeof data.ok==="boolean"?data:{ok:false,transportUnknown:true};
+ }catch{return {ok:false,transportUnknown:true};}
 }
 export async function verifyGrowthChannels(token:string,ids:{general:string;vip:string;studio?:string|null},call=growthTelegramCall){
  const me=await call(token,"getMe");
