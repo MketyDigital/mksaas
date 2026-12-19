@@ -27,7 +27,7 @@ export function normalizeGrowthDraft(body:any){
  if(!name||!assistantId||!chatPattern.test(general)||!chatPattern.test(vip)||general===vip||
    (studio&&(!chatPattern.test(studio)||studio===general||studio===vip))||
    (generalLink&&!invitePattern.test(generalLink))||(vipLink&&!invitePattern.test(vipLink))||
-   !["channel_first","bot_first"].includes(body?.acquisitionMode??"channel_first")||!consentSource)
+   !["channel_first","bot_first"].includes(body?.acquisitionMode??"channel_first"))
    throw new Error("invalid_growth_draft");
  const adminUrl=body.adminChatUrl?normalizeGrowthAdminUrl(str(body.adminChatUrl,256)):null;
  return {name,assistantId,general,vip,studio:studio||null,generalLink:generalLink||null,vipLink:vipLink||null,consentSource,adminUrl,
@@ -54,6 +54,7 @@ export async function verifyGrowthChannels(token:string,ids:{general:string;vip:
   if(!member.ok||!["administrator","creator"].includes(member.result?.status)||
       (kind!=="studio"&&member.result.status!=="creator"&&member.result.can_invite_users!==true))
     throw new Error("growth_admin_invite_permission_required:"+kind);
+  if(kind==="studio"&&member.result.status!=="creator"&&member.result.can_post_messages!==true)throw new Error("growth_studio_post_permission_required");
  }
  return {botId:String(me.result.id),username:String(me.result.username)};
 }
@@ -120,17 +121,46 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  }
  if(!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
  if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
+ if(path.length===4&&request.method==="PATCH"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  let input;try{input=normalizeGrowthDraft({...body,assistantId:row.assistant_id,consentSource:row.consent_source})}catch{return json({error:"invalid_growth_draft"},400)}
+  const channelChanged=input.general!==row.general_chat_id||input.vip!==row.vip_chat_id||input.studio!==(row.studio_chat_id??null);
+  const generalChanged=input.general!==row.general_chat_id||input.generalLink!==(row.general_invite_url??null);
+  const vipChanged=input.vip!==row.vip_chat_id||input.vipLink!==(row.vip_invite_url??null);
+  if(channelChanged&&(row.status!=="draft"||row.activated_at))return json({error:"growth_channels_locked_after_activation"},409);
+  const at=now();
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_campaigns SET name=?,acquisition_mode=?,general_chat_id=?,vip_chat_id=?,studio_chat_id=?,general_invite_url=?,vip_invite_url=?,admin_chat_url=?,auto_approve=?,updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND id=? AND status=? AND updated_at=? AND general_chat_id=? AND vip_chat_id=? AND studio_chat_id IS ? AND general_invite_url IS ? AND vip_invite_url IS ?`)
+    .bind(input.name,input.acquisitionMode,input.general,input.vip,input.studio,input.generalLink,input.vipLink,input.adminUrl,input.autoApprove,at,...scope,row.status,row.updated_at,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url??null,row.vip_invite_url??null),
+   db.prepare(`UPDATE growth_campaign_settings SET
+    verified_at=CASE WHEN ? THEN NULL ELSE verified_at END,
+    general_link_bot_id=CASE WHEN ? THEN NULL ELSE general_link_bot_id END,general_link_verified_at=CASE WHEN ? THEN NULL ELSE general_link_verified_at END,
+    vip_link_bot_id=CASE WHEN ? THEN NULL ELSE vip_link_bot_id END,vip_link_verified_at=CASE WHEN ? THEN NULL ELSE vip_link_verified_at END,
+    external_consent_enabled=CASE WHEN ? THEN 0 ELSE external_consent_enabled END,consent_attested_at=CASE WHEN ? THEN NULL ELSE consent_attested_at END,consent_attested_by=CASE WHEN ? THEN NULL ELSE consent_attested_by END,updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND changes()>0`)
+    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,generalChanged?1:0,generalChanged?1:0,generalChanged?1:0,at,...scope)
+  ]);
+  if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
+  await audit(db,session,"growth.draft.updated",row.id);
+  return json({ok:true,verificationRequired:channelChanged});
+ }
  if(path[4]==="verify"&&path.length===5&&request.method==="POST"){
   const token=await deps.getToken(row.assistant_id);
   if(!token)return json({error:"growth_bot_unavailable"},409);
   let verified;try{verified=await verifyGrowthChannels(token,{general:row.general_chat_id,vip:row.vip_chat_id,studio:row.studio_chat_id})}
-  catch(error){return json({error:error instanceof Error?error.message:"growth_channel_verification_failed"},409)}
+  catch(error){
+   await db.prepare(`UPDATE growth_campaign_settings SET verified_at=NULL WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_at IS ? AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_campaign_settings.campaign_id AND g.customer_id=growth_campaign_settings.customer_id AND g.assistant_id=growth_campaign_settings.assistant_id AND g.status IN ('draft','paused') AND g.general_chat_id=? AND g.vip_chat_id=? AND g.studio_chat_id IS ?)`).bind(...scope,row.verified_at??null,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null).run();
+   return json({error:error instanceof Error?error.message:"growth_channel_verification_failed"},409)
+  }
   const current=await db.prepare("SELECT external_id FROM assistant_channels WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND status='active' LIMIT 1").bind(customerId,row.assistant_id).first<any>();
   if(String(current?.external_id)!==verified.botId)return json({error:"growth_bot_identity_changed"},409);
   if(!await growthEnabled(db,customerId,row.assistant_id))return json({error:"growth_not_enabled"},403);
   if(!await deps.register(row.assistant_id,token))return json({error:"growth_webhook_registration_failed"},502);
-  await db.prepare(`UPDATE growth_campaign_settings SET verified_bot_id=?,verified_bot_username=?,verified_at=?,updated_at=?
-   WHERE customer_id=? AND assistant_id=? AND campaign_id=?`).bind(verified.botId,verified.username,now(),now(),...scope).run();
+  const saved=await db.prepare(`UPDATE growth_campaign_settings SET verified_bot_id=?,verified_bot_username=?,verified_at=?,updated_at=?
+   WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_campaign_settings.campaign_id AND g.customer_id=growth_campaign_settings.customer_id AND g.assistant_id=growth_campaign_settings.assistant_id AND g.status IN ('draft','paused') AND g.general_chat_id=? AND g.vip_chat_id=? AND g.studio_chat_id IS ?)`).bind(verified.botId,verified.username,now(),now(),...scope,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null).run();
+  if(!Number(saved.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.channels.verified",row.id);
   return json({ok:true,botUsername:verified.username});
  }
