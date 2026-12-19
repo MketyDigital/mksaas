@@ -125,6 +125,8 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(session.role!=="owner")return json({error:"owner_required"},403);
   const body=await request.json<any>().catch(()=>null);
   let input;try{input=normalizeGrowthDraft({...body,assistantId:row.assistant_id,consentSource:row.consent_source})}catch{return json({error:"invalid_growth_draft"},400)}
+  if(input.general!==row.general_chat_id&&input.generalLink===row.general_invite_url)input.generalLink=null;
+  if(input.vip!==row.vip_chat_id&&input.vipLink===row.vip_invite_url)input.vipLink=null;
   const channelChanged=input.general!==row.general_chat_id||input.vip!==row.vip_chat_id||input.studio!==(row.studio_chat_id??null);
   const generalChanged=input.general!==row.general_chat_id||input.generalLink!==(row.general_invite_url??null);
   const vipChanged=input.vip!==row.vip_chat_id||input.vipLink!==(row.vip_invite_url??null);
@@ -199,9 +201,12 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   await db.prepare("INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES (?,?,?,?,'text',?,?)").bind(id,...scope,text,now()).run();
   return json({id},201);
  }
- if(path[4]==="actions"&&path.length===5&&request.method==="POST"){
+ if(path[4]==="actions"&&path.length===5&&["POST","PATCH"].includes(request.method)){
+  const editing=request.method==="PATCH";
+  if(editing&&(row.status!=="draft"||row.activated_at))return json({error:"growth_action_locked_after_activation"},409);
   const body=await request.json<any>().catch(()=>null),actionKey=str(body?.key,48),label=str(body?.label,120),kind=str(body?.kind,20);
   if(!keyPattern.test(actionKey)||!label||!["content","menu","sequence","vip","ai","human","url"].includes(kind))return json({error:"invalid_growth_action"},400);
+  if(label==="Get campaign updates")return json({error:"growth_reserved_action_label"},400);
   const config:Record<string,unknown>={};
   if(kind==="content"){
    if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
@@ -221,6 +226,16 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    config.sequenceKey=key;config.sequenceVersion=version;
   }else if(kind==="url"){
    try{config.url=normalizeGrowthAdminUrl(str(body.url,256))}catch{return json({error:"invalid_growth_admin_url"},400)}
+  }
+  if(editing){
+   // Keep immutable action key and only edit unactivated drafts; existing
+   // scheduled payloads and externally delivered buttons must not change.
+   const result=await db.prepare(`UPDATE growth_actions SET label=?,kind=?,config_json=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=?
+    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_actions.campaign_id AND g.customer_id=growth_actions.customer_id AND g.assistant_id=growth_actions.assistant_id AND g.status='draft' AND s.activated_at IS NULL)`)
+    .bind(label,kind,JSON.stringify(config),...scope,actionKey).run();
+   if(!Number(result.meta.changes||0))return json({error:"growth_action_not_found"},404);
+   await audit(db,session,"growth.action.updated",row.id);
+   return json({ok:true});
   }
   const id=crypto.randomUUID();
   const result=await db.prepare(`INSERT OR IGNORE INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at)
