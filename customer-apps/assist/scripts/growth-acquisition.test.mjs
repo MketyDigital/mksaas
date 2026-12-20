@@ -311,6 +311,16 @@ test("owner draft management preserves references, rejects stale writes and cycl
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,1);
  assert.equal((await invoke("/restore","POST",{confirmed:true})).status,200);
  assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"draft");
+ const original=(await (await invoke("","GET")).json()).campaign;
+ const config={expected:original,name:"New campaign name",assistantId:"a",acquisitionMode:"channel_first",generalChatId:"-100111",vipChatId:"-100222",autoApprove:true};
+ assert.equal((await invoke("","PATCH",config)).status,200);
+ assert.equal((await invoke("","PATCH",{...config,name:"Stale campaign name"})).status,409);
+ assert.equal(db.prepare("SELECT name FROM growth_campaigns").get().name,"New campaign name");
+ const current=(await (await invoke("","GET")).json()).campaign;
+ const welcome={expected:{welcome_content_id:current.welcome_content_id,welcome_mode:current.welcome_mode,welcome_action_keys_json:current.welcome_action_keys_json,fallback_text:current.fallback_text},contentId:"content",mode:"reply",actionKeys:[],fallbackText:"New fallback"};
+ assert.equal((await invoke("/welcome","PATCH",welcome)).status,200);
+ assert.equal((await invoke("/welcome","PATCH",{...welcome,fallbackText:"Stale fallback"})).status,409);
+ assert.equal(db.prepare("SELECT fallback_text FROM growth_campaign_settings").get().fallback_text,"New fallback");
  db.close();
 });
 test("VIP method changes are optimistic and referenced draft methods cannot be removed",async()=>{
