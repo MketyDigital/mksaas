@@ -145,6 +145,23 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
   return json({campaign:row,content:content.results??[],actions:actions.results??[]});
  }
+ if(path[4]==="contacts"&&validId(path[5])&&path.length===6&&request.method==="DELETE"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if((await request.json<any>().catch(()=>null))?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const result=await db.batch([
+   db.prepare(`DELETE FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?
+    AND consent_state<>'withdrawn' AND reachability<>'blocked'
+    AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=growth_contacts.customer_id AND g.assistant_id=growth_contacts.assistant_id AND g.id=growth_contacts.campaign_id AND g.status IN ('draft','paused'))
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_contacts.customer_id AND v.assistant_id=growth_contacts.assistant_id AND v.campaign_id=growth_contacts.campaign_id AND v.contact_id=growth_contacts.id AND (v.status IN ('capturing','evidence_ready','review') OR v.evidence_hold=1 OR v.evidence_r2_key IS NOT NULL OR v.invite_status='processing' OR v.notice_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=growth_contacts.customer_id AND d.assistant_id=growth_contacts.assistant_id AND d.campaign_id=growth_contacts.campaign_id AND d.contact_id=growth_contacts.id AND d.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests j WHERE j.customer_id=growth_contacts.customer_id AND j.assistant_id=growth_contacts.assistant_id AND j.campaign_id=growth_contacts.campaign_id AND j.contact_id=growth_contacts.id AND (j.welcome_status='processing' OR j.approval_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_join_requests j WHERE j.customer_id=growth_contacts.customer_id AND j.assistant_id=growth_contacts.assistant_id AND j.campaign_id=growth_contacts.campaign_id AND j.contact_id=growth_contacts.id AND j.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events e WHERE e.customer_id=growth_contacts.customer_id AND e.assistant_id=growth_contacts.assistant_id AND e.campaign_id=growth_contacts.campaign_id AND e.contact_id=growth_contacts.id AND (e.welcome_status='processing' OR e.invite_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events e WHERE e.customer_id=growth_contacts.customer_id AND e.assistant_id=growth_contacts.assistant_id AND e.campaign_id=growth_contacts.campaign_id AND e.contact_id=growth_contacts.id AND e.status='processing')`).bind(...scope,path[5]),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.contact.deleted','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,now())
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_contact_delete_blocked"},409);
+ }
  if(path[4]==="contacts"&&validId(path[5])&&path[6]==="consent"&&path.length===7&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),source=str(body?.source,500),state=body?.state;
   if(!["granted","withdrawn"].includes(state)||!source)return json({error:"growth_consent_evidence_required"},400);
