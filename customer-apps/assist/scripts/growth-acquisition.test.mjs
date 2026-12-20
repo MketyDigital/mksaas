@@ -374,3 +374,21 @@ test("paused campaign content is editable in place and confirmed hard deletion i
  assert.equal(db.prepare("SELECT COUNT(*) n FROM conversations WHERE id='cv'").get().n,1);
  db.close();
 });
+
+test("paused owner can reset a single test contact without resetting others or opt-outs",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const remove=id=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/contacts/"+id,{method:"DELETE",body:JSON.stringify({confirmed:true})}),adapter,owner,deps);
+ db.exec(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,consent_state,created_at,updated_at) VALUES ('test','c','a','g','456','granted',1,1),('withdrawn','c','a','g','457','withdrawn',1,1),('keep','c','a','g','458','unknown',1,1);
+ INSERT INTO growth_enrollments(id,customer_id,assistant_id,campaign_id,contact_id,sequence_key,version,next_due_at,status) VALUES ('e','c','a','g','test','test',1,1,'active');
+ INSERT INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,status,due_at,created_at,updated_at,enrollment_id) VALUES ('d','c','a','g','test','content','test-d','scheduled',1,1,1,'e');`);
+ assert.equal((await remove("test")).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ assert.equal((await remove("withdrawn")).status,409);
+ assert.equal((await remove("test")).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_contacts").get().n,2);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,0);
+ db.close();
+});
