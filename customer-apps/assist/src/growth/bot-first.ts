@@ -1,5 +1,5 @@
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup, growthWelcomeText, GROWTH_ONBOARDING_NOTICE, markGrowthOnboardingNotice, activateGrowthOnboarding } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
 type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;now?:()=>number};
@@ -51,13 +51,10 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  let payload;
  try{
   if(!content)throw Error("missing_content");
-  payload=growthTelegramPayload(chatId,{kind:content.kind,text:growthWelcomeText(content.kind,content.text??"",current.consent_state),fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id})));
+  payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id})));
  }catch{payload=growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)})}
  const response=await call(deps.token,payload.method,payload.body);
- if(response.ok){
-  if(String((payload.body as any).text??(payload.body as any).caption??"").includes(GROWTH_ONBOARDING_NOTICE))await markGrowthOnboardingNotice(db,{customer_id:customerId,assistant_id:assistantId,campaign_id:id,contact_id:current.id});
-  await activateGrowthOnboarding(db,customerId,assistantId,userId,chatId,updateId,deps.token,call,id);
- }
+
  await db.prepare("UPDATE growth_start_events SET welcome_status=?,updated_at=? WHERE id=? AND welcome_status='processing'").bind(status(response),clock(),claimId).run();
  const active=await load(db,customerId,assistantId,id);
  if(active&&active.acquisition_mode==="bot_first"&&general!=="joined"&&invitePattern.test(String(active.general_invite_url??""))){
