@@ -74,12 +74,12 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
   if(evidence.evidence_purged_at!=null)return json({ok:true,status:"purged"});
   // Only reviewed terminal applications; do not race capture or destroy pending review evidence.
   if(Number(evidence.evidence_hold)===1)return json({error:"growth_evidence_on_hold"},409);
-  if(!["approved","rejected"].includes(evidence.status))return json({error:"growth_evidence_review_not_final"},409);
+  if(!["approved","rejected","expired","cancelled"].includes(evidence.status))return json({error:"growth_evidence_review_not_final"},409);
   if(evidence.evidence_r2_key&&(evidence.evidence_r2_key!==expected||!media))return json({error:"growth_evidence_storage_unavailable"},409);
   if(evidence.evidence_purge_requested_at==null){
    if(!evidence.evidence_text&&!evidence.evidence_r2_key)return json({error:"growth_evidence_not_found"},404);
    await db.batch([
-    db.prepare("UPDATE growth_vip_applications SET evidence_purge_requested_at=?,evidence_purge_actor_id=?,evidence_text=NULL,evidence_purge_retry_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('approved','rejected') AND evidence_purge_requested_at IS NULL AND evidence_purged_at IS NULL AND evidence_hold=0").bind(at,session.userId,at+3600,...scope,id),
+    db.prepare("UPDATE growth_vip_applications SET evidence_purge_requested_at=?,evidence_purge_actor_id=?,evidence_text=NULL,evidence_purge_retry_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('approved','rejected','expired','cancelled') AND evidence_purge_requested_at IS NULL AND evidence_purged_at IS NULL AND evidence_hold=0").bind(at,session.userId,at+3600,...scope,id),
     db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,'user',?,?,'growth.evidence.purge_requested','growth_vip_application',?,?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],id,JSON.stringify({reason}),at)
    ]);
   }
@@ -92,7 +92,7 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
    try{await media.delete(expected)}catch{return json({error:"growth_evidence_purge_pending",retryable:true},503)}
   }
   await db.batch([
-   db.prepare("UPDATE growth_vip_applications SET evidence_text=NULL,evidence_r2_key=NULL,evidence_purged_at=?,evidence_purge_retry_at=NULL WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND status IN ('approved','rejected')").bind(now(),...scope,id),
+   db.prepare("UPDATE growth_vip_applications SET evidence_text=NULL,evidence_r2_key=NULL,evidence_purged_at=?,evidence_purge_retry_at=NULL WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND status IN ('approved','rejected','expired','cancelled')").bind(now(),...scope,id),
    db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.evidence.purged','growth_vip_application',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],id,now())
   ]);
   return json({ok:true,status:"purged"});
