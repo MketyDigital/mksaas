@@ -1,5 +1,5 @@
 import { growthTelegramCall, type TelegramResult } from "./config.ts";
-import { growthTelegramOutcome, telegramMembership, actionMarkup } from "./acquisition.ts";
+import { growthTelegramOutcome, refreshGrowthVipMembership, actionMarkup } from "./acquisition.ts";
 import { growthDeliveryEligible, growthTelegramPayload, type GrowthAudience } from "./telegram.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
 const DEFAULT_SENDS_PER_TICK=10,DEFAULT_BOT_PER_MINUTE=4,MAX_ATTEMPTS=4,LEASE=90,MEMBERSHIP_MAX_AGE=300;
@@ -74,7 +74,7 @@ async function expandBroadcasts(db:D1Database,now:number){
  if(complete.results?.length)await db.batch(complete.results.map(b=>db.prepare("UPDATE growth_broadcasts SET status='completed' WHERE id=? AND status='processing'").bind(b.id)));
 }
 async function loadDelivery(db:D1Database,id:string){
- return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,
+ return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
  g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
  CASE WHEN EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version) THEN 1 ELSE 0 END AS automatic_conversion,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
@@ -108,24 +108,33 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  if(!claimed)return false;row={...row,...claimed};
  if(await finishIfConverted(db,row,clock()))return true;
  if(row.kind!=="text"&&row.source_bot_id!==row.verified_bot_id){await finish(db,row,clock(),"failed","media_bot_changed");return true}
- if(row.consent_state!=="granted"||row.reachability!=="eligible"||!row.private_chat_id||row.verification==="pending"||audienceOf(row)==="non_vip"&&row.verification==="granted"){
-  await finish(db,row,clock(),"suppressed","recipient_not_eligible");return true;
- }
+ const preflightError=row.consent_state!=="granted"?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":row.verification==="pending"?"vip_verification_pending":audienceOf(row)==="non_vip"&&row.verification==="granted"?"vip_member_excluded":null;
+ if(preflightError){await finish(db,row,clock(),"suppressed",preflightError);return true}
  const token=await deps.getToken(row.assistant_id);
  if(!token){await finish(db,row,clock(),"failed","bot_token_unavailable");return true}
  if(audienceOf(row)!=="all"&&(row.vip_membership==="unknown"||Number(row.vip_membership_at||0)<at-MEMBERSHIP_MAX_AGE)){
-  const result=await call(token,"getChatMember",{chat_id:row.vip_chat_id,user_id:row.telegram_user_id});
-  const membership=result.ok?telegramMembership(result.result):"unknown";
-  if(membership==="unknown"){await finish(db,row,clock(),"suppressed","vip_membership_unconfirmed");return true}
-  await db.prepare("UPDATE growth_contacts SET vip_membership=?,vip_membership_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND vip_membership_at<?")
-   .bind(membership==="left"?"not_member":membership,at,clock(),row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,at).run();
+  const check=await refreshGrowthVipMembership(db,row,token,call,clock);
+  if(check.membership==="unknown"){
+   // A membership read has no send side effect. Retry it within the existing attempt budget.
+   const attempt=await db.prepare("UPDATE growth_deliveries SET attempts=attempts+1 WHERE id=? AND status='processing' AND claimed_at=? AND attempts<? RETURNING attempts").bind(id,row.claimed_at,MAX_ATTEMPTS).first<any>();
+   const retry=Boolean(attempt&&Number(attempt.attempts)<MAX_ATTEMPTS),retryAt=clock()+check.retrySeconds;
+   if(check.error==="vip_membership_rate_limited"){
+    tickBudget.exhausted=true;
+    await db.prepare("INSERT INTO growth_bot_send_budget(bot_id,window_start,sends,blocked_until) VALUES (?,?,0,?) ON CONFLICT(bot_id) DO UPDATE SET blocked_until=MAX(blocked_until,excluded.blocked_until)").bind(row.verified_bot_id,Math.floor(clock()/60)*60,retryAt).run();
+   }
+   await finish(db,row,clock(),retry?"scheduled":"suppressed",check.error,null,retry?retryAt:clock());return true;
+  }
  }
  const fresh=await loadDelivery(db,id);
  if(!fresh||fresh.status!=="processing"||fresh.claimed_at!==claimed.claimed_at||fresh.verified_bot_id!==row.verified_bot_id||fresh.private_chat_id!==row.private_chat_id){await finish(db,row,clock(),"suppressed","campaign_or_delivery_changed");return true}
  row=fresh;
  if(await finishIfConverted(db,row,clock()))return true;
- if(!eligible(row)||!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){
-  await finish(db,row,clock(),"suppressed","recipient_or_automation_ineligible");return true;
+ if(!eligible(row)){
+  const reason=row.verification==="pending"?"vip_verification_pending":row.consent_state!=="granted"?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)==="non_vip"&&(row.vip_membership==="joined"||row.verification==="granted")?"vip_member_excluded":audienceOf(row)==="vip"&&row.vip_membership!=="joined"?"non_vip_member_excluded":"recipient_or_automation_ineligible";
+  await finish(db,row,clock(),"suppressed",reason);return true;
+ }
+ if(!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){
+  await finish(db,row,clock(),"suppressed","recipient_automation_restricted");return true;
  }
  if(!await reserveGrowthSend(db,row.verified_bot_id,clock(),tickBudget.limit)){
   tickBudget.exhausted=true;
