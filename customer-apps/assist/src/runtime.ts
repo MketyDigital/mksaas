@@ -1707,7 +1707,10 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
        AND u.telegram_user_id=?
      LIMIT 1`,
   ).bind(assistant.customer_id, senderId).first();
-  if (ownerSender) {
+  const directGrowthMessage = Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private";
+  // A linked workspace owner may deliberately exercise scoped campaign actions
+  // in a normal bot chat. Business/self messages and ordinary AI replies remain excluded.
+  if (ownerSender && !directGrowthMessage) {
     await markWebhook(env.DB, assistantId, updateId, "ignored");
     return json({ ok: true, ignoredOwnerSender: true });
   }
@@ -1741,7 +1744,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
       await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthOptOut:true});
     }
   }
-  if (Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private") {
+  if (directGrowthMessage) {
     const subscriptionHandled=await handleGrowthSubscription(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
     if(subscriptionHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthSubscription:true});}
     const startHandled=await handleGrowthCampaignStart(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
@@ -1750,6 +1753,11 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     if(vipHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthVipEvidence:true});}
     const handled=await handleGrowthPrivateAction(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
     if (handled) { await markWebhook(env.DB,assistantId,updateId,"processed"); return json({ok:true,growthAction:true}); }
+  }
+
+  if (ownerSender) {
+    await markWebhook(env.DB, assistantId, updateId, "ignored");
+    return json({ ok: true, ignoredOwnerSender: true });
   }
 
   const conversation = await upsertConversation(env.DB, assistant.customer_id, assistantId, chatId);
@@ -2583,7 +2591,7 @@ export async function processFollowUpCandidates(env: AssistEnv, scope?: {
           ]);
           await notifyFollowUpAction(env,{
             customerId:String(row.customer_id),assistantId:String(row.assistant_id),assistantName:String(row.name||row.assistant_id),
-            conversationId:String(row.conversation_id),reason:"follow_up_analysis_unavailable",draft:"",allowSend:false,
+            conversationId:String(row.conversation_id),opportunityId:String(existing.id),reason:failureReason,draft:"",allowSend:false,
           }).catch(()=>undefined);
         }
         await finishFollowUpCandidate(env.DB, String(claimed.id),String(claimed.customer_id),String(claimed.assistant_id),"failed", failureReason);
@@ -2904,24 +2912,32 @@ async function notifyLinkedOwners(
 }
 
 async function notifyFollowUpAction(env: AssistEnv, input: {
-  eventId?: string; customerId: string; assistantId: string; assistantName: string;
+  eventId?: string; opportunityId?: string; customerId: string; assistantId: string; assistantName: string;
   conversationId: string; reason: string; draft: string; allowSend: boolean;
 }) {
   const event = input.eventId ? await env.DB.prepare(
     `SELECT e.id,e.customer_id,e.assistant_id,e.conversation_id,e.status,e.blocked_reason,e.draft_text,
-            o.draft_text AS opportunity_draft,a.name AS assistant_name
+            o.draft_text AS opportunity_draft,o.category,o.explanation,o.confidence,a.name AS assistant_name
      FROM follow_up_events e
      JOIN conversation_opportunities o ON o.id=e.opportunity_id AND o.customer_id=e.customer_id AND o.assistant_id=e.assistant_id
      JOIN assistants a ON a.id=e.assistant_id AND a.customer_id=e.customer_id
      WHERE e.id=? AND e.customer_id=? AND e.assistant_id=? LIMIT 1`,
   ).bind(input.eventId,input.customerId,input.assistantId).first<any>() : null;
   if (input.eventId && (!event || String(event.status) !== "owner_action_required")) return;
+  // A failed reanalysis supersedes delivery events but leaves the last portal draft.
+  // Read that exact scoped record for private review, never for automatic delivery.
+  const savedOpportunity = !input.eventId && input.opportunityId ? await env.DB.prepare(
+    `SELECT draft_text,category,explanation,confidence,blocked_reason FROM conversation_opportunities
+     WHERE id=? AND customer_id=? AND assistant_id=? AND conversation_id=? AND status='owner_action_required' AND blocked_reason=? LIMIT 1`,
+  ).bind(input.opportunityId,input.customerId,input.assistantId,input.conversationId,input.reason).first<any>() : null;
+  if(input.opportunityId && !savedOpportunity) return;
   const customerId=String(event?.customer_id || input.customerId),assistantId=String(event?.assistant_id || input.assistantId);
   const eventId=event?String(event.id):"";
   const conversationId=String(event?.conversation_id || input.conversationId || "unknown");
   const assistantName=String(event?.assistant_name || input.assistantName || assistantId);
-  const reason=String(event?.blocked_reason || input.reason || "owner_action_required");
-  const draft=reason==="delivery_outcome_unknown" ? "" : String(event ? (event.opportunity_draft || "") : (input.draft || "")).slice(0,1200);
+  const reason=String(event?.blocked_reason || savedOpportunity?.blocked_reason || input.reason || "owner_action_required");
+  const draft=reason==="delivery_outcome_unknown" ? "" : String(event ? (event.opportunity_draft || "") : (savedOpportunity?.draft_text || input.draft || "")).slice(0,1200);
+  const details=event||savedOpportunity;
   const sendAvailable=Boolean(eventId)&&Boolean(draft.trim())&&input.allowSend&&reason!=="delivery_outcome_unknown";
   const deliveryStatus=reason==="delivery_outcome_unknown"
     ? "Status: Telegram's delivery result is unknown; do not resend yet."
@@ -2969,13 +2985,16 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
     `Customer conversation: ${conversationId}`,
     deliveryStatus,
     `Why: ${reasonLabel}`,
-    draft ? `\nPrepared message:\n${draft}` : "\nNo safe draft is available. Check the conversation in Assist before replying.",
+    details?.category ? `Opportunity: ${String(details.category).replaceAll("_"," ")}` : "",
+    details?.explanation ? `Analysis: ${String(details.explanation).slice(0,800)}` : "",
+    details?.confidence!=null ? `Confidence (last analysis): ${Math.round(Number(details.confidence)*100)}%` : "",
+    draft ? (savedOpportunity ? `\nPrevious saved portal draft (new review failed; verify before replying):\n${draft}` : `\nPrepared message:\n${draft}`) : "\nNo saved draft is available. Check the conversation in Assist before replying.",
     reason==="delivery_outcome_unknown" ? "\nDelivery may have reached Telegram. Check the conversation before sending anything again." : "",
   ].filter(Boolean).join("\n");
   const codePoints=Array.from(draft).length;
   const directMarkup={inline_keyboard:[
     ...(sendAvailable ? [[{text:"Send to customer",callback_data:`fu:${eventId}`}]] : []),
-    ...(draft && codePoints<=256 ? [[{text:"Copy draft",copy_text:{text:draft}}]] : []),
+    ...(draft && !savedOpportunity && codePoints<=256 ? [[{text:"Copy draft",copy_text:{text:draft}}]] : []),
   ]};
   await Promise.all((owners.results??[]).map(async(owner:any)=>{
     const deliveryAssistantId=String(owner.delivery_assistant_id||"");
@@ -3017,7 +3036,16 @@ function followUpOwnerReasonLabel(reason:string) {
     delivery_outcome_unknown:"Telegram did not confirm whether the message was delivered.",
     telegram_rate_limited_after_retries:"Telegram rate limiting prevented delivery after bounded retries.",
     telegram_delivery_rejected:"Telegram rejected the delivery. An owner can review and decide what to do.",
-    follow_up_analysis_unavailable:"The configured model route or MKredit controls prevented the follow-up review.",
+    follow_up_analysis_unavailable:"The follow-up review could not be completed.",
+    insufficient_mkredit:"There is not enough MKredit for the new follow-up analysis.",
+    provider_budget_reached:"The monthly provider budget limit blocked the new analysis.",
+    model_unavailable:"The assistant model route or published prompt is unavailable.",
+    account_policy_unavailable:"The account inference policy could not be loaded.",
+    billing_attention_required:"The account billing status is blocking inference.",
+    provider_result_pending:"The provider result is still being reconciled.",
+    provider_temporarily_unavailable:"The model provider was temporarily unavailable.",
+    invalid_model_response:"The model returned an invalid follow-up assessment.",
+    analysis_unavailable:"The new follow-up review could not be completed.",
   };
   if(labels[reason]) return labels[reason];
   if(reason.startsWith("automation_paused")) return "Assistant automation is paused.";
