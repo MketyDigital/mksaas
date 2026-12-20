@@ -1,0 +1,154 @@
+'use client';
+
+import { useRef, useState } from 'react';
+
+type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
+type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
+type Detail = { agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Terms = { parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
+type Contract = { termsHash?: string; status?: string; terms?: Terms };
+
+export function StudioPortalClient() {
+  const [agreements, setAgreements] = useState<Agreement[]>([]);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [contract, setContract] = useState<Contract | null>(null);
+  const [funding, setFunding] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+  const [message, setMessage] = useState('');
+  const [truncated, setTruncated] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+  const lock = useRef(false);
+
+  async function exclusive(work: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true); setMessage('');
+    try { await work(); } catch { setMessage('Studio could not complete this request. Refresh your agreements and try again.'); }
+    finally { setBusy(false); lock.current = false; }
+  }
+  async function loadAgreements() {
+    const response = await fetch('/api/studio/portal', { cache: 'no-store' });
+    if (response.status === 401) {
+      setSignedIn(false); setAgreements([]); setDetail(null); setContract(null); return;
+    }
+    if (!response.ok) throw new Error('Portal unavailable');
+    const result = await response.json() as { agreements: Agreement[]; truncated: boolean };
+    setSignedIn(true); setAgreements(result.agreements); setTruncated(result.truncated);
+  }
+  function target(agreement: Agreement) {
+    return { engagementId: agreement.engagementId, contractId: agreement.contractId };
+  }
+  async function open(agreement: Agreement) {
+    setDetail(null); setContract(null); setFunding(''); setReviewed(false);
+    const response = await fetch('/api/studio/portal?contractId=' + encodeURIComponent(agreement.contractId), { cache: 'no-store' });
+    if (!response.ok) throw new Error('Agreement unavailable');
+    const result = await response.json() as Detail;
+    if (result.agreement.role === 'signatory') {
+      const offer = await fetch('/api/studio/contracts?' + new URLSearchParams(target(result.agreement)), { cache: 'no-store' });
+      if (!offer.ok) throw new Error('Contract unavailable');
+      setContract(await offer.json() as Contract);
+    }
+    setDetail(result);
+  }
+  async function respond(operation: 'accept' | 'reject') {
+    if (!detail || !contract?.termsHash || !reviewed) return;
+    await exclusive(async () => {
+      const response = await fetch('/api/studio/contracts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...target(detail.agreement), operation, hash: contract.termsHash }) });
+      if (!response.ok) throw new Error('Contract action unavailable');
+      setDetail(null); setContract(null); await loadAgreements();
+      setMessage('Agreement response recorded. Funding and operator provisioning are separate steps.');
+    });
+  }
+  async function checkout() {
+    if (!detail || !/^[1-9][0-9]{0,15}$/.test(funding)) return;
+    await exclusive(async () => {
+      const response = await fetch('/api/studio/contracts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...target(detail.agreement), operation: 'checkout', amountMinor: funding }) });
+      if (!response.ok) throw new Error('Checkout unavailable');
+      const { url } = await response.json() as { url: string };
+      const destination = new URL(url);
+      if (destination.protocol !== 'https:' || destination.username || destination.password) throw new Error('Checkout unavailable');
+      window.location.assign(destination.toString());
+    });
+  }
+  async function download(item: Media) {
+    if (!detail?.tenantId || !item.canDownload) return;
+    await exclusive(async () => {
+      const response = await fetch('/api/studio/media', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...target(detail.agreement), tenantId: detail.tenantId, projectId: item.projectId, artifactId: item.artifactId }) });
+      if (!response.ok) throw new Error('Media unavailable');
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = 'studio-' + item.artifactId + (item.contentType === 'image/png' ? '.png' : item.contentType === 'audio/wav' ? '.wav' : '.mp3');
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  }
+  const terms = contract?.terms;
+  return (
+    <div className="mx-auto w-full max-w-6xl space-y-6 p-6 md:p-10">
+      <header className="space-y-3 border-b pb-6">
+        <p className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Mkety Studio</p>
+        <h1 className="text-3xl font-semibold">Your production workspace</h1>
+        <p className="max-w-2xl text-sm text-muted-foreground">Contract-based access for approved customers. No open generator signup. Agreements, project access and production rights are provisioned separately.</p>
+        <div className="flex flex-wrap gap-3">
+          <a className="rounded-lg bg-primary px-4 py-2 text-primary-foreground" href="/api/studio/auth/start">Sign in to Studio</a>
+          <a className="rounded-lg border px-4 py-2" href="https://mkety.com/contact">Request a production consultation</a>
+          <button className="rounded-lg border px-4 py-2" disabled={busy} onClick={() => void exclusive(async () => { setDetail(null); setContract(null); await loadAgreements(); })}>Load my agreements</button>
+        </div>
+      </header>
+      {message ? <p role="status" className="rounded-lg border p-3 text-sm">{message}</p> : null}
+      {signedIn ? <section className="space-y-3">
+        <h2 className="text-xl font-semibold">Agreements</h2>
+        {agreements.length === 0 ? <p className="text-sm">No eligible agreement is assigned to this identity. Contact your account team.</p> : null}
+        {truncated ? <p className="text-sm">Showing up to 50 recent agreement versions.</p> : null}
+        <div className="grid gap-3 md:grid-cols-2">
+          {agreements.map((item) => <button key={item.contractId} disabled={busy} className="space-y-1 rounded-xl border p-4 text-left" onClick={() => void exclusive(() => open(item))}>
+            <p className="font-semibold">{item.tenantName} · agreement v{item.version}</p>
+            <p className="text-sm">{item.status} · {item.role}</p>
+          </button>)}
+        </div>
+      </section> : null}
+      {detail ? <section className="space-y-6 rounded-xl border p-4 md:p-6">
+        <h2 className="text-xl font-semibold">{detail.agreement.tenantName} · v{detail.agreement.version}</h2>
+        <p className="text-sm">Status: {detail.agreement.status}{detail.agreement.active ? ' · provisioned' : ' · work unavailable'}</p>
+        {terms ? <div className="space-y-3">
+          <h3 className="font-semibold">Agreement terms</h3>
+          <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            {Object.entries(terms).map(([key, value]) => <div key={key} className="break-words rounded border p-2"><dt className="font-medium">{key}</dt><dd className="whitespace-pre-wrap">{Array.isArray(value) ? value.join(', ') : value}</dd></div>)}
+          </dl>
+          <p className="break-all text-xs">Terms hash: {contract?.termsHash}</p>
+          {contract?.status === 'offered' ? <div className="space-y-2">
+            <label className="block text-sm"><input type="checkbox" checked={reviewed} disabled={busy} onChange={(event) => setReviewed(event.target.checked)} /> I have reviewed this exact agreement version.</label>
+            <button className="rounded border px-3 py-2" disabled={busy || !reviewed} onClick={() => void respond('accept')}>Accept agreement</button>
+            <button className="ml-2 rounded border px-3 py-2" disabled={busy || !reviewed} onClick={() => void respond('reject')}>Reject agreement</button>
+          </div> : null}
+          {terms.currency === 'USD' && ['accepted', 'active'].includes(contract?.status ?? '') ? <div className="space-y-2">
+            <label className="block text-sm">Funding amount in USD cents (100 = $1)
+              <input className="ml-2 rounded border bg-background p-2" inputMode="numeric" value={funding} maxLength={16} disabled={busy} onChange={(event) => setFunding(event.target.value)} />
+            </label>
+            <button className="rounded border px-3 py-2" disabled={busy || !/^[1-9][0-9]{0,15}$/.test(funding)} onClick={() => void checkout()}>Open payment checkout</button>
+          </div> : null}
+        </div> : null}
+        {detail.agreement.active ? <>
+          <div className="space-y-2"><h3 className="font-semibold">Approved projects</h3>
+            {detail.projects.length ? detail.projects.map((project) => <p key={project.id} className="rounded border p-3 text-sm">{project.name}</p>) : <p className="text-sm">No projects have been assigned.</p>}
+          </div>
+          <div className="space-y-2"><h3 className="font-semibold">Private media library</h3>
+            <p className="text-sm text-muted-foreground">Only reviewed media for this agreement is shown. Customer uploads remain unavailable until a scoped upload allowance is configured.</p>
+            {detail.media.map((item) => <div key={item.artifactId} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
+              <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
+              <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
+            </div>)}
+          </div>
+          <div className="space-y-2"><h3 className="font-semibold">Contract usage activity</h3>
+            <p className="text-sm text-muted-foreground">This is usage reservation status, not live queue progress.</p>
+            {detail.activity.map((item) => <p className="rounded border p-2 text-sm" key={item.id}>{item.capability} · {item.status}</p>)}
+          </div>
+        </> : null}
+      </section> : null}
+    </div>
+  );
+}
