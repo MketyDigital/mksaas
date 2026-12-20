@@ -75,7 +75,12 @@ BEGIN
  UPDATE growth_contacts SET consent_state='withdrawn',consent_source='prior_campaign_withdrawal',
  consent_at=(SELECT w.withdrawn_at FROM growth_deleted_contact_withdrawals w WHERE w.customer_id=NEW.customer_id AND w.assistant_id=NEW.assistant_id AND w.telegram_user_id=NEW.telegram_user_id)
  WHERE id=NEW.id AND customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND campaign_id=NEW.campaign_id;
+ DELETE FROM growth_enrollments WHERE customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND campaign_id=NEW.campaign_id AND contact_id=NEW.id;
 END;
+-- Guard both possible orders of the existing AFTER INSERT enrollment trigger.
+CREATE TRIGGER IF NOT EXISTS growth_no_enroll_after_deleted_withdrawal BEFORE INSERT ON growth_enrollments
+WHEN EXISTS(SELECT 1 FROM growth_contacts ct JOIN growth_deleted_contact_withdrawals w ON w.customer_id=ct.customer_id AND w.assistant_id=ct.assistant_id AND w.telegram_user_id=ct.telegram_user_id WHERE ct.customer_id=NEW.customer_id AND ct.assistant_id=NEW.assistant_id AND ct.campaign_id=NEW.campaign_id AND ct.id=NEW.contact_id AND ct.consent_state='withdrawn')
+BEGIN SELECT RAISE(IGNORE); END;
 CREATE TRIGGER IF NOT EXISTS growth_clear_deleted_withdrawal AFTER UPDATE OF consent_state ON growth_contacts
 WHEN NEW.consent_state='granted' AND NEW.consent_source='telegram_explicit_subscribe' AND NEW.consent_at IS NOT NULL
 BEGIN
