@@ -138,6 +138,9 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  if(path.length===4&&request.method==="PATCH"){
   if(session.role!=="owner")return json({error:"owner_required"},403);
   const body=await request.json<any>().catch(()=>null);
+  const old=body?.expected;
+  const editFields=["name","acquisition_mode","general_chat_id","vip_chat_id","studio_chat_id","general_invite_url","vip_invite_url","admin_chat_url","auto_approve","status","updated_at"];
+  if(!old||editFields.some(k=>(old[k]??null)!==(row[k]??null)))return json({error:"growth_configuration_changed_reload"},409);
   let input;try{input=normalizeGrowthDraft({...body,assistantId:row.assistant_id,consentSource:row.consent_source})}catch{return json({error:"invalid_growth_draft"},400)}
   if(input.general!==row.general_chat_id&&input.generalLink===row.general_invite_url)input.generalLink=null;
   if(input.vip!==row.vip_chat_id&&input.vipLink===row.vip_invite_url)input.vipLink=null;
@@ -149,18 +152,18 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const at=now();
   const result=await db.batch([
    db.prepare(`UPDATE growth_campaigns SET name=?,acquisition_mode=?,general_chat_id=?,vip_chat_id=?,studio_chat_id=?,general_invite_url=?,vip_invite_url=?,admin_chat_url=?,auto_approve=?,updated_at=?
-    WHERE customer_id=? AND assistant_id=? AND id=? AND status=? AND updated_at=? AND general_chat_id=? AND vip_chat_id=? AND studio_chat_id IS ? AND general_invite_url IS ? AND vip_invite_url IS ?`)
-    .bind(input.name,input.acquisitionMode,input.general,input.vip,input.studio,input.generalLink,input.vipLink,input.adminUrl,input.autoApprove,at,...scope,row.status,row.updated_at,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url??null,row.vip_invite_url??null),
+    WHERE customer_id=? AND assistant_id=? AND id=? AND status=? AND updated_at=? AND general_chat_id=? AND vip_chat_id=? AND studio_chat_id IS ? AND general_invite_url IS ? AND vip_invite_url IS ? AND name=? AND acquisition_mode=? AND admin_chat_url IS ? AND auto_approve=?`)
+    .bind(input.name,input.acquisitionMode,input.general,input.vip,input.studio,input.generalLink,input.vipLink,input.adminUrl,input.autoApprove,at,...scope,row.status,row.updated_at,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url??null,row.vip_invite_url??null,row.name,row.acquisition_mode,row.admin_chat_url??null,row.auto_approve),
    db.prepare(`UPDATE growth_campaign_settings SET
     verified_at=CASE WHEN ? THEN NULL ELSE verified_at END,
     general_link_bot_id=CASE WHEN ? THEN NULL ELSE general_link_bot_id END,general_link_verified_at=CASE WHEN ? THEN NULL ELSE general_link_verified_at END,
     vip_link_bot_id=CASE WHEN ? THEN NULL ELSE vip_link_bot_id END,vip_link_verified_at=CASE WHEN ? THEN NULL ELSE vip_link_verified_at END,
     external_consent_enabled=CASE WHEN ? THEN 0 ELSE external_consent_enabled END,consent_attested_at=CASE WHEN ? THEN NULL ELSE consent_attested_at END,consent_attested_by=CASE WHEN ? THEN NULL ELSE consent_attested_by END,updated_at=?
     WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND changes()>0`)
-    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,at,...scope)
+    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,at,...scope),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.draft.updated','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,at)
   ]);
   if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
-  await audit(db,session,"growth.draft.updated",row.id);
   return json({ok:true,verificationRequired:channelChanged});
  }
  if(path[4]==="verify"&&path.length===5&&request.method==="POST"){
