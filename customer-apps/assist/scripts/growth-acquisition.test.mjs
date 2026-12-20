@@ -500,7 +500,7 @@ test("template child actions are consumed before AI, while normal questions fall
  const suffix="a".repeat(32),keys=["tplvip_","tplinfo_","tplreviews_","tplyes_","tplno_"].map(x=>x+suffix);
  const labels=["I Want To Join VIP","What are Deriv Indices?","Testimonials / Reviews","Yes, I have a Deriv account","No, I do not have"];
  const kinds=["menu","content","content","vip","vip"],configs=[{actionKeys:keys.slice(3),message:"Hello {{first_name}}, do you already have an account?"},{contentId:"content"},{contentId:"content"},{methodId:"m"},{methodId:"m"}];
- db.exec("UPDATE growth_content SET text='Welcome {{first_name}}!'");
+ db.exec("INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) VALUES ('m','c','a','g','partner_signup','Deriv verification','Send screenshot',1,0,1); UPDATE growth_content SET text='Welcome {{first_name}}!'");
  for(const i of [1,2,3,4,0])db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,?,?,1)").run("action"+i,keys[i],labels[i],kinds[i],JSON.stringify(configs[i]));
  db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify(keys.slice(0,3)));
  const deps={now:()=>at,token:"test",getToken:async()=>"test",onVip:async(...args)=>{vipCalls.push(args);return false},call:async(_t,m,body)=>{calls.push([m,body]);return {ok:true,result:m==="getMyCommands"?[]:m==="sendMessage"?{message_id:5}:true}}};
