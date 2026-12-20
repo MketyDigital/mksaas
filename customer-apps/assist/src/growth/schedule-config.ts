@@ -54,8 +54,24 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
    const data=await db.prepare("SELECT id,content_id,audience,due_at,status,created_at,expanded_at FROM growth_broadcasts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 50").bind(...scope).all();
    return json({broadcasts:data.results??[]});
   }
-  const data=await db.prepare("SELECT id,status,audience,due_at,telegram_message_id,last_error,updated_at FROM growth_deliveries WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
-  return json({deliveries:data.results??[]});
+  const [data,audience,enrollments,broadcasts,settings]=await Promise.all([
+   db.prepare("SELECT id,status,audience,due_at,telegram_message_id,last_error,updated_at,broadcast_id,enrollment_id FROM growth_deliveries WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all(),
+   db.prepare(`SELECT COUNT(*) AS captured,COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL),0) AS reachable,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted'),0) AS eligible,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown'),0) AS updates_not_enabled,
+    COALESCE(SUM(consent_state='withdrawn'),0) AS stopped,COALESCE(SUM(reachability='blocked'),0) AS blocked
+    FROM (SELECT reachability,private_chat_id,consent_state FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first(),
+   db.prepare(`SELECT sequence_key,version,status,COUNT(*) AS count,MIN(CASE WHEN status='active' THEN next_due_at END) AS next_due_at
+    FROM (SELECT sequence_key,version,status,next_due_at FROM growth_enrollments WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)
+    GROUP BY sequence_key,version,status`).bind(...scope).all(),
+   db.prepare(`SELECT b.id,b.status,b.expanded_at,
+     (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id) AS recipients,
+     (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id AND d.status='sent') AS sent,
+     (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id AND d.status IN ('failed','suppressed','unknown')) AS unsuccessful
+    FROM growth_broadcasts b WHERE b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? ORDER BY b.created_at DESC LIMIT 50`).bind(...scope).all(),
+   db.prepare("SELECT auto_sequence_key,auto_sequence_version FROM growth_campaign_settings WHERE customer_id=? AND assistant_id=? AND campaign_id=?").bind(...scope).first()
+  ]);
+  return json({deliveries:data.results??[],audience,enrollments:enrollments.results??[],broadcasts:broadcasts.results??[],settings,summaryCap:10001});
  }
  if(kind==="broadcasts"&&path.length===6&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null);if(body?.action!=="cancel")return json({error:"invalid_growth_broadcast_action"},400);
