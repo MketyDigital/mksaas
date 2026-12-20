@@ -1,6 +1,7 @@
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
+import { ensureVipTemplateCommands } from "./actions.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
 type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;now?:()=>number};
 const invitePattern=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/;
@@ -38,7 +39,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
   if(m.ok)general=telegramMembership(m.result);
  }
  if(row.acquisition_mode==="channel_first"&&!contact&&general!=="joined")return Boolean(key);
- await db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,first_name,general_membership,reachability,last_private_inbound_at,reachability_at,reachability_event_id,general_membership_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'eligible',?,?,?,?,?,?) ON CONFLICT(customer_id,assistant_id,campaign_id,telegram_user_id) DO UPDATE SET private_chat_id=excluded.private_chat_id,reachability='eligible',last_private_inbound_at=excluded.last_private_inbound_at,reachability_at=excluded.reachability_at,reachability_event_id=excluded.reachability_event_id,updated_at=excluded.updated_at WHERE growth_contacts.reachability_at<excluded.reachability_at OR (growth_contacts.reachability_at=excluded.reachability_at AND growth_contacts.reachability_event_id<excluded.reachability_event_id)")
+ await db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,first_name,general_membership,reachability,last_private_inbound_at,reachability_at,reachability_event_id,general_membership_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'eligible',?,?,?,?,?,?) ON CONFLICT(customer_id,assistant_id,campaign_id,telegram_user_id) DO UPDATE SET private_chat_id=excluded.private_chat_id,first_name=COALESCE(NULLIF(excluded.first_name,''),growth_contacts.first_name),reachability='eligible',last_private_inbound_at=excluded.last_private_inbound_at,reachability_at=excluded.reachability_at,reachability_event_id=excluded.reachability_event_id,updated_at=excluded.updated_at WHERE growth_contacts.reachability_at<excluded.reachability_at OR (growth_contacts.reachability_at=excluded.reachability_at AND growth_contacts.reachability_event_id<excluded.reachability_event_id)")
  .bind(crypto.randomUUID(),customerId,assistantId,id,userId,chatId,String(message.from.first_name??"").slice(0,120),general,Number(message.date),Number(message.date),event,at,at,at).run();
  const current=await db.prepare("SELECT id,private_chat_id,reachability,consent_state FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=?").bind(customerId,assistantId,id,userId).first<any>();
  if(!current||current.private_chat_id!==chatId||current.reachability!=="eligible")return true;
@@ -54,6 +55,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id})),message.from.first_name??null);
  }catch{payload=growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)},undefined,message.from.first_name??null)}
  const response=await call(deps.token,payload.method,payload.body);
+ await ensureVipTemplateCommands(fresh,chatId,deps);
 
  await db.prepare("UPDATE growth_start_events SET welcome_status=?,updated_at=? WHERE id=? AND welcome_status='processing'").bind(status(response),clock(),claimId).run();
  const active=await load(db,customerId,assistantId,id);
