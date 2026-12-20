@@ -14,6 +14,7 @@ export function WorkspaceVoiceControls({ endpoint, latestAnswer, disabled, onTra
   const [pending, setPending] = useState(false);
   const [captured, setCaptured] = useState<{ bytes: ArrayBuffer; seconds: number; key: string } | null>(null);
   const [audioUrl, setAudioUrl] = useState('');
+  const [audioTranscript, setAudioTranscript] = useState('');
   const [excerpt, setExcerpt] = useState('');
   const recorder = useRef<MediaRecorder | null>(null);
   const microphone = useRef<MediaStream | null>(null);
@@ -115,7 +116,7 @@ export function WorkspaceVoiceControls({ endpoint, latestAnswer, disabled, onTra
         const url = URL.createObjectURL(await response.blob());
         if (!mounted.current) { URL.revokeObjectURL(url); return; }
         if (audio.current) URL.revokeObjectURL(audio.current);
-        audio.current = url; setAudioUrl(url); readRetry.current = null;
+        audio.current = url; setAudioUrl(url); setAudioTranscript(text); readRetry.current = null;
       }
     } catch { if (mounted.current) setError('Voice request did not complete. The same operation cannot dispatch again. Start a new explicit request only if needed.'); }
     finally { active.current = false; call.current = null; if (mounted.current) setPending(false); }
@@ -130,7 +131,12 @@ export function WorkspaceVoiceControls({ endpoint, latestAnswer, disabled, onTra
       <textarea aria-label="Read-aloud text" value={excerpt} maxLength={options.synthesis.maxCharacters} onChange={(event) => setExcerpt(event.target.value)}
         disabled={disabled || pending || recording} className="w-full rounded border bg-background p-2" />
       <button type="button" disabled={disabled || pending || recording || !excerpt.trim()} onClick={() => void send('read-aloud')}>Generate read-aloud audio</button>
-      {audioUrl ? <audio controls src={audioUrl} aria-label="Generated read-aloud audio" /> : null}
+      {audioUrl ? <div className="space-y-1">
+        {/* Read-aloud is the exact text shown in the transcript below. */}
+        {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+        <audio controls src={audioUrl} aria-label="Generated read-aloud audio" aria-describedby="workspace-voice-transcript" />
+        <p id="workspace-voice-transcript" className="whitespace-pre-wrap text-xs">{audioTranscript}</p>
+      </div> : null}
     </div> : null}
     {options.dictation ? <div className="space-y-2">
       <p className="text-xs">{options.dictation.creditsPerSecond} credits per whole second, rounded up per operation.</p>

@@ -2,6 +2,8 @@
 
 import { useRef, useState } from 'react';
 
+import { StudioBriefIntake } from './StudioBriefIntake';
+
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
@@ -9,7 +11,7 @@ type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string
 type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
-export function StudioPortalClient() {
+export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnabled: boolean; salesEmail: string }) {
   const [agreements, setAgreements] = useState<Agreement[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [contract, setContract] = useState<Contract | null>(null);
@@ -123,6 +125,7 @@ export function StudioPortalClient() {
         </div>
       </header>
       {message ? <p role="status" className="rounded-lg border p-3 text-sm">{message}</p> : null}
+      {briefsEnabled ? <StudioBriefIntake key={signedIn ? 'signed-in' : 'public'} signedIn={signedIn} salesEmail={salesEmail} /> : null}
       {signedIn ? <section className="space-y-3">
         <h2 className="text-xl font-semibold">Agreements</h2>
         {agreements.length === 0 ? <p className="text-sm">No eligible agreement is assigned to this identity. Contact your account team.</p> : null}

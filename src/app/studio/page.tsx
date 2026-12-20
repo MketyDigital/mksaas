@@ -1,6 +1,7 @@
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 
+import { getPublishedPublicChrome } from '@/features/platform-content/server/public-chrome';
 import { StudioPortalClient } from '@/features/product-contracts/components/StudioPortalClient';
 
 export const dynamic = 'force-dynamic';
@@ -10,5 +11,7 @@ export default async function StudioPortalPage() {
   const requestHeaders = await headers();
   if (requestHeaders.get('host')?.toLowerCase() !== 'studio.mkety.com' ||
     process.env.MKETY_STUDIO_PORTAL_ENABLED !== 'true' || process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true') notFound();
-  return <StudioPortalClient />;
+  const briefsEnabled = process.env.MKETY_STUDIO_BRIEFS_ENABLED === 'true';
+  const salesEmail = briefsEnabled ? (await getPublishedPublicChrome()).settings.salesEmail : '';
+  return <StudioPortalClient briefsEnabled={briefsEnabled} salesEmail={salesEmail} />;
 }

@@ -6,6 +6,7 @@ import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui/card';
 
 import { draftStudioAgreement, reviewStudioJobLink, reviewStudioUploadRights, transitionStudioAgreement } from '../server/studio-agreement-admin-actions';
+import { StudioBriefOpsPanel } from './StudioBriefOpsPanel';
 import { studioUploadPrefix } from '../server/studio-upload-admission';
 
 export async function StudioAgreementOpsPanel({ tenant }: { tenant: string }) {
@@ -16,6 +17,7 @@ export async function StudioAgreementOpsPanel({ tenant }: { tenant: string }) {
   return <Card>
     <CardHeader><CardTitle>Studio contract intake and provisioning</CardTitle><CardDescription>Draft an immutable agreement, offer for customer acceptance, then provision only after verified funding. Upload allowance is an optional customer-agreed volume, never an environment variable.</CardDescription></CardHeader>
     <CardContent className="space-y-4">
+      {process.env.MKETY_STUDIO_BRIEFS_ENABLED === 'true' ? <StudioBriefOpsPanel tenant={tenant}/> : null}
       <form action={draftStudioAgreement.bind(null, tenant)} className="space-y-2 rounded border p-3">
         <label className="block text-sm">Customer tenant UUID <input required name="tenantId" className="w-full rounded border bg-background p-2" /></label>
         <label className="block text-sm">Engagement key <input required name="engagementKey" className="w-full rounded border bg-background p-2" /></label>

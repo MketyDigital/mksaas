@@ -8,6 +8,7 @@ import { withRequestDatabase } from '@/shared/db/request';
 import { requirePermission } from '@/shared/lib/permissions';
 
 import { createProductContractService } from './service';
+import { reviewStudioBrief } from './studio-briefs';
 import { linkStudioJob } from './studio-job-links';
 import { createStudioArtifactRightsService } from './studio-artifact-rights';
 
@@ -62,5 +63,14 @@ export async function reviewStudioJobLink(tenant: string, form: FormData) {
   await withRequestDatabase(async (database) => {
     await linkStudioJob(database, scope, actor.userId, review);
   });
+  refresh(tenant);
+}
+
+export async function transitionStudioBrief(tenant: string, form: FormData) {
+  const actor = await authorize(tenant);
+  if (process.env.MKETY_STUDIO_BRIEFS_ENABLED !== 'true') throw new Error('Studio brief review unavailable.');
+  const briefId = uuid.parse(form.get('briefId'));
+  const operation = z.enum(['review', 'close']).parse(form.get('operation'));
+  await withRequestDatabase(async (database) => { await reviewStudioBrief(database, actor.userId, briefId, operation); });
   refresh(tenant);
 }
