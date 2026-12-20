@@ -1,7 +1,7 @@
 import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup, activateGrowthOnboarding } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
 import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
@@ -168,7 +168,6 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
  const optOut=isGrowthOptOut(text);
  const known=await observeGrowthPrivateMessage(db,customerId,assistantId,message,updateId,optOut);
  const canInteract=!deps.canInteract||await deps.canInteract(userId,chatId);
- if(known&&!optOut&&canInteract)await activateGrowthOnboarding(db,customerId,assistantId,userId,chatId,updateId,deps.token,deps.call);
  // The existing reminder/follow-up opt-out path still handles its own commands.
  if(optOut){
   if(known&&/^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing)|unsubscribe (?:promotions|marketing)|no promotions)\s*[.!]?$/i.test(text)){
@@ -202,7 +201,6 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
     general,at,at,event,at,timestamp,timestamp).run();
   const contact=await db.prepare("SELECT id FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=?").bind(customerId,assistantId,row.campaign_id,userId).first<any>();
   if(!contact)return false;row.contact_id=contact.id;
-  if(canInteract)await activateGrowthOnboarding(db,customerId,assistantId,userId,chatId,updateId,deps.token,deps.call,row.campaign_id);
  }
  return execute(db,row,chatId,userId,updateId,deps);
 }
