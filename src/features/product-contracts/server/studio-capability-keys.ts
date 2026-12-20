@@ -7,7 +7,7 @@ export function studioCapabilityRequestKey(projectId: string, operationKey: stri
 export const STUDIO_GENERATED_OUTPUT_PREFIX = 'studio-output:';
 
 export function isStudioGeneratedCapability(capability: string) {
-  return capability === 'image' || capability === 'speech-synthesis';
+  return capability === 'image' || capability === 'speech-synthesis' || capability === 'video-generation';
 }
 
 export function studioGeneratedOutputKey(contractId: string, requestKey: string) {

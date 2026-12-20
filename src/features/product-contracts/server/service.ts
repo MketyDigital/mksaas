@@ -340,7 +340,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
             eq(privateArtifactRevisions.idempotencyKey, outputKey), isNotNull(privateArtifactRevisions.readyAt),
           )).for('update');
           if (!artifact || (hold.capability === 'image' ? artifact.contentType !== 'image/png' :
-            !['audio/wav', 'audio/mpeg'].includes(artifact.contentType))) throw new Error('Generated capability output unavailable.');
+            hold.capability === 'video-generation' ? artifact.contentType !== 'video/mp4' : !['audio/wav', 'audio/mpeg'].includes(artifact.contentType))) throw new Error('Generated capability output unavailable.');
           receipt.outputArtifact = generatedArtifactEvidence.parse({
             artifactId: artifact.artifactId, revisionId: artifact.revisionId, sha256: artifact.sha256,
             byteLength: artifact.byteLength, contentType: artifact.contentType,

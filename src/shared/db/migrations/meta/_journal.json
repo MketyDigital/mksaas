@@ -519,6 +519,13 @@
       "when": 1797667200011,
       "tag": "0073_workspace_github_writes",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797667200012,
+      "tag": "0074_studio_video_plans",
+      "breakpoints": true
     }
   ]
 }

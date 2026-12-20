@@ -93,7 +93,7 @@ export function createStudioArtifactRightsService(database: Database) {
             output.artifactId !== artifact.artifactId || output.revisionId !== artifact.revisionId ||
             output.sha256 !== artifact.sha256 || output.byteLength !== artifact.byteLength ||
             output.contentType !== artifact.contentType ||
-            (usage.capability === 'image' ? output.contentType !== 'image/png' : !['audio/wav', 'audio/mpeg'].includes(output.contentType))) {
+            (usage.capability === 'image' ? output.contentType !== 'image/png' : usage.capability === 'video-generation' ? output.contentType !== 'video/mp4' : !['audio/wav', 'audio/mpeg'].includes(output.contentType))) {
             throw new Error('Generated artifact settlement evidence mismatch.');
           }
         }

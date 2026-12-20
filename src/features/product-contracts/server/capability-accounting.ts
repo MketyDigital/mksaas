@@ -39,7 +39,7 @@ export const capabilityPriceSnapshot = z.strictObject({
 export const generatedArtifactEvidence = z.strictObject({
   artifactId: z.uuid(), revisionId: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
   byteLength: z.number().int().min(1).max(24_000_000),
-  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg']),
+  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'video/mp4']),
 });
 export const capabilityReceiptSnapshot = z.strictObject({
   ...identity,

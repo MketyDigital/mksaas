@@ -95,7 +95,7 @@ export function createPrivateArtifactContent(input: {
       signal.throwIfAborted();
       if (
         scope.idempotencyKey.startsWith(CLIENT_UPLOAD_KEY_PREFIX) ||
-        (!mediaTypes.has(output.mimeType) && !(output.mimeType === 'application/json' &&
+        (!mediaTypes.has(output.mimeType) && !(output.mimeType === 'video/mp4' && scope.product === 'studio' && /^studio-output:[a-f0-9-]{36}:[a-f0-9]{64}$/.test(scope.idempotencyKey)) && !(output.mimeType === 'application/json' &&
           /^derived-result:[a-f0-9-]{36}$/.test(scope.idempotencyKey))) ||
         output.bytes.byteLength < 1 ||
         output.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES
