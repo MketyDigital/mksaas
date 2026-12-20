@@ -5,7 +5,7 @@ import { useRef, useState } from 'react';
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
-type Detail = { uploadsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
@@ -175,6 +175,15 @@ export function StudioPortalClient() {
               <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
               <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
             </div>)}
+          </div>
+          <div className="space-y-2"><h3 className="font-semibold">Production job status</h3>
+            <p className="text-sm text-muted-foreground">Only jobs linked to this agreement and with current reviewed source rights are shown. Refresh to retrieve the latest state.</p>
+            <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void exclusive(() => open(detail.agreement))}>Refresh agreement and job status</button>
+            {detail.jobs?.length ? detail.jobs.map((job) => <div key={job.id} className="rounded border p-3 text-sm">
+              <p className="font-medium">{detail.projects.find(({ id }) => id === job.projectId)?.name} · {job.capability}</p>
+              <p>{({ queued: 'Queued', leased: 'Processing', reconcile: 'Awaiting reconciliation', completed: 'Completed', failed: 'Failed' })[job.status]}</p>
+              <p className="break-all text-xs text-muted-foreground">Reference {job.id}</p>
+            </div>) : <p className="text-sm">No reviewed jobs are available for this agreement.</p>}
           </div>
           <div className="space-y-2"><h3 className="font-semibold">Contract usage activity</h3>
             <p className="text-sm text-muted-foreground">This is usage reservation status, not live queue progress.</p>

@@ -8,6 +8,7 @@ import { withRequestDatabase } from '@/shared/db/request';
 import { requirePermission } from '@/shared/lib/permissions';
 
 import { createProductContractService } from './service';
+import { linkStudioJob } from './studio-job-links';
 import { createStudioArtifactRightsService } from './studio-artifact-rights';
 
 async function authorize(tenant: string) {
@@ -50,6 +51,16 @@ export async function reviewStudioUploadRights(tenant: string, form: FormData) {
   const scope = scopeFrom(form);
   await withRequestDatabase(async (database) => {
     await createStudioArtifactRightsService(database).approve(scope, actor.userId, JSON.parse(text.parse(form.get('review'))));
+  });
+  refresh(tenant);
+}
+
+export async function reviewStudioJobLink(tenant: string, form: FormData) {
+  const actor = await authorize(tenant);
+  const scope = scopeFrom(form);
+  const review = JSON.parse(text.parse(form.get('review'))) as unknown;
+  await withRequestDatabase(async (database) => {
+    await linkStudioJob(database, scope, actor.userId, review);
   });
   refresh(tenant);
 }

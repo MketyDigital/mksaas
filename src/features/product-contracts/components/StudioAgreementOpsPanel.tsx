@@ -5,7 +5,7 @@ import { privateArtifactRevisions, productContracts, productEngagements } from '
 import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/components/ui/card';
 
-import { draftStudioAgreement, reviewStudioUploadRights, transitionStudioAgreement } from '../server/studio-agreement-admin-actions';
+import { draftStudioAgreement, reviewStudioJobLink, reviewStudioUploadRights, transitionStudioAgreement } from '../server/studio-agreement-admin-actions';
 import { studioUploadPrefix } from '../server/studio-upload-admission';
 
 export async function StudioAgreementOpsPanel({ tenant }: { tenant: string }) {
@@ -31,7 +31,20 @@ export async function StudioAgreementOpsPanel({ tenant }: { tenant: string }) {
           <input type="hidden" name="contractId" value={row.id}/><input type="hidden" name="operation" value={row.status === 'draft' ? 'offer' : row.status === 'accepted' ? 'provision' : 'suspend'}/>
           <ConfirmSubmitButton confirmMessage="Apply this explicit Studio agreement transition? Existing commercial checks remain mandatory.">{row.status === 'draft' ? 'Offer agreement' : row.status === 'accepted' ? 'Provision after verified funding' : 'Suspend agreement'}</ConfirmSubmitButton>
         </form> : null}
-        {row.status === 'active' ? <StudioUploadReview tenant={tenant} row={row}/> : null}
+        {row.status === 'active' ? <>
+          <StudioUploadReview tenant={tenant} row={row}/>
+          <details className="text-sm">
+            <summary className="cursor-pointer">Link reviewed shared job to agreement</summary>
+            <form action={reviewStudioJobLink.bind(null, tenant)} className="space-y-2 py-2">
+              <input type="hidden" name="tenantId" value={row.tenantId}/><input type="hidden" name="engagementId" value={row.engagementId}/>
+              <p className="text-xs">Review the real job, exact request digest, approved agreement capability and immutable source rights. This makes status visible only; it does not dispatch work or change billing.</p>
+              <label className="block">Job review JSON (contractId, jobId, capability, requestSha256, evidenceRef)
+                <textarea name="review" rows={4} required className="w-full rounded border bg-background p-2 font-mono"/>
+              </label>
+              <ConfirmSubmitButton confirmMessage="Confirm that this exact job belongs to the agreement and its sources are reviewed?">Link reviewed job</ConfirmSubmitButton>
+            </form>
+          </details>
+        </> : null}
       </div>)}
     </CardContent>
   </Card>;
