@@ -32,7 +32,7 @@ function instructions(row:any){
  const detail=Number(row.require_photo)===1
   ? "Send a screenshot"+(Number(row.require_reference)===1?" with your account ID or transaction reference in the caption.":".")
   : "Send /verify followed by your account ID or transaction reference.";
- return personalizeGrowthContent({kind:"text",text:String(row.instructions).slice(0,3000)},row.first_name??null).text+"\n\n"+detail+" Do not send passwords, PINs, card details or unnecessary personal information. Use /cancelvip to cancel before review. A human reviewer will verify the evidence.";
+ return personalizeGrowthContent({kind:"text",text:String(row.instructions).slice(0,3000)},row.first_name??null).text.slice(0,3000).replace(/[\uD800-\uDBFF]$/,'')+"\n\n"+detail+" Do not send passwords, PINs, card details or unnecessary personal information. Use /cancelvip to cancel before review. A human reviewer will verify the evidence.";
 }
 export async function beginGrowthVipApplication(db:D1Database,scope:Scope,methodId:string,conversationId:string,userId:string,chatId:string,deps:Deps,token:string,actionConfig?:unknown,template=false):Promise<boolean>{
  if(!validUser(userId)||!validUser(chatId)||!await growthEnabled(db,scope.customerId,scope.assistantId))return false;
