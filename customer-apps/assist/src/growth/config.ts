@@ -105,6 +105,20 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
  const vip=await handleGrowthVipApi(request,db,session,row,path,deps.media);if(vip)return vip;
  const audience=await handleGrowthAudienceApi(request,db,session,row,path);if(audience)return audience;
+ if(path.length===5&&["archive","restore"].includes(path[4])&&request.method==="POST"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const restoring=path[4]==="restore",at=now();
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_campaigns SET status=CASE WHEN ?=1 THEN CASE WHEN EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.campaign_id=growth_campaigns.id AND s.activated_at IS NOT NULL) THEN 'paused' ELSE 'draft' END ELSE 'archived' END,updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND id=? AND ((?=1 AND status='archived') OR (?=0 AND status IN ('draft','paused')
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_campaigns.customer_id AND v.assistant_id=growth_campaigns.assistant_id AND v.campaign_id=growth_campaigns.id AND v.status IN ('awaiting_evidence','capturing','evidence_ready','review'))
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=growth_campaigns.customer_id AND d.assistant_id=growth_campaigns.assistant_id AND d.campaign_id=growth_campaigns.id AND d.status='processing')))`).bind(restoring?1:0,at,...scope,restoring?1:0,restoring?1:0),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,restoring?"growth.campaign.restored":"growth.campaign.archived",row.id,at)
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_archive_requires_pause_and_no_pending_review"},409);
+ }
  if(path.length===4&&request.method==="GET"){
   const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
@@ -195,6 +209,44 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.invite.created."+prefix,row.id);
   return json({ok:true,inviteUrl:link});
+ }
+ // Remove only unreferenced, never-published drafts. Live references and delivery
+ // history are deliberately preserved rather than cascading deletion.
+ if(path.length===6&&["content","actions"].includes(path[4])&&["DELETE","PATCH"].includes(request.method)){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if(row.status!=="draft"||row.activated_at)return json({error:"growth_use_new_revision"},409);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const draftGuard=(table:string)=>`EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=${table}.campaign_id AND g.customer_id=${table}.customer_id AND g.assistant_id=${table}.assistant_id AND g.status='draft' AND s.activated_at IS NULL)`;
+  let statement:D1PreparedStatement;
+  if(path[4]==="content"){
+   const co="growth_content",where=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND ${draftGuard(co)}`;
+   if(request.method==="PATCH"){
+    const value=str(body.text,4096);
+    if(!value||typeof body.expectedText!=="string")return json({error:"growth_text_required"},400);
+    statement=db.prepare(`UPDATE growth_content SET text=?,entities_json='[]' WHERE ${where} AND kind='text' AND source_chat_id IS NULL AND text=?`).bind(value,...scope,path[5],body.expectedText);
+   }else{
+    const ref=(table:string)=>`${table}.customer_id=${co}.customer_id AND ${table}.assistant_id=${co}.assistant_id AND ${table}.campaign_id=${co}.campaign_id`;
+    statement=db.prepare(`DELETE FROM growth_content WHERE ${where}
+     AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE ${ref("s")} AND s.welcome_content_id=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE ${ref("a")} AND a.kind='content' AND json_extract(a.config_json,'$.contentId')=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_steps st WHERE ${ref("st")} AND st.content_id=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_broadcasts b WHERE ${ref("b")} AND b.content_id=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE ${ref("d")} AND d.content_id=${co}.id)`).bind(...scope,path[5]);
+   }
+  }else{
+   if(request.method!=="DELETE")return json({error:"method_not_allowed"},405);
+   const a="growth_actions",ref=(table:string)=>`${table}.customer_id=${a}.customer_id AND ${table}.assistant_id=${a}.assistant_id AND ${table}.campaign_id=${a}.campaign_id`;
+   statement=db.prepare(`DELETE FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=? AND ${draftGuard(a)}
+    AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s,json_each(s.welcome_action_keys_json) j WHERE ${ref("s")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_actions m,json_each(m.config_json,'$.actionKeys') j WHERE ${ref("m")} AND m.kind='menu' AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_steps st,json_each(st.action_keys_json) j WHERE ${ref("st")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_broadcasts b,json_each(b.action_keys_json) j WHERE ${ref("b")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d,json_each(d.action_keys_json) j WHERE ${ref("d")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events ev WHERE ${ref("ev")} AND ev.action_id=${a}.id)`).bind(...scope,path[5]);
+  }
+  const result=await db.batch([statement,db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,"growth."+path[4]+"."+request.method.toLowerCase(),row.id,now())]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_item_in_use_or_changed"},409);
  }
  if(path[4]==="content"&&path.length===5&&request.method==="POST"){
   const body=await request.json<any>().catch(()=>null),text=str(body?.text,4096);
