@@ -1,5 +1,5 @@
-import { check, foreignKey, timestamp, uniqueIndex, uuid, varchar, text } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { check, foreignKey, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import { projects } from './projects';
 import { appSchema } from './schema';

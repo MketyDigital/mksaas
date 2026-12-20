@@ -33,15 +33,15 @@ export async function POST(request: Request, context: Context) {
   try {
     return await withRequestDatabase(async database=>{
       const actor=await access(context);
-      if(!actor)return unavailable();
+      if(!actor?.canManage)return unavailable();
       const scope={tenantId:actor.tenant.id,projectId:actor.project.id};
       const store=createWorkspaceGithub(database,scope);
       const signal=AbortSignal.any([request.signal,AbortSignal.timeout(20000)]);
-      const command=z.strictObject({operation:z.enum(['configure','disable','read','publish']),input:z.unknown().optional()}).parse(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await readPrivateObject(body,undefined,24000,signal))));
+      const command=z.strictObject({operation:z.enum(['configure','disable','read','publish']),input:z.unknown().optional()}).parse(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await readPrivateObject(body,undefined,64000,signal))));
       const authorize=async()=>{
         signal.throwIfAborted();
         const current=await access(context);
-        if(!current || current.tenant.id!==scope.tenantId || current.project.id!==scope.projectId || current.session.user.id!==actor.session.user.id ||
+        if(!enabled() || !current || current.tenant.id!==scope.tenantId || current.project.id!==scope.projectId || current.session.user.id!==actor.session.user.id ||
           !current.canManage) throw new Error('GitHub authorization unavailable.');
       };
       await authorize();

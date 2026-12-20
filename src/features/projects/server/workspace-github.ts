@@ -29,7 +29,7 @@ export const workspaceGithubWriteInput = z.strictObject({
   })).min(1).max(5),
 }).superRefine((value, ctx) => {
   const paths = value.changes.map(({ path }) => path);
-  if (new Set(paths).size !== paths.length || paths.some((path) => paths.some((other) => other !== path && other.startsWith(path + '/'))) ctx.addIssue({code:'custom',message:'Conflicting paths.'});
+  if (new Set(paths).size !== paths.length || paths.some((path) => paths.some((other) => other !== path && other.startsWith(path + '/')))) ctx.addIssue({code:'custom',message:'Conflicting paths.'});
   if (new TextEncoder().encode(JSON.stringify(value.changes)).byteLength > 48000) ctx.addIssue({code:'custom',message:'Patch exceeds limit.'});
 });
 
@@ -69,7 +69,7 @@ async function open(config: Config, signal: AbortSignal, fetcher: typeof fetch =
   const write = (path: string, body: unknown) => { if (!writable) throw new Error('Read-only GitHub grant.'); return github(base + path, grant.token, signal, 'POST', body, fetcher); };
   return { read, write, repo };
 }
-export function createWorkspaceGithub(database: Database, scope: Scope) {
+export function createWorkspaceGithub(database: Database, scope: Scope, fetcher: typeof fetch = fetch) {
   return {
     async configuration() {
       const rows = await database.select({ id: aiProviderConnections.id, metadata: aiProviderConnections.metadata })
@@ -81,7 +81,7 @@ export function createWorkspaceGithub(database: Database, scope: Scope) {
     async configure(raw: unknown, actor: string, signal: AbortSignal, authorize: () => Promise<void>) {
       const input = config.parse(raw);
       if (!actor || !Number.isSafeInteger(Number(input.repositoryId))) throw new Error('GitHub configuration unavailable.');
-      await open(input, signal);
+      await open(input, signal, fetcher);
       await authorize();
       const { privateKey, ...selection } = input;
       const secretRef = await encryptConnectionSecret({ privateKey });
@@ -110,7 +110,7 @@ export function createWorkspaceGithub(database: Database, scope: Scope) {
       const [connection] = await database.select().from(aiProviderConnections)
         .where(and(scopeWhere(scope), eq(aiProviderConnections.id,input.connectionId),eq(aiProviderConnections.status,'active')));
       if (!connection?.secretRef) throw new Error('GitHub approval unavailable.');
-      const { read, write, repo } = await open(config.parse({...metadata.parse(connection.metadata),privateKey:(await decryptConnectionSecret(connection.secretRef)).privateKey}),signal,fetch,true);
+      const { read, write, repo } = await open(config.parse({...metadata.parse(connection.metadata),privateKey:(await decryptConnectionSecret(connection.secretRef)).privateKey}),signal,fetcher,true);
       if (repo.archived) throw new Error('Repository is archived.');
       const check = async () => {
         await authorize();
@@ -168,13 +168,14 @@ export function createWorkspaceGithub(database: Database, scope: Scope) {
       const rows = await database.select().from(aiProviderConnections).where(and(scopeWhere(scope), eq(aiProviderConnections.status, 'active'))).limit(2);
       if (rows.length !== 1 || !rows[0]?.secretRef) throw new Error('GitHub App unavailable.');
       const row = rows[0];
-      const { read, repo } = await open(config.parse({ ...metadata.parse(row.metadata), privateKey: (await decryptConnectionSecret(row.secretRef!)).privateKey }), signal);
+      const { read, repo } = await open(config.parse({ ...metadata.parse(row.metadata), privateKey: (await decryptConnectionSecret(row.secretRef!)).privateKey }), signal, fetcher);
       await authorize();
       let result: unknown;
       if (input.action === 'tree') {
         const commit = input.commit ?? z.object({ sha }).parse(await read('/commits/' + enc(repo.default_branch))).sha;
+        const root = z.object({tree:z.object({sha})}).parse(await read('/git/commits/'+commit)).tree.sha;
         const tree = z.object({ truncated: z.boolean(), tree: z.array(z.object({ path: filePath, type: z.enum(['blob','tree','commit']), sha, size: z.number().optional() })).max(10000) })
-          .parse(await read('/git/trees/' + commit + '?recursive=1'));
+          .parse(await read('/git/trees/' + root + '?recursive=1'));
         result = { commit, defaultBranch: repo.default_branch, truncated: tree.truncated || tree.tree.length > 500, entries: tree.tree.slice(0,500) };
       } else if (input.action === 'file') {
         const file = z.object({ type: z.literal('file'), encoding: z.literal('base64'), content: z.string().max(24000), sha }).parse(await read('/contents/' + segmentPath(input.path) + '?ref=' + input.commit));
