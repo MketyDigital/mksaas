@@ -317,8 +317,12 @@ test("broadcast edits are compare-and-set before expansion and preserve history 
  assert.equal((await request([id],"DELETE",{confirmed:true})).status,409);
  const fresh=await (await request([],"POST",{contentId:"content",audience:"all",dueAt:now+1200})).json();
  assert.equal((await request([fresh.id],"PATCH",{action:"cancel"})).status,200);
+ assert.equal((await request([fresh.id],"DELETE",{confirmed:true})).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
  assert.equal((await request([fresh.id],"DELETE",{confirmed:true})).status,200);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,1);
+ assert.equal((await request([id],"DELETE",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,0);
  db.close();
 });
 test("sequence revision read, disable, cancel and unused removal preserve delivered records",async()=>{
@@ -341,5 +345,28 @@ test("sequence revision read, disable, cancel and unused removal preserve delive
  const created=await (await request([],"POST",{key:"unused",name:"Unused",steps:[{contentId:"content",audience:"all",delaySeconds:120}]})).json();
  assert.equal((await request([created.id],"DELETE",{confirmed:true})).status,200);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps WHERE sequence_key='unused'").get().n,0);
+ db.close();
+});
+
+test("paused sequence edits replace steps atomically without allocating another version",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000);
+ const session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"paused",verified_bot_id:"123",verified_bot_username:"ExampleBot"};
+ const call=(method,body)=>handleGrowthScheduleApi(new Request("https://example.test/",{method,body:JSON.stringify(body)}),adapter,session,row,["api","growth","campaigns","g","sequences","sq"]);
+ assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,at),true);
+ const body={action:"edit",confirmed:true,key:"welcome",name:"New sequence",automatic:true,steps:[{contentId:"content",audience:"all",delaySeconds:30}],expectedToken:null,restart:false};
+ assert.equal((await call("PATCH",body)).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ assert.equal((await call("PATCH",body)).status,409);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,2);
+ assert.equal((await call("PATCH",{...body,restart:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_sequences").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,1);
+ assert.equal(db.prepare("SELECT audience FROM growth_steps").get().audience,"non_vip");
+ assert.equal(db.prepare("SELECT version FROM growth_sequences").get().version,1);
+ assert.equal((await call("PATCH",{...body,restart:true})).status,409);
+ db.exec("UPDATE growth_campaign_settings SET auto_sequence_key=NULL,auto_sequence_version=NULL");
+ assert.equal((await call("DELETE",{confirmed:true,deleteHistory:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,0);
  db.close();
 });
