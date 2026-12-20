@@ -57,12 +57,12 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
   const [data,audience,enrollments,broadcasts,settings]=await Promise.all([
    db.prepare("SELECT d.id,d.status,d.audience,d.due_at,d.telegram_message_id,d.last_error,d.updated_at,d.broadcast_id,d.enrollment_id,d.attempts,ct.first_name,ct.telegram_user_id FROM growth_deliveries d JOIN growth_contacts ct ON ct.customer_id=d.customer_id AND ct.assistant_id=d.assistant_id AND ct.campaign_id=d.campaign_id AND ct.id=d.contact_id WHERE d.customer_id=? AND d.assistant_id=? AND d.campaign_id=? ORDER BY d.updated_at DESC,d.id LIMIT 100").bind(...scope).all(),
    db.prepare(`SELECT COUNT(*) AS captured,COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL),0) AS reachable,
-    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted'),0) AS eligible,
-    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown'),0) AS updates_not_enabled,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND (consent_state='granted' OR (consent_state='unknown' AND upstream=1))),0) AS eligible,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown' AND upstream=0),0) AS updates_not_enabled,
     COALESCE(SUM(consent_state='withdrawn'),0) AS stopped,COALESCE(SUM(reachability='blocked'),0) AS blocked,
-    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted' AND vip_membership='unknown'),0) AS eligible_vip_unknown,
-    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted' AND vip_membership IN ('left','not_member','requested')),0) AS eligible_non_vip
-    FROM (SELECT reachability,private_chat_id,consent_state,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first(),
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND (consent_state='granted' OR (consent_state='unknown' AND upstream=1)) AND vip_membership='unknown'),0) AS eligible_vip_unknown,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND (consent_state='granted' OR (consent_state='unknown' AND upstream=1)) AND vip_membership IN ('left','not_member','requested')),0) AS eligible_non_vip
+    FROM (SELECT reachability,private_chat_id,consent_state,vip_membership,EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.customer_id=ct.customer_id AND s.assistant_id=ct.assistant_id AND s.campaign_id=ct.campaign_id AND s.external_consent_enabled=1 AND s.consent_attested_at IS NOT NULL) AS upstream FROM growth_contacts ct WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first(),
    db.prepare(`SELECT sequence_key,version,status,COUNT(*) AS count,MIN(CASE WHEN status='active' THEN next_due_at END) AS next_due_at
     FROM (SELECT sequence_key,version,status,next_due_at FROM growth_enrollments WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)
     GROUP BY sequence_key,version,status`).bind(...scope).all(),
