@@ -2,7 +2,7 @@ import { handleGrowthCampaignStart } from "./growth/bot-first";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
 import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery";
-import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription } from "./growth/actions";
+import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription, isExplicitOwnerGrowthInteraction } from "./growth/actions";
 import { growthCallbackAction } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
 import { handleGrowthCampaignApi } from "./growth/config";
@@ -1710,7 +1710,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   const directGrowthMessage = Number(assistant.growth_campaigns_enabled)===1 && !businessConnectionId && update.message === message && message.chat?.type==="private";
   // A linked workspace owner may deliberately exercise scoped campaign actions
   // in a normal bot chat. Business/self messages and ordinary AI replies remain excluded.
-  if (ownerSender && !directGrowthMessage) {
+  if (ownerSender && (!directGrowthMessage || !await isExplicitOwnerGrowthInteraction(env.DB,String(assistant.customer_id),assistantId,message))) {
     await markWebhook(env.DB, assistantId, updateId, "ignored");
     return json({ ok: true, ignoredOwnerSender: true });
   }
