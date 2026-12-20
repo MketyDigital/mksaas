@@ -190,6 +190,7 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
   if(!["draft","paused","active"].includes(row.status))return json({error:"growth_campaign_archived"},409);
   for(const s of seq.steps){if(!await contentExists(s.contentId))return json({error:"growth_content_not_found"},404);if(!await scheduledActionsValid(db,scope,row.verified_bot_username,s))return json({error:"growth_schedule_actions_invalid"},400)}
   const latest=await db.prepare("SELECT COALESCE(MAX(version),0) AS version FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=?").bind(...scope,seq.key).first<any>();
+  if(Number(latest?.version||0)>0&&body.createVersion!==true)return json({error:"growth_sequence_key_exists_edit_existing"},409);
   const version=Number(latest?.version||0)+1,id=crypto.randomUUID();
   try{await db.batch([
    db.prepare("INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(id,...scope,seq.key,version,seq.name,at),
