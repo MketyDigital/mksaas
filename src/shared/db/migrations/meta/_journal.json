@@ -505,6 +505,13 @@
       "when": 1797667200009,
       "tag": "0071_studio_job_links",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797667200010,
+      "tag": "0072_studio_briefs",
+      "breakpoints": true
     }
   ]
 }
