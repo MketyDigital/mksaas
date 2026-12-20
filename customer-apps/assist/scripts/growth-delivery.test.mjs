@@ -17,7 +17,7 @@ async function fixture(){
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0070_growth_activation_safety.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql","0080_growth_upstream_qualification.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -62,16 +62,54 @@ test("broadcast cursor and unknown outcome do not duplicate sends",async()=>{
  assert.equal(db.prepare("SELECT status FROM growth_broadcasts").get().status,"completed");
  db.close();
 });
-test("VIP join, revoked consent and unknown membership suppress promotional delivery",async()=>{
+test("VIP membership, revoked qualification and unresolved lookups never send non-VIP promotions",async()=>{
  for(const variant of ["vip","optout","unknown"]){
-  const {db,adapter}=await fixture(),calls=[];
+  const {db,adapter}=await fixture(),calls=[];let at=1000;
   if(variant==="optout")db.exec("UPDATE growth_contacts SET consent_state='withdrawn'");
   db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1,'scheduled',1)");
-  await processGrowthDeliveries(adapter,{now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return variant==="vip"?{ok:true,result:{status:"member"}}:{ok:false,transportUnknown:true}}});
+  const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return variant==="vip"?{ok:true,result:{status:"member"}}:{ok:false,transportUnknown:true}}};
+  await processGrowthDeliveries(adapter,deps);
+  if(variant==="unknown"){
+   assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"scheduled");
+   for(let i=0;i<3;i++){at+=60;await processGrowthDeliveries(adapter,deps)}
+   assert.equal(calls.length,4);
+   assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"vip_membership_unconfirmed");
+  }
   assert.equal(calls.includes("sendMessage"),false);
   if(variant!=="optout")assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
   db.close();
  }
+});
+test("temporary VIP lookup failure retries then sends exactly once when Telegram confirms non-VIP",async()=>{
+ const {db,adapter}=await fixture(),calls=[];let at=1000,lookups=0;
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1,'scheduled',1)");
+ const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{
+  calls.push(m);
+  if(m==="getChatMember"){assert.equal(b.user_id,456);assert.equal(b.chat_id,"-100222");return ++lookups===1?{ok:false,transportUnknown:true}:{ok:true,result:{status:"left"}}}
+  return {ok:true,result:{message_id:9}};
+ }};
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"scheduled");
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"unknown");
+ at+=59;await processGrowthDeliveries(adapter,deps);assert.equal(lookups,1);
+ at++;await processGrowthDeliveries(adapter,deps);await processGrowthDeliveries(adapter,deps);
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"sent");
+ assert.deepEqual(calls,["getChatMember","getChatMember","sendMessage"]);
+ db.close();
+});
+test("a newer VIP webhook wins over an in-flight non-member lookup",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1,'scheduled',1)");
+ await processGrowthDeliveries(adapter,{now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{
+  calls.push(m);
+  if(m==="getChatMember"){db.exec("UPDATE growth_contacts SET vip_membership='joined',vip_membership_at=1000,vip_event_id=5");return {ok:true,result:{status:"left"}}}
+  return {ok:true,result:{message_id:9}};
+ }});
+ assert.deepEqual(calls,["getChatMember"]);
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"joined");
+ assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"vip_member_excluded");
+ db.close();
 });
 test("per-bot budget is bounded and sequence validation rejects unsafe values",async()=>{
  const {db,adapter}=await fixture();
@@ -370,3 +408,15 @@ test("paused sequence edits replace steps atomically without allocating another 
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,0);
  db.close();
 });
+
+ test("upstream campaign accepts unknown status without changing it; withdrawn and temporary remain excluded",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_campaign_settings SET external_consent_enabled=1,consent_attested_at=1,auto_sequence_key='welcome',auto_sequence_version=1; UPDATE growth_contacts SET consent_state='unknown'; INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES ('stopped','c','a','g','457','457','eligible','withdrawn',1,1),('temporary','c','a','g','458',NULL,'temporary','unknown',1,1);");
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_enrollments").get().n,1);
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1000,'scheduled',1)");
+ const deps={now:()=>1000,getToken:async()=> "token",canDeliver:async()=>true,call:async(_t,m,body)=>{if(m==='sendMessage')calls.push(body.chat_id);return {ok:true,result:m==='getChatMember'?{status:'left'}:{message_id:9}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual(calls,['456']);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts WHERE id='ct'").get().consent_state,'unknown');
+ db.close();
+ });

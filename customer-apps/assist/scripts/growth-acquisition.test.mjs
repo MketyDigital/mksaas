@@ -439,3 +439,42 @@ test("pausing before an action claim prevents the stale action from sending",asy
  assert.equal((await edit()).status,200);
  db.close();
 });
+
+test("owner can refresh actual VIP membership and confirm existing website leads without another customer message",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"};
+ const deps={getToken:async()=>"test",register:async()=>false,read:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{status:"left"}}}};
+ const invoke=(id,action,session=owner)=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/contacts/"+id+"/"+action,{method:"POST",body:JSON.stringify({confirmed:true})}),adapter,session,deps);
+ db.exec(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES ('old','c','a','g','456','456','eligible','unknown',1,1),('stopped','c','a','g','457','457','eligible','withdrawn',1,1);
+ INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('seq','c','a','g','welcome',1,'Welcome',1);
+ INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('st','c','a','g','welcome',1,0,0,'content','non_vip');
+ UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1;`);
+ assert.equal((await invoke("old","refresh-vip",{...owner,customerId:"other"})).status,404);
+ assert.equal((await invoke("old","website-qualified",{...owner,role:"admin"})).status,403);
+ assert.equal((await invoke("old","refresh-vip")).status,200);
+ assert.deepEqual(calls,[["getChatMember",{chat_id:"-100222",user_id:456}]]);
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts WHERE id='old'").get().vip_membership,"not_member");
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts WHERE id='old'").get().consent_state,"unknown");
+ assert.equal((await invoke("stopped","website-qualified")).status,409);
+ assert.equal((await invoke("old","website-qualified")).status,200);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts WHERE id='old'").get().consent_state,"granted");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments WHERE contact_id='old'").get().n,1);
+ assert.equal(calls.length,1);
+ db.close();
+});
+
+test("VIP template suppresses only extra navigation for its own three-action keyboard",async()=>{
+ const {isVipTemplateWelcome,growthActionMarkup}=await import("../src/growth/telegram.ts");
+ const {growthWelcomeChannelMarkup}=await import("../src/growth/acquisition.ts");
+ const suffix="a".repeat(32),keys=["tplvip_","tplinfo_","tplreviews_"].map(k=>k+suffix),labels=["I want to join VIP","What are Deriv Indices?","Testimonials / Reviews"];
+ const row={campaign_id:"campaign",verified_bot_username:"ExampleBot",welcome_action_keys_json:JSON.stringify(keys)};
+ const actions=keys.map((key,i)=>({key,label:labels[i]}));
+ assert.equal(isVipTemplateWelcome(row),true);
+ const reply=growthWelcomeChannelMarkup(row,growthActionMarkup("reply","ExampleBot",actions));
+ assert.deepEqual(reply.keyboard.map(x=>x[0].text),labels);
+ const initial=growthWelcomeChannelMarkup(row,growthActionMarkup("deep_link","ExampleBot",actions));
+ assert.equal(initial.inline_keyboard.length,3);
+ assert.ok(initial.inline_keyboard.every(x=>x[0].url.includes("?start=")));
+ assert.equal(growthWelcomeChannelMarkup({...row,welcome_action_keys_json:"[]"},growthActionMarkup("reply","ExampleBot",actions)).keyboard.length,4);
+});

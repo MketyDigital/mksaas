@@ -2,7 +2,7 @@ import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -57,6 +57,7 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
 }
 
 function mainMenuButton(row:any){
+ if(isVipTemplateWelcome(row))return null;
  const username=String(row.verified_bot_username||""),id=String(row.campaign_id||row.id||"");
  if(!/^[A-Za-z0-9_]{5,32}$/.test(username)||!/^[A-Za-z0-9_-]{1,48}$/.test(id))return null;
  return {text:"Main Menu",url:"https://t.me/"+username+"?start=gc_"+id};
@@ -137,6 +138,14 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    await finish(db,row,claimed,"handled");return true;
   }
   let payload;
+  if(isVipTemplateWelcome(row)&&String(row.action_key).startsWith("tpl")){
+   const keys=JSON.parse(row.welcome_action_keys_json) as string[];
+   const list=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
+   const options=keys.map(key=>({key,label:String(list.results?.find(x=>x.action_key===key)?.label||"")}));
+   if(options.every(x=>x.label))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:growthActionMarkup("reply",row.verified_bot_username,options)});
+    // Chat-scoped commands leave other users and other campaigns' menus untouched.
+    if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));await call(deps.token,"setMyCommands",{scope:{type:"chat",chat_id:Number(chatId)},commands:[{command:"admin",description:"Contact Admin"}]})}catch{}}
+  }
   if(row.kind==="menu"){
    const keys=config.actionKeys;
    if(!Array.isArray(keys)||keys.length<1||keys.length>8)throw Error("invalid_menu");
@@ -178,13 +187,22 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
   return false;
  }
  if(!text)return false;
+ if(text==="/admin"){
+  const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=?) LIMIT 2").bind(customerId,assistantId,userId).all<any>();
+  const campaign=rows.results?.length===1?rows.results[0]:null;
+  if(campaign&&isVipTemplateWelcome(campaign)){
+   if(deps.canInteract&&!await deps.canInteract(userId,chatId))return false;
+   let url:string;try{url=normalizeGrowthAdminUrl(String(campaign.admin_chat_url??""))}catch{return false}
+   await (deps.call??growthTelegramCall)(deps.token,"sendMessage",{chat_id:chatId,text:"Contact our team using the link below.",reply_markup:{inline_keyboard:[[{text:"Contact Admin",url}]]}});return true;
+  }
+ }
  const freeKey=/^\/start gf_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(freeKey||text==="Join Free Channel"){
   const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND (? IS NULL OR g.id=?) AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=?) LIMIT 2").bind(customerId,assistantId,freeKey??null,freeKey??null,userId).all<any>();
   if(rows.results?.length!==1||(deps.canInteract&&!await deps.canInteract(userId,chatId)))return false;
   const campaign=rows.results[0],link=String(campaign.general_invite_url||""),menu=mainMenuButton(campaign);
   // Never distribute the website-only acquisition link to unqualified chats.
-  if(Number(campaign.external_consent_enabled)===1&&!await db.prepare("SELECT 1 FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND consent_state='granted'").bind(customerId,assistantId,campaign.id,userId).first()){
+  if(Number(campaign.external_consent_enabled)===1&&!await db.prepare("SELECT 1 FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND consent_state<>'withdrawn' AND reachability='eligible' AND private_chat_id IS NOT NULL").bind(customerId,assistantId,campaign.id,userId).first()){
    await (deps.call??growthTelegramCall)(deps.token,"sendMessage",{chat_id:chatId,text:"If you have joined already, open the free channel from your Telegram chat list. Otherwise use the invitation provided on our website.",...(menu?{reply_markup:{inline_keyboard:[[menu]]}}:{})});return true;
   }
   if(!/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(link))return false;

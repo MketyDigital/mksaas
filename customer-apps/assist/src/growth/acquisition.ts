@@ -1,6 +1,6 @@
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall, type TelegramResult } from "./config.ts";
-import { growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
+import { isVipTemplateWelcome, growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
 
 const seconds=()=>Math.floor(Date.now()/1000);
 const validUser=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -13,6 +13,26 @@ export function telegramMembership(member:any):"joined"|"left"|"unknown"{
  if(["creator","administrator","member"].includes(member?.status)||member?.status==="restricted"&&member.is_member===true)return "joined";
  if(["left","kicked"].includes(member?.status)||member?.status==="restricted"&&member.is_member===false)return "left";
  return "unknown";
+}
+/** Membership lookup is read-only at Telegram; cache only confirmed results.
+ * Preserve newer webhook events and require the same verified bot/channel at write time.
+ */
+export async function refreshGrowthVipMembership(db:D1Database,row:any,token:string,call:typeof growthTelegramCall=growthTelegramCall,clock=seconds){
+ const at=clock(),userId=Number(row.telegram_user_id);
+ if(!Number.isSafeInteger(userId)||userId<=0)return {membership:"unknown" as const,error:"vip_membership_invalid_user",retrySeconds:60};
+ const result=await call(token,"getChatMember",{chat_id:row.vip_chat_id,user_id:userId});
+ const membership=result.ok?telegramMembership(result.result):"unknown";
+ if(membership==="unknown"){
+  const error=result.error_code===429?"vip_membership_rate_limited":result.error_code===400||result.error_code===403?"vip_membership_bot_or_channel_unavailable":"vip_membership_unconfirmed";
+  return {membership,error,retrySeconds:Math.max(60,Math.min(3600,Number(result.parameters?.retry_after)||60))};
+ }
+ await db.prepare(`UPDATE growth_contacts SET vip_membership=?,vip_membership_at=?,updated_at=?
+  WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND vip_membership_at=? AND vip_event_id=? AND vip_membership_at<=?
+  AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id
+   JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+   WHERE g.customer_id=growth_contacts.customer_id AND g.assistant_id=growth_contacts.assistant_id AND g.id=growth_contacts.campaign_id AND g.vip_chat_id=? AND s.verified_bot_id=? AND s.verified_at IS NOT NULL AND g.status IN ('active','paused','draft'))`)
+  .bind(membership==="left"?"not_member":membership,at,clock(),row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,Number(row.vip_membership_at||0),Number(row.vip_event_id||0),at,row.vip_chat_id,row.verified_bot_id).run();
+ return {membership,error:null,retrySeconds:0};
 }
 export function growthTelegramOutcome(response:TelegramResult):"sent"|"retry"|"failed"|"unknown"{
  if(response.ok)return "sent";
@@ -107,6 +127,7 @@ export async function actionMarkup(db:D1Database,row:any,onboarding=false){
 }
 
 export function growthWelcomeChannelMarkup(row:any,markup:any){
+ if(isVipTemplateWelcome(row))return markup;
  const id=String(row.campaign_id||row.id||""),username=String(row.verified_bot_username||"");
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!/^[A-Za-z0-9_]{5,32}$/.test(username))return markup;
  if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Join Free Channel"}]]};

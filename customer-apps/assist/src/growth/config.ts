@@ -1,4 +1,6 @@
+import { applyVipTemplate } from "./template.ts";
 import { handleGrowthAudienceApi } from "./audience.ts";
+import { refreshGrowthVipMembership } from "./acquisition.ts";
 import { handleGrowthStudioUpload } from "./studio.ts";
 import { handleGrowthActivationApi } from "./activation.ts";
 import { handleGrowthVipApi } from "./vip-config.ts";
@@ -11,6 +13,7 @@ type TelegramDeps={
  getToken:(assistantId:string)=>Promise<string|null>;
  register:(assistantId:string,token:string)=>Promise<boolean>;
  media?:R2Bucket;
+ read?:typeof growthTelegramCall;
 };
 export type TelegramResult={ok:boolean;result?:any;description?:string;error_code?:number;parameters?:{retry_after?:number};transportUnknown?:boolean};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
@@ -100,6 +103,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const row=await campaign(db,customerId,path[3]);
  if(!row)return json({error:"campaign_not_found"},404);
  const scope=[customerId,String(row.assistant_id),String(row.id)];
+ if(path.length===5&&path[4]==="vip-template"&&request.method==="POST")return applyVipTemplate(request,db,session,row);
  if(path.length===5&&path[4]==="studio-upload")return handleGrowthStudioUpload(request,db,session,row,{getToken:deps.getToken,read:growthTelegramCall});
  const activation=await handleGrowthActivationApi(request,db,session,row,path,{...deps,verify:verifyGrowthChannels});if(activation)return activation;
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
@@ -144,6 +148,35 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
   return json({campaign:row,content:content.results??[],actions:actions.results??[]});
+ }
+ // These controls are portal-only. No additional customer-facing consent or Start prompt.
+ if(path[4]==="contacts"&&validId(path[5])&&path.length===7&&path[6]==="refresh-vip"&&request.method==="POST"){
+  if(!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
+  const contact=await db.prepare(`SELECT ct.id AS contact_id,ct.customer_id,ct.assistant_id,ct.campaign_id,ct.telegram_user_id,ct.vip_membership_at,ct.vip_event_id,g.vip_chat_id,s.verified_bot_id
+   FROM growth_contacts ct JOIN growth_campaigns g ON g.id=ct.campaign_id AND g.customer_id=ct.customer_id AND g.assistant_id=ct.assistant_id
+   JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
+   JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+   WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id=? AND g.status IN ('draft','paused','active') AND s.verified_at IS NOT NULL`).bind(...scope,path[5]).first<any>();
+  if(!contact)return json({error:"growth_contact_or_channel_unverified"},409);
+  const token=await deps.getToken(contact.assistant_id);if(!token)return json({error:"growth_bot_unavailable"},409);
+  const result=await refreshGrowthVipMembership(db,contact,token,deps.read??growthTelegramCall);
+  if(result.error)return json({error:result.error,retryAfter:result.retrySeconds},result.error==="vip_membership_rate_limited"?429:409);
+  const fresh=await db.prepare("SELECT vip_membership,vip_membership_at FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,path[5]).first();
+  return fresh?json({ok:true,...fresh}):json({error:"growth_contact_not_found"},404);
+ }
+ if(path[4]==="contacts"&&validId(path[5])&&path.length===7&&path[6]==="website-qualified"&&request.method==="POST"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if(!await growthEnabled(db,customerId,String(row.assistant_id)))return json({error:"growth_not_enabled"},403);
+  if((await request.json<any>().catch(()=>null))?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const at=now();
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_contacts SET consent_state='granted',consent_source='website_acquisition_owner_confirmed',consent_at=?,updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND consent_state='unknown' AND reachability<>'blocked'
+    AND NOT EXISTS(SELECT 1 FROM growth_deleted_contact_withdrawals w WHERE w.customer_id=growth_contacts.customer_id AND w.assistant_id=growth_contacts.assistant_id AND w.telegram_user_id=growth_contacts.telegram_user_id)
+    AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_contacts.campaign_id AND g.customer_id=growth_contacts.customer_id AND g.assistant_id=growth_contacts.assistant_id AND g.status IN ('active','paused','draft'))`).bind(at,at,...scope,path[5]),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.contact.website_qualified','growth_contact',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,path[5],at)
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_contact_not_qualifiable"},409);
  }
  if(path[4]==="contacts"&&validId(path[5])&&path.length===6&&request.method==="DELETE"){
   if(session.role!=="owner")return json({error:"owner_required"},403);

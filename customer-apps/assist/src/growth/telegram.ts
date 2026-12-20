@@ -78,15 +78,16 @@ export function growthDeliveryEligible(input: {
   campaignActive: boolean;
   paused: boolean;
   consent: "unknown" | "granted" | "withdrawn";
+  upstreamQualified?: boolean;
   reachability: GrowthReachability;
   privateChatId: string | null;
   vipMembership: "unknown" | "requested" | "joined" | "left" | "not_member";
   verification: "none" | "pending" | "granted" | "rejected";
   audience: GrowthAudience;
 }): boolean {
-  if (!input.campaignActive || input.paused || input.consent !== "granted" ||
+  if (!input.campaignActive || input.paused || (input.consent === "withdrawn" || (input.consent !== "granted" && !input.upstreamQualified)) ||
       input.reachability !== "eligible" || !input.privateChatId) return false;
-  if (input.verification === "pending") return false;
+  if (input.audience !== "all" && input.verification === "pending") return false;
   if (input.audience === "vip") return input.vipMembership === "joined";
   if (input.audience === "non_vip") return input.verification !== "granted" &&
     ["not_member","left","requested"].includes(input.vipMembership);
@@ -107,4 +108,9 @@ export function growthTelegramPayload(chatId: string, content: GrowthContent, ma
   if (!content.fileId || content.text.length > 1024) throw new Error("invalid_growth_media");
   return {method:content.kind === "photo" ? "sendPhoto" : "sendVideo",body:{...base,
     [content.kind]:content.fileId,caption:content.text,...(content.entities ? {caption_entities:content.entities} : {})}};
+}
+
+/** Only campaigns whose configured welcome uses the VIP template namespace suppress legacy navigation. */
+export function isVipTemplateWelcome(row:{welcome_action_keys_json?:unknown}):boolean {
+ try {const keys=JSON.parse(String(row.welcome_action_keys_json??"[]"));return Array.isArray(keys)&&keys.length===3&&typeof keys[0]==="string"&&/^tplvip_[a-f0-9]{32}$/.test(keys[0])&&keys[1]==="tplinfo_"+keys[0].slice(7)&&keys[2]==="tplreviews_"+keys[0].slice(7)}catch{return false}
 }
