@@ -269,3 +269,20 @@ test("a reverified replacement bot cannot inherit an already loaded token during
  assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
  db.close();
 });
+
+test("delivery diagnostics distinguish no recipients from sent broadcasts and show actual enrollment",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_contacts SET consent_state='unknown'; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1,'scheduled',1)");
+ const deps={now:()=>1000,getToken:async()=>"test",canDeliver:async()=>true,call:async()=>({ok:true,result:{message_id:3}})};
+ await processGrowthDeliveries(adapter,deps);
+ const session={customerId:"c",userId:"owner",role:"owner"},row={customer_id:"c",assistant_id:"a",id:"g",status:"active"};
+ const summary=async()=>await (await handleGrowthScheduleApi(new Request("https://example.test/delivery-summary"),adapter,session,row,["api","growth","campaigns","g","delivery-summary"])).json();
+ const empty=await summary();assert.equal(empty.audience.reachable,1);assert.equal(empty.audience.updates_not_enabled,1);assert.equal(empty.audience.eligible,0);
+ assert.equal(empty.broadcasts[0].status,"completed");assert.equal(empty.broadcasts[0].recipients,0);assert.equal(empty.broadcasts[0].sent,0);
+ db.exec("UPDATE growth_contacts SET consent_state='granted'; UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b2','c','a','g','content','all',1,'scheduled',2)");
+ await enrollGrowthContact(adapter,scope,"welcome",1,1000);
+ await processGrowthDeliveries(adapter,deps);
+ const data=await summary();assert.equal(data.audience.eligible,1);assert.equal(data.settings.auto_sequence_key,"welcome");assert.equal(data.enrollments[0].count,1);
+ assert.equal(data.broadcasts[0].recipients,1);assert.equal(data.broadcasts[0].sent,1);
+ db.close();
+});
