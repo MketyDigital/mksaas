@@ -17,7 +17,7 @@ async function fixture(){
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql","0080_growth_upstream_qualification.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -408,3 +408,15 @@ test("paused sequence edits replace steps atomically without allocating another 
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,0);
  db.close();
 });
+
+ test("upstream campaign accepts unknown status without changing it; withdrawn and temporary remain excluded",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_campaign_settings SET external_consent_enabled=1,consent_attested_at=1,auto_sequence_key='welcome',auto_sequence_version=1; UPDATE growth_contacts SET consent_state='unknown'; INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,created_at,updated_at) VALUES ('stopped','c','a','g','457','457','eligible','withdrawn',1,1),('temporary','c','a','g','458',NULL,'temporary','unknown',1,1);");
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_enrollments").get().n,1);
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1000,'scheduled',1)");
+ const deps={now:()=>1000,getToken:async()=> "token",canDeliver:async()=>true,call:async(_t,m,body)=>{if(m==='sendMessage')calls.push(body.chat_id);return {ok:true,result:m==='getChatMember'?{status:'left'}:{message_id:9}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual(calls,['456']);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts WHERE id='ct'").get().consent_state,'unknown');
+ db.close();
+ });
