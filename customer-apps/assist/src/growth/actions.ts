@@ -2,7 +2,7 @@ import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { growthProofCommand, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -49,7 +49,7 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
  if(/^\/subscribe(?:\s+[A-Za-z0-9_-]{1,48})?$/i.test(text)||["Get campaign updates","Join Free Channel + updates","Join Free Channel","/start"].includes(text)||isGrowthOptOut(text)){
   return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=?) LIMIT 1").bind(customerId,assistantId,userId).first());
  }
- if(Array.isArray(message.photo)&&message.photo.length||/^\/(?:verify|cancelvip)(?:\s|$)/i.test(text)){
+ if(Array.isArray(message.photo)&&message.photo.length||growthProofCommand(text)||/^\/(?:verify|cancelvip)(?:\s|$)/i.test(text)){
   return Boolean(await db.prepare(`SELECT 1 FROM growth_vip_applications app JOIN growth_contacts ct ON ct.id=app.contact_id AND ct.customer_id=app.customer_id AND ct.assistant_id=app.assistant_id AND ct.campaign_id=app.campaign_id
    WHERE app.customer_id=? AND app.assistant_id=? AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review') AND app.expires_at>? LIMIT 1`).bind(customerId,assistantId,userId,chatId,now()).first());
  }
@@ -144,7 +144,16 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const options=keys.map(key=>({key,label:String(list.results?.find(x=>x.action_key===key)?.label||"")}));
    if(options.every(x=>x.label))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:growthActionMarkup("reply",row.verified_bot_username,options)});
     // Chat-scoped commands leave other users and other campaigns' menus untouched.
-    if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));await call(deps.token,"setMyCommands",{scope:{type:"chat",chat_id:Number(chatId)},commands:[{command:"admin",description:"Contact Admin"}]})}catch{}}
+    try{
+     const scope={type:"chat",chat_id:Number(chatId)},commands=[{command:"proof",description:"Submit Verification Proof"}];
+     if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));commands.push({command:"admin",description:"Contact Admin"})}catch{}}
+     const scoped=await call(deps.token,"getMyCommands",{scope});
+     const defaults=scoped.ok&&Array.isArray(scoped.result)&&scoped.result.length?scoped:await call(deps.token,"getMyCommands",{});
+     if(defaults.ok&&Array.isArray(defaults.result)){
+      const retained=defaults.result.filter((x:any)=>x?.command!=="proof"&&x?.command!=="admin");
+      if(retained.length+commands.length<=100)await call(deps.token,"setMyCommands",{scope,commands:[...commands,...retained]});
+     }
+    }catch{}
   }
   if(row.kind==="menu"){
    const keys=config.actionKeys;
@@ -161,7 +170,9 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content)throw new Error("content_unavailable");
-   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,mainMenuButton(row)?{inline_keyboard:[[mainMenuButton(row)]]}:undefined));
+   const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
+   const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
+   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined));
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
    payload=growthTelegramPayload(chatId,{kind:"text",text:"Use the link below to open the team’s Telegram conversation."},{inline_keyboard:[[{text:row.label,url}]]});

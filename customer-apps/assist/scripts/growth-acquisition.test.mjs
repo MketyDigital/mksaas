@@ -478,3 +478,19 @@ test("VIP template suppresses only extra navigation for its own three-action key
  assert.ok(initial.inline_keyboard.every(x=>x[0].url.includes("?start=")));
  assert.equal(growthWelcomeChannelMarkup({...row,welcome_action_keys_json:"[]"},growthActionMarkup("reply","ExampleBot",actions)).keyboard.length,4);
 });
+
+test("template resource links stay behind the Start action and support external HTTPS destinations",async()=>{
+ const {normalizeGrowthResourceLink,growthActionMarkup,growthStartAction,growthTelegramPayload}=await import("../src/growth/telegram.ts");
+ const key="tplreviews_"+"a".repeat(32),action={key,label:"Testimonials / Reviews"};
+ const link=normalizeGrowthResourceLink("https://t.me/example_reviews/123","View reviews");
+ assert.equal(link.url,"https://t.me/example_reviews/123");
+ const welcome=growthActionMarkup("deep_link","ExampleBot",[action]);
+ assert.equal(welcome.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=g_"+key);
+ assert.equal(growthStartAction("/start g_"+key),key);
+ const payload=growthTelegramPayload("123",{kind:"text",text:"Read reviews"},{inline_keyboard:[[{text:link.label,url:link.url}]]});
+ assert.deepEqual(payload.body.reply_markup.inline_keyboard,[[{text:"View reviews",url:"https://t.me/example_reviews/123"}]]);
+ assert.equal(normalizeGrowthResourceLink("https://example.com/watch?v=abc","Watch").url,"https://example.com/watch?v=abc");
+ for(const bad of ["javascript:alert(1)","http://example.com","https://user:password@example.com","https://example.com/a b"])assert.throws(()=>normalizeGrowthResourceLink(bad,"Open"));
+ assert.throws(()=>normalizeGrowthResourceLink("https://example.com",""));
+ assert.equal(normalizeGrowthResourceLink("",""),undefined);
+});

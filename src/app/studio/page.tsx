@@ -12,6 +12,6 @@ export default async function StudioPortalPage() {
   if (requestHeaders.get('host')?.toLowerCase() !== 'studio.mkety.com' ||
     process.env.MKETY_STUDIO_PORTAL_ENABLED !== 'true' || process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true') notFound();
   const briefsEnabled = process.env.MKETY_STUDIO_BRIEFS_ENABLED === 'true';
-  const salesEmail = briefsEnabled ? (await getPublishedPublicChrome()).settings.salesEmail : '';
+  const salesEmail = briefsEnabled ? ((await getPublishedPublicChrome()).settings.salesEmail ?? '') : '';
   return <StudioPortalClient briefsEnabled={briefsEnabled} salesEmail={salesEmail} />;
 }

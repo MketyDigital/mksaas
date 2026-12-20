@@ -80,3 +80,5 @@ PR #478 merged as `faa1b7c61a1979e03d9ba07a9597586620bbfc88`; the apex response 
 P2.01: Saved-chat metered project tools, independently gated Azure Speech read-aloud/dictation, versioned route registry, microphone/file preparation, Ops controls and receipt recovery pushed; exact-head acceptance pending. P2.02: upload and portal batch 3adfbb90 passed full CI and portable/candidate workflows; Content DB cancelled. Agreement-bound job projection and intake remain open.
 
 P2.02: Reviewed contract-bound job status (migration 0071) and private production brief intake (0072), public email draft, bounded duplicate-safe intake and explicit Ops review controls pushed. No anonymous job creation or paid dispatch. P2.01/P2.02 implementation slices await exact-head verification; voice limited to narrow supported Speech profiles. Prior voice lint failure fixed by exact audio transcript; no global lint change.
+
+Combined Phase 2 regression 9cf966f1: 1751 tests passed, one skipped; lint and actual PostgreSQL passed. Optional sales email type-check corrected; final exact-head CI/portable/candidate acceptance pending.
