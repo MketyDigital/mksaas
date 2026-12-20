@@ -286,3 +286,17 @@ test("delivery diagnostics distinguish no recipients from sent broadcasts and sh
  assert.equal(data.broadcasts[0].recipients,1);assert.equal(data.broadcasts[0].sent,1);
  db.close();
 });
+
+test("automatic conversion sequences end for VIP contacts while separate broadcasts still reach them",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1; UPDATE growth_steps SET audience='all'; UPDATE growth_contacts SET vip_membership='joined',vip_membership_at=1000;");
+ assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,1000),true);
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1000,'scheduled',1)");
+ const deps={now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:9}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(db.prepare("SELECT status FROM growth_enrollments").get().status,"converted");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries WHERE enrollment_id IS NOT NULL").get().status,"suppressed");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries WHERE broadcast_id='b'").get().status,"sent");
+ assert.equal(calls.filter(x=>x[0]==="sendMessage").length,1);
+ db.close();
+});
