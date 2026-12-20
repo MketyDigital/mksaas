@@ -1,0 +1,72 @@
+import { and, eq, like, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
+import type { Database } from '@/shared/db';
+import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, tenantMemberships } from '@/shared/db/schema';
+import { CLIENT_UPLOAD_KEY_PREFIX } from '@/shared/infrastructure/private-artifact-content';
+import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
+
+import { productTerms, studioContractRole } from './terms';
+
+const id = z.uuid();
+const uploadInput = z.strictObject({
+  contractId: id, engagementId: id, projectId: id, operationKey: id,
+  byteLength: z.number().int().min(1).max(8000000), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac']),
+});
+export const studioUploadPrefix = (contractId: string) => CLIENT_UPLOAD_KEY_PREFIX + 'studio-' + id.parse(contractId) + '-';
+
+type DbRead = Pick<Database, 'select'>;
+export async function readStudioUploadUsage(database: DbRead, tenantId: string, contractId: string) {
+  const [usage] = await database.select({
+    bytes: sql<string>`coalesce(sum(${privateArtifactRevisions.byteLength}), 0)::text`,
+    files: sql<string>`count(*)::text`,
+  }).from(privateArtifactRevisions).where(and(eq(privateArtifactRevisions.tenantId, tenantId),
+    eq(privateArtifactRevisions.product, 'studio'), like(privateArtifactRevisions.idempotencyKey, studioUploadPrefix(contractId) + '%')));
+  return usage!;
+}
+
+/** One agreement-version volume allowance, not a global spend cap. Use the
+ * existing immutable revision index as a pessimistic claim ledger. Pending
+ * and retired revisions count; a retry with identical bytes reuses its claim.
+ * No storage access until the transaction commits. */
+export function reserveStudioUpload(database: Database, userId: string, raw: unknown, signal: AbortSignal, now = new Date()) {
+  const input = uploadInput.parse(raw);
+  signal.throwIfAborted();
+  return database.transaction(async (tx) => {
+    const [engagement] = await tx.select().from(productEngagements)
+      .where(and(eq(productEngagements.id, input.engagementId), eq(productEngagements.productKey, 'studio'))).for('update');
+    if (!engagement) throw new Error('Upload unavailable.');
+    const [agreement] = await tx.select().from(productContracts).where(and(eq(productContracts.id, input.contractId),
+      eq(productContracts.engagementId, engagement.id)));
+    const seats = await tx.select({ subject: externalIdentities.subject }).from(externalIdentities)
+      .innerJoin(tenantMemberships, and(eq(tenantMemberships.userId, userId), eq(tenantMemberships.tenantId, engagement.tenantId)))
+      .where(and(eq(externalIdentities.userId, userId), eq(externalIdentities.provider, 'zitadel'))).limit(2);
+    const [project] = await tx.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.id, input.projectId), eq(projects.tenantId, engagement.tenantId)));
+    if (!agreement || agreement.status !== 'active' || !agreement.acceptedAt || !agreement.provisionedAt ||
+      agreement.startsAt > now || agreement.endsAt <= now || seats.length !== 1 || !project) throw new Error('Upload unavailable.');
+    const terms = productTerms.parse(agreement.terms);
+    const allowance = terms.studioUploads;
+    if (!allowance || !studioContractRole(terms, seats[0]!.subject) || !terms.studioProjectIds?.includes(project.id) ||
+      !terms.capabilities.includes('media-upload') || input.byteLength > allowance.maxFileBytes) throw new Error('Upload unavailable.');
+    const key = 'studio-' + agreement.id + '-' + createHash('sha256').update(JSON.stringify([userId, input.operationKey])).digest('hex');
+    const indexedKey = CLIENT_UPLOAD_KEY_PREFIX + key;
+    const scope = { product: 'studio' as const, tenantId: engagement.tenantId, projectId: project.id };
+    const [prior] = await tx.select().from(privateArtifactRevisions).where(and(eq(privateArtifactRevisions.tenantId, scope.tenantId),
+      eq(privateArtifactRevisions.product, 'studio'), eq(privateArtifactRevisions.idempotencyKey, indexedKey)));
+    if (prior) {
+      if (prior.projectId !== project.id || prior.retiredAt || prior.storage !== 'azure-blob' ||
+        prior.byteLength !== input.byteLength || prior.sha256 !== input.sha256 || prior.contentType !== input.contentType) throw new Error('Upload operation conflict.');
+    } else {
+      const usage = await readStudioUploadUsage(tx, scope.tenantId, agreement.id);
+      if (BigInt(usage.bytes) + BigInt(input.byteLength) > BigInt(allowance.totalBytes) ||
+        BigInt(usage.files) + 1n > BigInt(allowance.maxFiles)) throw new Error('Upload allowance exhausted.');
+    }
+    const metadata = { storage: 'azure-blob' as const, byteLength: input.byteLength, sha256: input.sha256, contentType: input.contentType };
+    const artifact = await createPostgresArtifactIndex(tx).reserveOutput({ ...scope, idempotencyKey: indexedKey }, metadata, signal);
+    return { scope, contract: { productKey: 'studio' as const, tenantId: scope.tenantId, engagementId: engagement.id },
+      contractId: agreement.id, rateVersion: terms.rateVersion, key, metadata, artifactId: artifact.revision.artifactId };
+  });
+}

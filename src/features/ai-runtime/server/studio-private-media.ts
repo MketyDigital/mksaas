@@ -33,6 +33,7 @@ export function createStudioPrivateMedia(database: Database, fetcher: typeof fet
   return {
     media: capabilities.media,
     content: capabilities.content,
+    uploads: capabilities.uploads,
     transcription: capabilities.transcription,
     /** Read-only preflight before paid generation. A private reachable container
      * is necessary but not proof of write RBAC; real write acceptance is P6.00.

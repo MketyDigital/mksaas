@@ -10,6 +10,8 @@ export const productTerms = z.strictObject({
   signatorySubject: z.string().min(1).max(255),
   memberSubjects: z.array(z.string().min(1).max(255)).max(250).optional(),
   studioProjectIds: z.array(z.uuid()).min(1).max(100).optional(),
+  studioUploads: z.strictObject({ totalBytes: minor.refine((value) => value !== '0'), maxFiles: z.number().int().min(1).max(1000000),
+    maxFileBytes: z.number().int().min(1).max(8000000) }).optional(),
   startsAt: z.iso.datetime(),
   endsAt: z.iso.datetime(),
   currency: z.enum(['USD', 'NGN']),
@@ -28,6 +30,10 @@ export const productTerms = z.strictObject({
   const amounts = [terms.commitmentMinor, terms.minimumFundingMinor, terms.serviceFeeMinor, terms.spendingLimitMinor];
   if (amounts.some((amount) => !/^(0|[1-9][0-9]{0,15})$/.test(amount))) return;
   const [commitment, minimum, fee, spend] = amounts.map(BigInt);
+  if (terms.studioUploads && (!terms.studioProjectIds?.length || !terms.capabilities.includes('media-upload') ||
+    BigInt(terms.studioUploads.totalBytes) < BigInt(terms.studioUploads.maxFileBytes))) {
+    context.addIssue({ code: 'custom', message: 'Invalid Studio upload allowance.' });
+  }
   const providerLimit = terms.providerCostLimitUsdMicros;
   if (providerLimit !== undefined && /^(0|[1-9][0-9]{0,15})$/.test(providerLimit) &&
       (terms.currency !== 'USD' || BigInt(providerLimit) > (commitment - fee) * 10_000n)) {
@@ -60,7 +66,7 @@ export function studioContractRole(terms: z.infer<typeof productTerms>, subject:
 export function customerProductTerms(terms: z.infer<typeof productTerms>) {
   return {
     legalVersion: terms.legalVersion, parties: terms.parties, signatorySubject: terms.signatorySubject,
-    memberSubjects: terms.memberSubjects, studioProjectIds: terms.studioProjectIds,
+    memberSubjects: terms.memberSubjects, studioProjectIds: terms.studioProjectIds, studioUploads: terms.studioUploads,
     startsAt: terms.startsAt, endsAt: terms.endsAt,
     currency: terms.currency, commitmentMinor: terms.commitmentMinor, minimumFundingMinor: terms.minimumFundingMinor,
     serviceFeeMinor: terms.serviceFeeMinor, spendingLimitMinor: terms.spendingLimitMinor,

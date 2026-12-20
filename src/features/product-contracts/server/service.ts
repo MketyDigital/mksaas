@@ -71,6 +71,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
     },
     async draft(scope: ContractScope, actor: string, input: unknown) {
       const { terms, hash } = normalizeProductTerms(input);
+      if (scope.productKey !== 'studio' && terms.studioUploads) throw new Error('Studio upload allowance is product-specific.');
       return database.transaction(async (tx) => {
         const engagement = await lock(tx, scope);
         let planId = engagement.billingPlanId;

@@ -6,6 +6,7 @@ import {
   studioArtifactRights, tenantMemberships, tenants,
 } from '@/shared/db/schema';
 
+import { readStudioUploadUsage } from './studio-upload-admission';
 import { productTerms, studioContractRole } from './terms';
 
 /** Read-only customer projection. A Studio-session user must have one
@@ -69,7 +70,10 @@ export async function readStudioPortal(database: Database, userId: string, contr
   const activity = await database.select({ id: productContractUsage.id, capability: productContractUsage.capability,
     status: productContractUsage.status }).from(productContractUsage)
     .where(eq(productContractUsage.contractId, row.contract.id)).orderBy(desc(productContractUsage.id)).limit(100);
-  return { agreement, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
+  const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
+    ...row.terms.studioUploads, used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
+  } : null;
+  return { agreement, uploadAllowance, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
       ['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType),

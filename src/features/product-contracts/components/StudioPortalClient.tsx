@@ -4,8 +4,9 @@ import { useRef, useState } from 'react';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
-type Detail = { agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
-type Terms = { parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
+type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
+type Detail = { uploadsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
 export function StudioPortalClient() {
@@ -18,6 +19,9 @@ export function StudioPortalClient() {
   const [message, setMessage] = useState('');
   const [truncated, setTruncated] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [uploadProject, setUploadProject] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const uploadRetry = useRef<{ file: File; projectId: string; contractId: string; key: string } | null>(null);
   const lock = useRef(false);
 
   async function exclusive(work: () => Promise<void>) {
@@ -40,7 +44,7 @@ export function StudioPortalClient() {
     return { engagementId: agreement.engagementId, contractId: agreement.contractId };
   }
   async function open(agreement: Agreement) {
-    setDetail(null); setContract(null); setFunding(''); setReviewed(false);
+    setDetail(null); setContract(null); setFunding(''); setReviewed(false); setUploadProject(''); setFile(null); uploadRetry.current = null;
     const response = await fetch('/api/studio/portal?contractId=' + encodeURIComponent(agreement.contractId), { cache: 'no-store' });
     if (!response.ok) throw new Error('Agreement unavailable');
     const result = await response.json() as Detail;
@@ -49,7 +53,7 @@ export function StudioPortalClient() {
       if (!offer.ok) throw new Error('Contract unavailable');
       setContract(await offer.json() as Contract);
     }
-    setDetail(result);
+    setDetail(result); setUploadProject(result.projects[0]?.id ?? '');
   }
   async function respond(operation: 'accept' | 'reject') {
     if (!detail || !contract?.termsHash || !reviewed) return;
@@ -86,6 +90,25 @@ export function StudioPortalClient() {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
   }
+  async function upload() {
+    if (!detail?.uploadsEnabled || !detail.uploadAllowance || !file || !uploadProject) return;
+    const agreement = detail.agreement;
+    const selectedFile = file;
+    await exclusive(async () => {
+      if (selectedFile.size < 1 || selectedFile.size > detail.uploadAllowance!.maxFileBytes) throw new Error('File size');
+      const prior = uploadRetry.current;
+      const key = prior?.file === selectedFile && prior.projectId === uploadProject && prior.contractId === agreement.contractId ? prior.key : crypto.randomUUID();
+      uploadRetry.current = { file: selectedFile, projectId: uploadProject, contractId: agreement.contractId, key };
+      const response = await fetch('/api/studio/uploads', { method: 'POST', headers: {
+        'Content-Type': selectedFile.type, 'x-studio-contract': agreement.contractId, 'x-studio-engagement': agreement.engagementId,
+        'x-studio-project': uploadProject, 'x-studio-upload-key': key,
+      }, body: selectedFile });
+      if (!response.ok) throw new Error('Upload unavailable');
+      const receipt = await response.json() as { artifactId: string };
+      uploadRetry.current = null; await open(agreement);
+      setMessage('Upload verified. Artifact ' + receipt.artifactId + ' awaits rights review before use.');
+    });
+  }
   const terms = contract?.terms;
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 p-6 md:p-10">
@@ -117,7 +140,7 @@ export function StudioPortalClient() {
         {terms ? <div className="space-y-3">
           <h3 className="font-semibold">Agreement terms</h3>
           <dl className="grid gap-2 text-sm sm:grid-cols-2">
-            {Object.entries(terms).map(([key, value]) => <div key={key} className="break-words rounded border p-2"><dt className="font-medium">{key}</dt><dd className="whitespace-pre-wrap">{Array.isArray(value) ? value.join(', ') : value}</dd></div>)}
+            {Object.entries(terms).map(([key, value]) => <div key={key} className="break-words rounded border p-2"><dt className="font-medium">{key}</dt><dd className="whitespace-pre-wrap">{Array.isArray(value) ? value.join(', ') : typeof value === 'object' ? JSON.stringify(value) : value}</dd></div>)}
           </dl>
           <p className="break-all text-xs">Terms hash: {contract?.termsHash}</p>
           {contract?.status === 'offered' ? <div className="space-y-2">
@@ -137,7 +160,17 @@ export function StudioPortalClient() {
             {detail.projects.length ? detail.projects.map((project) => <p key={project.id} className="rounded border p-3 text-sm">{project.name}</p>) : <p className="text-sm">No projects have been assigned.</p>}
           </div>
           <div className="space-y-2"><h3 className="font-semibold">Private media library</h3>
-            <p className="text-sm text-muted-foreground">Only reviewed media for this agreement is shown. Customer uploads remain unavailable until a scoped upload allowance is configured.</p>
+            <p className="text-sm text-muted-foreground">Only reviewed media for this agreement is shown. New uploads require a scoped agreement allowance and separate rights review.</p>
+            {detail.uploadAllowance && detail.uploadsEnabled ? <div className="space-y-2 rounded border p-3 text-sm">
+              <p>Upload volume reserved: {detail.uploadAllowance.used.bytes} / {detail.uploadAllowance.totalBytes} bytes · {detail.uploadAllowance.used.files} / {detail.uploadAllowance.maxFiles} files. Pending and retired uploads count for this agreement.</p>
+              <label className="block">Project <select className="rounded border bg-background p-2" disabled={busy} value={uploadProject} onChange={(event) => setUploadProject(event.target.value)}>
+                {detail.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+              </select></label>
+              <label className="block">Private media (PNG, WAV, MP3, FLAC; max {detail.uploadAllowance.maxFileBytes} bytes)
+                <input key={detail.agreement.contractId + ':' + detail.uploadAllowance.used.files} type="file" accept="image/png,audio/wav,audio/mpeg,audio/flac" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+              </label>
+              <button className="rounded border px-3 py-2" disabled={busy || !file || !uploadProject} onClick={() => void upload()}>Upload privately</button>
+            </div> : <p className="text-sm">New uploads are unavailable for this agreement.</p>}
             {detail.media.map((item) => <div key={item.artifactId} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
               <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
               <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>

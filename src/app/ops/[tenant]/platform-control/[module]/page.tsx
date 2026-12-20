@@ -34,6 +34,7 @@ import { getPublishedAppExperience , getPublishedControlCenterModule } from '@/f
 import { PlatformContentDraftForm } from '@/features/platform-content/components/admin/PlatformContentDraftForm';
 import { requirePlatformControlAccess } from '@/features/platform-content/server/authorization';
 import { getEditorialDraft } from '@/features/platform-content/server/editorial-drafts';
+import { StudioAgreementOpsPanel } from '@/features/product-contracts/components/StudioAgreementOpsPanel';
 import { reviewStudioRetirement } from '@/features/product-contracts/server/studio-retirement-operator';
 import { readStudioRetentionOverview } from '@/features/product-contracts/server/studio-retention-overview';
 import { grantManualTenantCredits } from '@/features/usage-credits/server/admin-actions';
@@ -422,6 +423,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
           </CardContent>
         </Card>
       ) : null}
+
+      {isAiOperations && process.env.MKETY_STUDIO_CONTRACT_ADMIN_ENABLED === 'true' ? <StudioAgreementOpsPanel tenant={tenant}/> : null}
 
       {isAiOperations ? (
         <Card>
