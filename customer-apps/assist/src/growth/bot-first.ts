@@ -1,5 +1,5 @@
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeUpdatesMarkup } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
 type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;now?:()=>number};
@@ -46,7 +46,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  let payload;
  try{
   if(!content)throw Error("missing_content");
-  payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},await actionMarkup(db,{...fresh,campaign_id:id}));
+  payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeUpdatesMarkup({...fresh,campaign_id:id,consent_state:current.consent_state},await actionMarkup(db,{...fresh,campaign_id:id})));
  }catch{payload=growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)})}
  const response=await call(deps.token,payload.method,payload.body);
  await db.prepare("UPDATE growth_start_events SET welcome_status=?,updated_at=? WHERE id=? AND welcome_status='processing'").bind(status(response),clock(),claimId).run();

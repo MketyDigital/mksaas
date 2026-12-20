@@ -1904,7 +1904,6 @@ export async function processReplyQueue(batch: any, env: AssistEnv, context?: { 
             customerId: scope.customerId,
             assistantId: scope.assistantId,
             conversationId: scope.conversationId,
-            processImmediately: true,
           }).catch((error) => {
             console.error("follow-up analysis dispatch failed", classifyFollowUpAnalysisFailure({error}));
           });
@@ -2388,6 +2387,10 @@ async function recordFollowUpActivity(env: AssistEnv, input: {
   const activeOpportunityId=recentState?.opportunity_id?String(recentState.opportunity_id):null;
   const pendingCandidate=["pending","processing"].includes(String(recentState?.last_candidate_status||""));
   const failedCandidate = String(recentState?.last_candidate_status || "") === "failed";
+  // Only exact, unambiguous acknowledgements are suppressed. Keep pending/failed
+  // analysis and human activity on the existing path, and keep stale-send guards.
+  if (activeOpportunityId && !pendingCandidate && !failedCandidate && input.role === "user"
+    && /^(?:ok(?:ay)?|thanks?(?: you)?|thank you|noted|👍(?:🏻|🏼|🏽|🏾|🏿)?)[.!\s]*$/iu.test(input.text.trim())) return false;
   if (!activeOpportunityId && !pendingCandidate && !failedCandidate && !mayContainFollowUpSignal(input.text)) return false;
   if (!activeOpportunityId && !pendingCandidate && recentState?.last_candidate_status === "analysed"
     && recentState.last_candidate_error !== "no_follow_up_recommended"
@@ -2424,16 +2427,12 @@ export async function processFollowUpCandidates(env: AssistEnv, scope?: {
   customerId: string;
   assistantId: string;
   conversationId: string;
-  processImmediately?: boolean;
 }): Promise<void> {
   const now = unix();
-  const processImmediately = Boolean(scope?.processImmediately && scope.customerId && scope.assistantId && scope.conversationId);
   const scopeSql = scope ? " AND customer_id=? AND assistant_id=? AND conversation_id=?" : "";
   const scopeBindings = scope ? [scope.customerId, scope.assistantId, scope.conversationId] : [];
-  const candidateStateSql = processImmediately
-    ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
-    : "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
-  const candidateStateBindings = processImmediately ? [now - 300] : [now, now - 300];
+  const candidateStateSql = "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
+  const candidateStateBindings = [now, now - 300];
   // One D1 roundtrip even when the queue is empty; keep individual claims
   // immediately before processing so later candidates do not expire in a batch.
   const [,rows] = await env.DB.batch<any>([
@@ -2450,10 +2449,8 @@ export async function processFollowUpCandidates(env: AssistEnv, scope?: {
     ).bind(...candidateStateBindings,...scopeBindings),
   ]);
   for (const item of rows.results ?? []) {
-    const claimStateSql = processImmediately
-      ? "(status='pending' OR (status='processing' AND claimed_at<? AND attempts<2))"
-      : "((status='pending' AND due_at<=?) OR (status='processing' AND claimed_at<? AND attempts<2))";
-    const claimStateBindings = processImmediately ? [now - 300] : [now, now - 300];
+    const claimStateSql = candidateStateSql;
+    const claimStateBindings = candidateStateBindings;
     const claimed = await env.DB.prepare(
       `UPDATE follow_up_candidates SET status='processing',claimed_at=?,attempts=attempts+1,updated_at=?
        WHERE id=? AND customer_id=? AND assistant_id=? AND ${claimStateSql} RETURNING *`,
@@ -2924,7 +2921,7 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
   const conversationId=String(event?.conversation_id || input.conversationId || "unknown");
   const assistantName=String(event?.assistant_name || input.assistantName || assistantId);
   const reason=String(event?.blocked_reason || input.reason || "owner_action_required");
-  const draft=reason==="delivery_outcome_unknown" ? "" : String(event?.draft_text || event?.opportunity_draft || input.draft || "").slice(0,1200);
+  const draft=reason==="delivery_outcome_unknown" ? "" : String(event ? (event.opportunity_draft || "") : (input.draft || "")).slice(0,1200);
   const sendAvailable=Boolean(eventId)&&Boolean(draft.trim())&&input.allowSend&&reason!=="delivery_outcome_unknown";
   const deliveryStatus=reason==="delivery_outcome_unknown"
     ? "Status: Telegram's delivery result is unknown; do not resend yet."
@@ -3337,7 +3334,7 @@ async function processFollowUpTelegramCallback(env: AssistEnv, deliveryAssistant
   if(token&&callbackQueryId&&validData&&chatId&&telegramUserId){
     event=await env.DB.prepare(
       `SELECT e.id,e.customer_id,e.assistant_id,e.conversation_id,e.opportunity_id,e.status,e.blocked_reason,e.draft_text,
-              o.status AS opportunity_status
+              o.status AS opportunity_status,o.draft_text AS opportunity_draft
        FROM follow_up_events e JOIN conversation_opportunities o
          ON o.id=e.opportunity_id AND o.customer_id=e.customer_id AND o.assistant_id=e.assistant_id
        WHERE e.id=? LIMIT 1`,
@@ -3369,7 +3366,10 @@ async function processFollowUpTelegramCallback(env: AssistEnv, deliveryAssistant
         }
       }
     }
-    if(actor&&event&&String(event.blocked_reason||"")!=="delivery_outcome_unknown"){
+    const privateDraft=String(event?.opportunity_draft||"");
+    const shownDraftMatches=chatType!=="private" || (Boolean(privateDraft.trim()) &&
+      String(callback?.message?.text||"").endsWith("\nPrepared message:\n"+privateDraft));
+    if(actor&&event&&shownDraftMatches&&String(event.blocked_reason||"")!=="delivery_outcome_unknown"){
       const now=unix();
       const authorizationPredicate=chatType==="private"
         ? `AND EXISTS (SELECT 1 FROM customer_users cu JOIN users u ON u.id=cu.user_id
@@ -3388,13 +3388,15 @@ async function processFollowUpTelegramCallback(env: AssistEnv, deliveryAssistant
         : [groupDestinationId,deliveryAssistantId,chatId,groupThreadId,event.assistant_id,actor.user_id,telegramUserId];
       const transitioned=await env.DB.batch([
         env.DB.prepare(
-          `UPDATE follow_up_events SET status='scheduled',trigger_type='owner_now',scheduled_at=?,blocked_reason=NULL,claimed_at=NULL,updated_at=?
+          `UPDATE follow_up_events SET status='scheduled',trigger_type='owner_now',scheduled_at=?,blocked_reason=NULL,claimed_at=NULL,updated_at=?,
+             draft_text=CASE WHEN ?=1 THEN ? ELSE draft_text END
            WHERE id=? AND customer_id=? AND assistant_id=? AND status='owner_action_required'
              AND COALESCE(blocked_reason,'')!='delivery_outcome_unknown'
              AND EXISTS (SELECT 1 FROM conversation_opportunities o WHERE o.id=follow_up_events.opportunity_id
-               AND o.customer_id=follow_up_events.customer_id AND o.assistant_id=follow_up_events.assistant_id AND o.status='owner_action_required')
+               AND o.customer_id=follow_up_events.customer_id AND o.assistant_id=follow_up_events.assistant_id AND o.status='owner_action_required'
+               AND (?=0 OR o.draft_text=?))
              ${authorizationPredicate}`,
-        ).bind(now,now,event.id,event.customer_id,event.assistant_id,...authorizationBindings),
+        ).bind(now,now,chatType==="private"?1:0,privateDraft,event.id,event.customer_id,event.assistant_id,chatType==="private"?1:0,privateDraft,...authorizationBindings),
         env.DB.prepare(
           `UPDATE conversation_opportunities SET status='scheduled',next_action_at=?,blocked_reason=NULL,updated_at=?
            WHERE id=? AND customer_id=? AND assistant_id=? AND status='owner_action_required' AND changes()>0
@@ -3420,7 +3422,7 @@ async function processFollowUpTelegramCallback(env: AssistEnv, deliveryAssistant
           const updatedText=`${original}\n\n${responseText}`.slice(0,4090);
           let markup:any=null;
           const isPrivate=chatType==="private";
-          const draft=String(event.draft_text||"");
+          const draft=chatType==="private"?privateDraft:String(event.draft_text||"");
           const canKeepCopy=isPrivate&&latest?.status!=="sent"&&latest?.status!=="superseded"
             &&latest?.blocked_reason!=="delivery_outcome_unknown"&&draft&&Array.from(draft).length<=256;
           if(canKeepCopy) markup={inline_keyboard:[[{text:"Copy draft",copy_text:{text:draft}}]]};

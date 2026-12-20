@@ -1106,7 +1106,7 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     const customer = await env.DB.prepare("SELECT * FROM customers WHERE id=? LIMIT 1").bind(customerId).first();
     if (!customer) return json({ error: "customer_not_found" }, 404);
     const commercial = await env.DB.prepare("SELECT * FROM commercial_policy WHERE customer_id=?").bind(customerId).first();
-    const features = await env.DB.prepare("SELECT * FROM feature_policy WHERE customer_id=?").bind(customerId).first();
+    const features = await env.DB.prepare("SELECT fp.*,(SELECT COUNT(*) FROM growth_assistant_policies p WHERE p.customer_id=fp.customer_id AND p.enabled=1) AS growth_enabled_count FROM feature_policy fp WHERE fp.customer_id=?").bind(customerId).first();
     const credits = await env.DB.prepare("SELECT * FROM credit_accounts WHERE customer_id=?").bind(customerId).first();
     const domains = await env.DB.prepare("SELECT hostname,kind,is_primary,status,ssl_status,validation_json,verified_at FROM customer_domains WHERE customer_id=? ORDER BY is_primary DESC,created_at ASC").bind(customerId).all();
     const members = await env.DB.prepare(

@@ -55,3 +55,9 @@ Official references: https://core.telegram.org/bots/api#chatjoinrequest ; https:
 
 ### General invitation compatibility
 General acquisition can use an existing owner-created join-request link or an Assist-generated link. Owner attestation is required for the former because another admin's invite settings are not verifiable via this bot. Verify live before promotion. Upstream consent auto-recording remains limited to the dedicated, verified bot-created general link with affirmative-consent attestation; other contacts need recorded evidence or an explicit subscribe command. VIP automated invite fulfillment always requires the verified bot-created protected link.
+
+### Operator Growth assistant allocation (0078)
+Operator sets an integer 1–1000 maximum Growth-enabled assistants per workspace (default 1, preexisting usage grandfathered). This is independent of ordinary assistant limits and campaign count. Owners enable or disable individual assistants; D1 triggers enforce capacity on writes, and lowering below active allocation is rejected unless revoking entitlement. No extra quota queries on messaging paths. Configuration pages report used/max slots.
+
+### Upstream consent and Studio uploads
+For dedicated ad funnels, the owner confirms prior explicit consent once against the bot-managed general request link; no customer subscription command is required after a matching join request. Unknown consent remains excluded, and a genuine private interaction is still necessary. Direct studio upload is owner/admin scoped, requires verified private channel post permission, accepts bounded single photo/video/text, and stores only reusable Telegram metadata. Albums require separate grouped-media support.

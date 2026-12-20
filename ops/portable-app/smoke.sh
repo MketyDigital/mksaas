@@ -4,7 +4,7 @@
 set -eu
 image="${1:-mkety-portable-app:smoke}"
 previous="${2:-}"
-suffix="$"
+suffix="$$"
 network="mkety-oci-smoke-$suffix"
 db="mkety-oci-db-$suffix"
 app="mkety-oci-app-$suffix"
