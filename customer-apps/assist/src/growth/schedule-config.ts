@@ -55,19 +55,22 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
    return json({broadcasts:data.results??[]});
   }
   const [data,audience,enrollments,broadcasts,settings]=await Promise.all([
-   db.prepare("SELECT id,status,audience,due_at,telegram_message_id,last_error,updated_at,broadcast_id,enrollment_id FROM growth_deliveries WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all(),
+   db.prepare("SELECT d.id,d.status,d.audience,d.due_at,d.telegram_message_id,d.last_error,d.updated_at,d.broadcast_id,d.enrollment_id,d.attempts,ct.first_name,ct.telegram_user_id FROM growth_deliveries d JOIN growth_contacts ct ON ct.customer_id=d.customer_id AND ct.assistant_id=d.assistant_id AND ct.campaign_id=d.campaign_id AND ct.id=d.contact_id WHERE d.customer_id=? AND d.assistant_id=? AND d.campaign_id=? ORDER BY d.updated_at DESC,d.id LIMIT 100").bind(...scope).all(),
    db.prepare(`SELECT COUNT(*) AS captured,COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL),0) AS reachable,
     COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted'),0) AS eligible,
     COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown'),0) AS updates_not_enabled,
-    COALESCE(SUM(consent_state='withdrawn'),0) AS stopped,COALESCE(SUM(reachability='blocked'),0) AS blocked
-    FROM (SELECT reachability,private_chat_id,consent_state FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first(),
+    COALESCE(SUM(consent_state='withdrawn'),0) AS stopped,COALESCE(SUM(reachability='blocked'),0) AS blocked,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted' AND vip_membership='unknown'),0) AS eligible_vip_unknown,
+    COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='granted' AND vip_membership IN ('left','not_member','requested')),0) AS eligible_non_vip
+    FROM (SELECT reachability,private_chat_id,consent_state,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first(),
    db.prepare(`SELECT sequence_key,version,status,COUNT(*) AS count,MIN(CASE WHEN status='active' THEN next_due_at END) AS next_due_at
     FROM (SELECT sequence_key,version,status,next_due_at FROM growth_enrollments WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)
     GROUP BY sequence_key,version,status`).bind(...scope).all(),
    db.prepare(`SELECT b.id,b.status,b.expanded_at,
      (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id) AS recipients,
      (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id AND d.status='sent') AS sent,
-     (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id AND d.status IN ('failed','suppressed','unknown')) AS unsuccessful
+     (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id AND d.status IN ('failed','suppressed','unknown')) AS unsuccessful,
+     (SELECT COUNT(*) FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.customer_id=b.customer_id AND d.assistant_id=b.assistant_id AND d.campaign_id=b.campaign_id AND d.status IN ('scheduled','processing')) AS pending
     FROM growth_broadcasts b WHERE b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? ORDER BY b.created_at DESC LIMIT 50`).bind(...scope).all(),
    db.prepare("SELECT auto_sequence_key,auto_sequence_version FROM growth_campaign_settings WHERE customer_id=? AND assistant_id=? AND campaign_id=?").bind(...scope).first()
   ]);
