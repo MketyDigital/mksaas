@@ -350,7 +350,7 @@ test("paused campaign content is editable in place and confirmed hard deletion i
  INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,updated_at) VALUES ('other','c','a',1);
  INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('other-content','c','a','other','text','Keep',1);
  INSERT INTO conversations(id,customer_id,assistant_id,channel,external_conversation_id) VALUES ('cv','c','a','telegram','456');
- INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,created_at,updated_at) VALUES ('ct','c','a','g','456',1,1);
+ INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1);
  INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,created_at) VALUES ('m','c','a','g','custom','Test','Test',1);
  INSERT INTO growth_vip_applications(id,customer_id,assistant_id,campaign_id,contact_id,method_id,conversation_id,status,evidence_r2_key,created_at,updated_at,expires_at) VALUES ('app','c','a','g','ct','m','cv','expired','growth-evidence/c/a/app.jpg',1,1,2);
  INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1,'completed',1);
