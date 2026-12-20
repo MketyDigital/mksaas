@@ -4,6 +4,7 @@ import { getWorkspaceMeteredChatOptions } from '@/features/ai-runtime/server/wor
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import { requireProjectAccess } from '@/features/projects/server/access';
 import { AiStudioClient } from '@/features/projects/workspaces/ai/AiStudioClient';
+import { SavedWorkspaceChats } from '@/features/projects/workspaces/ai/SavedWorkspaceChats';
 import { getProjectWorkspaceByKey } from '@/features/projects/workspaces/registry';
 import { WorkspaceShell } from '@/features/projects/workspaces/WorkspaceShell';
 import { env } from '@/shared/lib/env';
@@ -53,6 +54,9 @@ export default async function AiStudioPage({
         >
           ← Back to AI Workspace
         </Link>
+        {env.ENABLE_AI_FEATURES && canUseAi && process.env.MKETY_WORKSPACE_SAVED_CHAT_ENABLED === 'true' ? (
+          <SavedWorkspaceChats key={access.project.id + ':' + access.session.user.id} tenantSlug={access.tenant.slug} projectSlug={access.project.slug} />
+        ) : null}
         <AiStudioClient
           canCreateAgents={access.canManage && canUseAi}
           canPublishStaticSite={canPublishStaticSite}

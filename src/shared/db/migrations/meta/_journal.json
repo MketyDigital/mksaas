@@ -477,6 +477,13 @@
       "when": 1797667200005,
       "tag": "0067_workspace_conversations",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797667200006,
+      "tag": "0068_workspace_turn_citations",
+      "breakpoints": true
     }
   ]
 }

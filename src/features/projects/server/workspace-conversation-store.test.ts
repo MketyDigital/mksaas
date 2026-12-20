@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { createWorkspaceConversationStore } from './workspace-conversation-store';
+import { runSavedWorkspaceTurn } from './workspace-saved-turn';
 
 it('persists private ordered turns with scoped access, duplicate-safe admission and immutable finalization', async () => {
   const fixture = await enterprisePostgres();
@@ -22,6 +23,7 @@ it('persists private ordered turns with scoped access, duplicate-safe admission 
       INSERT INTO saas_template.projects VALUES ('${tenantId}', '${projectId}'), ('${tenantId}', '${otherProject}'), ('${otherTenant}', '${crypto.randomUUID()}');
     `);
     await client.exec(readFileSync('src/shared/db/migrations/0067_workspace_conversations.sql', 'utf8'));
+    await client.exec(readFileSync('src/shared/db/migrations/0068_workspace_turn_citations.sql', 'utf8'));
     const scope = { tenantId, projectId, userId };
     const owner = createWorkspaceConversationStore(database, scope);
     const chat = await owner.create('Private conversation');
@@ -55,6 +57,20 @@ it('persists private ordered turns with scoped access, duplicate-safe admission 
     expect(reopened?.turns.map(({ ordinal, status }) => [ordinal, status])).toEqual([[1, 'completed'], [2, 'interrupted']]);
     expect((await owner.read(chat.id, 2))?.turns).toHaveLength(1);
     expect((await owner.list()).map(({ id }) => id)).toEqual([chat.id]);
+    const run = jest.fn(async () => ({ answer: 'Settled', citations: [{ url: 'https://example.org', title: 'Source' }] }));
+    const request = { store: owner, conversationId: chat.id, operationKey: 'fixture-third', prompt: 'Third prompt',
+      signal: new AbortController().signal, authorize: async () => {}, run };
+    const result = await runSavedWorkspaceTurn(request);
+    expect(result.citations).toEqual([{ url: 'https://example.org', title: 'Source' }]);
+    expect(run).toHaveBeenCalledWith({ operationKey: expect.stringMatching(/^saved-/), messages: [
+      { role: 'user', content: 'My private prompt' }, { role: 'assistant', content: 'Final answer' }, { role: 'user', content: 'Third prompt' },
+    ] });
+    expect(await runSavedWorkspaceTurn(request)).toEqual(result);
+    expect(run).toHaveBeenCalledTimes(1);
+    const failed = { ...request, operationKey: 'fixture-fourth', run: jest.fn(async () => { throw new Error('Runtime interrupted'); }) };
+    await expect(runSavedWorkspaceTurn(failed)).rejects.toThrow('Runtime interrupted');
+    await expect(runSavedWorkspaceTurn(failed)).rejects.toThrow('already recorded');
+    expect(failed.run).toHaveBeenCalledTimes(1);
     await client.exec(`DELETE FROM saas_template.users WHERE id = 'fixture-owner'`);
     expect(await owner.read(chat.id)).toBeNull();
   } finally {

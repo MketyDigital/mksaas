@@ -13,6 +13,14 @@ const beginInput = z.strictObject({
   prompt: z.string().trim().min(1).max(4000),
 });
 const answerInput = z.string().trim().min(1).max(32000);
+const citationInput = z.array(z.strictObject({
+  url: z.string().max(2048).refine((value) => {
+    try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; }
+    catch { return false; }
+  }),
+  title: z.string().max(500).optional(),
+})).max(100);
+
 
 /**
  * Internal persistence only. The caller must reauthorize project membership,
@@ -70,17 +78,17 @@ export function createWorkspaceConversationStore(database: Database, scope: Scop
       });
     },
     // Call only after the runtime has finished and returned its final answer.
-    async complete(conversationId: string, operationKey: string, answer: string) {
-      return finish(conversationId, operationKey, 'completed', answerInput.parse(answer));
+    async complete(conversationId: string, operationKey: string, answer: string, citations: unknown = []) {
+      return finish(conversationId, operationKey, 'completed', answerInput.parse(answer), citationInput.parse(citations));
     },
     // Call only after dispatch has ended or a separate recovery owner has
     // resolved the in-flight state. This does NOT release any commercial hold.
     async interrupt(conversationId: string, operationKey: string) {
-      return finish(conversationId, operationKey, 'interrupted', null);
+      return finish(conversationId, operationKey, 'interrupted', null, []);
     },
   };
 
-  async function finish(conversationId: string, operationKey: string, status: 'completed' | 'interrupted', answer: string | null) {
+  async function finish(conversationId: string, operationKey: string, status: 'completed' | 'interrupted', answer: string | null, citations: Array<{ url: string; title?: string }>) {
     const key = operation.parse(operationKey);
     return database.transaction(async (tx) => {
       const [conversation] = await tx.select().from(conversations).where(owned(conversationId)).for('update');
@@ -90,11 +98,11 @@ export function createWorkspaceConversationStore(database: Database, scope: Scop
       ));
       if (!turn) return null;
       if (turn.status !== 'pending') {
-        if (turn.status !== status || turn.answer !== answer) throw new Error('Conversation turn already finalized.');
+        if (turn.status !== status || turn.answer !== answer || JSON.stringify(turn.citations.map(({ url, title }) => [url, title])) !== JSON.stringify(citations.map(({ url, title }) => [url, title]))) throw new Error('Conversation turn already finalized.');
         return turn;
       }
       const now = new Date();
-      const [finished] = await tx.update(turns).set({ status, answer, finishedAt: now })
+      const [finished] = await tx.update(turns).set({ status, answer, citations, finishedAt: now })
         .where(eq(turns.id, turn.id)).returning();
       await tx.update(conversations).set({ updatedAt: now }).where(eq(conversations.id, conversation.id));
       return finished!;

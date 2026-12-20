@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, index, integer, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { check, foreignKey, index, integer, jsonb, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import { users } from './auth';
 import { projects } from './projects';
@@ -38,6 +38,7 @@ export const workspaceConversationTurns = appSchema.table(
     mode: varchar('mode', { length: 16 }).$type<'chat' | 'prototype'>().notNull(),
     prompt: text('prompt').notNull(),
     answer: text('answer'),
+    citations: jsonb('citations').$type<Array<{ url: string; title?: string }>>().notNull().default([]),
     status: varchar('status', { length: 16 }).$type<'pending' | 'completed' | 'interrupted'>().notNull().default('pending'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
