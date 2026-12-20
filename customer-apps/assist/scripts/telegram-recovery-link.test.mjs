@@ -23,3 +23,13 @@ test("valid owner recovery links are handled before owner and self-identity supp
 test("ordinary owner/admin Telegram messages remain ignored", () => {
   assert.match(intake, /if \(ownerSender\)\s*\{\s*await markWebhook\(env\.DB, assistantId, updateId, "ignored"\);\s*return json\(\{ ok: true, ignoredOwnerSender: true \}\);/);
 });
+
+test("linked owner direct Growth actions are processed before ordinary owner reply suppression",()=>{
+ const direct=intake.indexOf("const directGrowthMessage");
+ const guard=intake.indexOf("if (ownerSender && !directGrowthMessage)");
+ const action=intake.indexOf("const handled=await handleGrowthPrivateAction");
+ const ownerFilter=intake.indexOf("if (ownerSender)");
+ const ordinary=intake.indexOf("const conversation = await upsertConversation",ownerFilter);
+ assert.ok(direct>=0&&guard>direct&&action>guard&&ownerFilter>action&&ordinary>ownerFilter);
+ assert.match(intake.slice(direct,guard),/!businessConnectionId && update\.message === message && message\.chat\?\.type==="private"/);
+});
