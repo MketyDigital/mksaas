@@ -1,7 +1,7 @@
 import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeUpdatesMarkup } from "./acquisition.ts";
 import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
@@ -43,7 +43,7 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
  if(message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||!validId(message?.from?.id)||!validId(message?.chat?.id))return false;
  const text=String(message.text??"").trim(),userId=String(message.from.id),chatId=String(message.chat.id);
  const key=growthStartAction(text);
- if(key)return Boolean(await findAction(db,customerId,assistantId,userId,key,null));
+ if(key)return Boolean((await findAction(db,customerId,assistantId,userId,key,null))?.contact_id);
  const campaignKey=/^\/start (?:gc|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(campaignKey)return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND g.id=? LIMIT 1").bind(customerId,assistantId,campaignKey).first());
  if(/^\/subscribe(?:\s+[A-Za-z0-9_-]{1,48})?$/i.test(text)||["Get campaign updates","Join Free Channel + updates"].includes(text)||isGrowthOptOut(text)){
@@ -141,7 +141,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const choices=keys.map((key:string)=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("menu_action_missing");let url:string|undefined;if(a.kind==="url")url=normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||""));return {key,label:String(a.label),url}});
    const markup=growthActionMarkup("callback",row.verified_bot_username,choices) as {inline_keyboard:any[][]};
    const menu=mainMenuButton(row);if(menu)markup.inline_keyboard.push([menu]);
-   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},markup);
+   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeUpdatesMarkup(row,markup));
   }else if(row.kind==="sequence"){
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
    payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You are enrolled in the selected updates. Send /stop at any time to stop promotional messages.":"Your request was received. Updates are available when your contact is eligible."});
@@ -149,7 +149,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content)throw new Error("content_unavailable");
-   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},mainMenuButton(row)?{inline_keyboard:[[mainMenuButton(row)]]}:undefined);
+   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeUpdatesMarkup(row,mainMenuButton(row)?{inline_keyboard:[[mainMenuButton(row)]]}:undefined));
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
    payload=growthTelegramPayload(chatId,{kind:"text",text:"Use the link below to open the team’s Telegram conversation."},{inline_keyboard:[[{text:row.label,url}]]});
