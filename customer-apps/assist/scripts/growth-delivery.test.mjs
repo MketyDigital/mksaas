@@ -62,16 +62,54 @@ test("broadcast cursor and unknown outcome do not duplicate sends",async()=>{
  assert.equal(db.prepare("SELECT status FROM growth_broadcasts").get().status,"completed");
  db.close();
 });
-test("VIP join, revoked consent and unknown membership suppress promotional delivery",async()=>{
+test("VIP membership, revoked qualification and unresolved lookups never send non-VIP promotions",async()=>{
  for(const variant of ["vip","optout","unknown"]){
-  const {db,adapter}=await fixture(),calls=[];
+  const {db,adapter}=await fixture(),calls=[];let at=1000;
   if(variant==="optout")db.exec("UPDATE growth_contacts SET consent_state='withdrawn'");
   db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1,'scheduled',1)");
-  await processGrowthDeliveries(adapter,{now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return variant==="vip"?{ok:true,result:{status:"member"}}:{ok:false,transportUnknown:true}}});
+  const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return variant==="vip"?{ok:true,result:{status:"member"}}:{ok:false,transportUnknown:true}}};
+  await processGrowthDeliveries(adapter,deps);
+  if(variant==="unknown"){
+   assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"scheduled");
+   for(let i=0;i<3;i++){at+=60;await processGrowthDeliveries(adapter,deps)}
+   assert.equal(calls.length,4);
+   assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"vip_membership_unconfirmed");
+  }
   assert.equal(calls.includes("sendMessage"),false);
   if(variant!=="optout")assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
   db.close();
  }
+});
+test("temporary VIP lookup failure retries then sends exactly once when Telegram confirms non-VIP",async()=>{
+ const {db,adapter}=await fixture(),calls=[];let at=1000,lookups=0;
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1,'scheduled',1)");
+ const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{
+  calls.push(m);
+  if(m==="getChatMember"){assert.equal(b.user_id,456);assert.equal(b.chat_id,"-100222");return ++lookups===1?{ok:false,transportUnknown:true}:{ok:true,result:{status:"left"}}}
+  return {ok:true,result:{message_id:9}};
+ }};
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"scheduled");
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"unknown");
+ at+=59;await processGrowthDeliveries(adapter,deps);assert.equal(lookups,1);
+ at++;await processGrowthDeliveries(adapter,deps);await processGrowthDeliveries(adapter,deps);
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"sent");
+ assert.deepEqual(calls,["getChatMember","getChatMember","sendMessage"]);
+ db.close();
+});
+test("a newer VIP webhook wins over an in-flight non-member lookup",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','non_vip',1,'scheduled',1)");
+ await processGrowthDeliveries(adapter,{now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{
+  calls.push(m);
+  if(m==="getChatMember"){db.exec("UPDATE growth_contacts SET vip_membership='joined',vip_membership_at=1000,vip_event_id=5");return {ok:true,result:{status:"left"}}}
+  return {ok:true,result:{message_id:9}};
+ }});
+ assert.deepEqual(calls,["getChatMember"]);
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"joined");
+ assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"vip_member_excluded");
+ db.close();
 });
 test("per-bot budget is bounded and sequence validation rejects unsafe values",async()=>{
  const {db,adapter}=await fixture();
