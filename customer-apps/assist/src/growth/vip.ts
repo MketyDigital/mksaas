@@ -46,7 +46,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
  WHERE m.customer_id=? AND m.assistant_id=? AND m.campaign_id=? AND m.id=? AND ct.id=? AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' LIMIT 1`)
  .bind(conversationId,scope.customerId,scope.assistantId,scope.campaignId,methodId,scope.contactId,userId,chatId).first<any>();
  if(!row)return false;
- if(Number(row.granted)===1){
+ if(row.vip_membership==="joined"||Number(row.granted)===1){
   if(row.vip_membership==="joined")await sendText(deps,token,chatId,"Your VIP access is already approved and your membership is confirmed.");
   else if(row.vip_link_verified_at!=null&&row.vip_link_bot_id===row.verified_bot_id&&invitePattern.test(String(row.vip_invite_url??"")))await sendText(deps,token,chatId,"Your VIP access is approved. Request to join with this link.",{inline_keyboard:[[{text:"Join VIP",url:row.vip_invite_url}]]});
   else await sendText(deps,token,chatId,"Your VIP access is approved. Contact the team for the invitation.");
