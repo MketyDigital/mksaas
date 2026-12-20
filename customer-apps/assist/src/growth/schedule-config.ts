@@ -86,7 +86,7 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
   if(!q)return json({error:"growth_sequence_not_found"},404);
   const result=await db.batch([
    db.prepare(`DELETE FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?
-    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_sequences.campaign_id AND g.customer_id=growth_sequences.customer_id AND g.assistant_id=growth_sequences.assistant_id AND g.status='draft' AND s.activated_at IS NULL)
+    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_sequences.campaign_id AND g.customer_id=growth_sequences.customer_id AND g.assistant_id=growth_sequences.assistant_id AND g.status IN ('draft','paused'))
     AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.customer_id=growth_sequences.customer_id AND s.assistant_id=growth_sequences.assistant_id AND s.campaign_id=growth_sequences.campaign_id AND s.auto_sequence_key=growth_sequences.sequence_key AND s.auto_sequence_version=growth_sequences.version)
     AND NOT EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.customer_id=growth_sequences.customer_id AND e.assistant_id=growth_sequences.assistant_id AND e.campaign_id=growth_sequences.campaign_id AND e.sequence_key=growth_sequences.sequence_key AND e.version=growth_sequences.version)
     AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=growth_sequences.customer_id AND a.assistant_id=growth_sequences.assistant_id AND a.campaign_id=growth_sequences.campaign_id AND a.kind='sequence' AND json_extract(a.config_json,'$.sequenceKey')=growth_sequences.sequence_key AND json_extract(a.config_json,'$.sequenceVersion')=growth_sequences.version)`).bind(...scope,path[5]),
@@ -97,6 +97,34 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
  if(kind==="sequences"&&path.length===6&&request.method==="PATCH"){
   if(session.role!=="owner")return json({error:"owner_required"},403);
   const body=await request.json<any>().catch(()=>null);
+  if(body?.action==="edit"){
+   if(body.confirmed!==true||!(body.expectedToken===null||typeof body.expectedToken==="string")||typeof body.restart!=="boolean")return json({error:"growth_confirmation_required"},400);
+   if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
+   let seq;try{seq=normalizeSequence(body)}catch{return json({error:"invalid_growth_sequence"},400)}
+   const q=await db.prepare("SELECT * FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,path[5]).first<any>();
+   if(!q||q.sequence_key!==seq.key)return json({error:"growth_sequence_not_found"},404);
+   for(const step of seq.steps){
+    if(!await db.prepare("SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,step.contentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);
+    if(!await scheduledActionsValid(db,scope,row.verified_bot_username,step))return json({error:"growth_schedule_actions_invalid"},400);
+   }
+   const token=crypto.randomUUID(),at=now();
+   const ownsEdit="EXISTS(SELECT 1 FROM growth_sequences q WHERE q.customer_id=? AND q.assistant_id=? AND q.campaign_id=? AND q.id=? AND q.edit_token=?)";
+   const marker=[...scope,q.id,token],key=[...scope,q.sequence_key,q.version];
+   try{
+    const result=await db.batch([
+     db.prepare(`UPDATE growth_sequences SET name=?,edit_token=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND edit_token IS ?
+      AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=growth_sequences.customer_id AND g.assistant_id=growth_sequences.assistant_id AND g.id=growth_sequences.campaign_id AND g.status IN ('draft','paused'))
+      AND (?=1 OR NOT EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.customer_id=growth_sequences.customer_id AND e.assistant_id=growth_sequences.assistant_id AND e.campaign_id=growth_sequences.campaign_id AND e.sequence_key=growth_sequences.sequence_key AND e.version=growth_sequences.version))
+      AND NOT EXISTS(SELECT 1 FROM growth_deliveries d JOIN growth_enrollments e ON e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id WHERE e.customer_id=growth_sequences.customer_id AND e.assistant_id=growth_sequences.assistant_id AND e.campaign_id=growth_sequences.campaign_id AND e.sequence_key=growth_sequences.sequence_key AND e.version=growth_sequences.version AND d.status='processing')`).bind(seq.name,token,...scope,q.id,body.expectedToken,body.restart?1:0),
+     ...(body.restart?[db.prepare(`DELETE FROM growth_enrollments WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=? AND ${ownsEdit}`).bind(...key,...marker)]:[]),
+     db.prepare(`DELETE FROM growth_steps WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=? AND ${ownsEdit}`).bind(...key,...marker),
+     ...seq.steps.map((st:any)=>db.prepare(`INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience,action_mode,action_keys_json) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ${ownsEdit}`).bind(crypto.randomUUID(),...key,st.step,st.delaySeconds,st.contentId,st.audience,st.actionMode,JSON.stringify(st.actionKeys),...marker)),
+     db.prepare(`UPDATE growth_campaign_settings SET auto_sequence_key=CASE WHEN ?=1 THEN ? WHEN auto_sequence_key=? AND auto_sequence_version=? THEN NULL ELSE auto_sequence_key END,auto_sequence_version=CASE WHEN ?=1 THEN ? WHEN auto_sequence_key=? AND auto_sequence_version=? THEN NULL ELSE auto_sequence_version END,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND ${ownsEdit}`).bind(seq.automatic?1:0,q.sequence_key,q.sequence_key,q.version,seq.automatic?1:0,q.version,q.sequence_key,q.version,at,...scope,...marker),
+     db.prepare(`INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE ${ownsEdit}`).bind(crypto.randomUUID(),session.userId,scope[0],body.restart?"growth.sequence.reset":"growth.sequence.updated",scope[2],at,...marker)
+    ]);
+    return Number(result[0]?.meta.changes||0)?json({ok:true,id:q.id,version:q.version}):json({error:"growth_sequence_edit_requires_pause_or_reset"},409);
+   }catch{return json({error:"growth_action_dependency_changed"},409)}
+  }
   if(body?.action!=="cancel_enrollments"||body.confirmed!==true)return json({error:"invalid_growth_sequence_action"},400);
   const q=await db.prepare("SELECT sequence_key,version FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,path[5]).first<any>();
   if(!q)return json({error:"growth_sequence_not_found"},404);
@@ -116,7 +144,9 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
  if(kind==="broadcasts"&&path.length===6&&request.method==="DELETE"){
   if(session.role!=="owner")return json({error:"owner_required"},403);
   if((await request.json<any>().catch(()=>null))?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
-  const result=await db.prepare("DELETE FROM growth_broadcasts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('draft','cancelled') AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=growth_broadcasts.id)").bind(...scope,path[5]).run();
+  const result=await db.prepare(`DELETE FROM growth_broadcasts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('draft','cancelled','completed','paused','scheduled','processing')
+   AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_broadcasts.campaign_id AND g.customer_id=growth_broadcasts.customer_id AND g.assistant_id=growth_broadcasts.assistant_id AND g.status IN ('draft','paused'))
+   AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=growth_broadcasts.id AND d.status='processing')`).bind(...scope,path[5]).run();
   return Number(result.meta.changes||0)?json({ok:true}):json({error:"growth_item_in_use_or_changed"},409);
  }
  if(kind==="sequences"&&path.length===5&&request.method==="PATCH"){
