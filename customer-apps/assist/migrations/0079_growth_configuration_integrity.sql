@@ -47,3 +47,6 @@ BEGIN SELECT RAISE(ABORT,'growth_action_dependency_changed'); END;
 CREATE TRIGGER IF NOT EXISTS growth_broadcasts_refs_update BEFORE UPDATE OF action_keys_json ON growth_broadcasts
 WHEN EXISTS(SELECT 1 FROM json_each(NEW.action_keys_json) j WHERE NOT EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=NEW.customer_id AND a.assistant_id=NEW.assistant_id AND a.campaign_id=NEW.campaign_id AND a.action_key=j.value))
 BEGIN SELECT RAISE(ABORT,'growth_action_dependency_changed'); END;
+
+-- Optimistic edit token for direct sequence edits, not another sequence version.
+ALTER TABLE growth_sequences ADD COLUMN edit_token TEXT;
