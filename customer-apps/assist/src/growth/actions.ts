@@ -100,7 +100,7 @@ export async function handleGrowthSubscription(db:D1Database,customerId:string,a
   const link=String(campaign.general_invite_url||"");
   const menu=mainMenuButton(campaign);
   const markup=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(link)?{inline_keyboard:[[{text:"Open Free Channel",url:link}],...(menu?[[menu]]:[])]}:menu?{inline_keyboard:[[menu]]}:undefined;
-  await call(deps.token,"sendMessage",{chat_id:chatId,text:"Campaign updates are now on for "+String(campaign.name).slice(0,120)+". Send /stop to stop them at any time."+(markup?" Open the free channel below.":""),...(markup?{reply_markup:markup}:{})});
+  await call(deps.token,"sendMessage",{chat_id:chatId,text:markup?"Open our free channel below.":"Welcome back.",...(markup?{reply_markup:markup}:{})});
  }
  return true;
 }
@@ -144,7 +144,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeChannelMarkup(row,markup));
   }else if(row.kind==="sequence"){
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
-   payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You are enrolled in the selected updates. Send /stop at any time to stop promotional messages.":"Your request was received. Updates are available when your contact is eligible."});
+   payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You’re all set.":"This sequence is not available for your account right now."});
   }else if(row.kind==="content"){
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
@@ -167,7 +167,6 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
  if(!await growthEnabled(db,customerId,assistantId))return false;
  const optOut=isGrowthOptOut(text);
  const known=await observeGrowthPrivateMessage(db,customerId,assistantId,message,updateId,optOut);
- const canInteract=!deps.canInteract||await deps.canInteract(userId,chatId);
  // The existing reminder/follow-up opt-out path still handles its own commands.
  if(optOut){
   if(known&&/^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing)|unsubscribe (?:promotions|marketing)|no promotions)\s*[.!]?$/i.test(text)){
@@ -179,8 +178,12 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
  const freeKey=/^\/start gf_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(freeKey||text==="Join Free Channel"){
   const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND (? IS NULL OR g.id=?) AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=?) LIMIT 2").bind(customerId,assistantId,freeKey??null,freeKey??null,userId).all<any>();
-  if(rows.results?.length!==1||!canInteract)return false;
+  if(rows.results?.length!==1||(deps.canInteract&&!await deps.canInteract(userId,chatId)))return false;
   const campaign=rows.results[0],link=String(campaign.general_invite_url||""),menu=mainMenuButton(campaign);
+  // Never distribute the website-only acquisition link to unqualified chats.
+  if(Number(campaign.external_consent_enabled)===1&&!await db.prepare("SELECT 1 FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND consent_state='granted'").bind(customerId,assistantId,campaign.id,userId).first()){
+   await (deps.call??growthTelegramCall)(deps.token,"sendMessage",{chat_id:chatId,text:"If you have joined already, open the free channel from your Telegram chat list. Otherwise use the invitation provided on our website.",...(menu?{reply_markup:{inline_keyboard:[[menu]]}}:{})});return true;
+  }
   if(!/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(link))return false;
   await (deps.call??growthTelegramCall)(deps.token,"sendMessage",{chat_id:chatId,text:"Open our free channel below.",reply_markup:{inline_keyboard:[[{text:"Open Free Channel",url:link}],...(menu?[[menu]]:[])]}});
   return true;
