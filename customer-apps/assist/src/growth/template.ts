@@ -1,5 +1,5 @@
 import { growthEnabled } from "./policy.ts";
-import { growthActionMarkup } from "./telegram.ts";
+import { growthActionMarkup, normalizeGrowthResourceLink } from "./telegram.ts";
 import { normalizeVipMethod } from "./vip-config.ts";
 
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"cache-control":"no-store"}});
@@ -32,7 +32,8 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
   statements.push(db.prepare("INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) SELECT ?,?,?,?,'text',?,? WHERE "+guard).bind(id,...scope,value,at,...scope));return id;
  };
  try{
-  const welcomeId=await contentId(body.welcomeContentId,welcome),infoId=await contentId(body.infoContentId,body.infoText),reviewsId=await contentId(body.reviewsContentId,body.reviewsText);
+  const infoLink=normalizeGrowthResourceLink(body.infoUrl,body.infoLinkLabel),reviewsLink=normalizeGrowthResourceLink(body.reviewsUrl,body.reviewsLinkLabel);
+  const welcomeId=await contentId(body.welcomeContentId,welcome),infoId=await contentId(body.infoContentId,body.infoText||infoLink?.label),reviewsId=await contentId(body.reviewsContentId,body.reviewsText||reviewsLink?.label);
   const methodIds:string[]=[];
   for(const [i,kind] of ["retag","partner_signup"].entries()){
    const selected=body.methodIds?.[i];
@@ -44,7 +45,7 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
    const id=crypto.randomUUID();methodIds.push(id);
    statements.push(db.prepare("INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE "+guard).bind(id,...scope,m.kind,m.name,m.instructions,m.requirePhoto,m.requireReference,at,...scope));
   }
-  const configs=[{actionKeys:keys.slice(3),message:question},{contentId:infoId},{contentId:reviewsId},{methodId:methodIds[0]},{methodId:methodIds[1]}];
+  const configs=[{actionKeys:keys.slice(3),message:question},{contentId:infoId,resourceLink:infoLink},{contentId:reviewsId,resourceLink:reviewsLink},{methodId:methodIds[0]},{methodId:methodIds[1]}];
   for(const i of [1,2,3,4,0])statements.push(db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE "+guard).bind(crypto.randomUUID(),...scope,keys[i],labels[i],["menu","content","content","vip","vip"][i],JSON.stringify(configs[i]),at,...scope));
   // The unique action-key namespace and paused guard keep this a scoped configuration operation.
   // Compare the existing welcome revision; failing the final assertion rolls the D1 batch back.

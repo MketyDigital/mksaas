@@ -114,3 +114,14 @@ export function growthTelegramPayload(chatId: string, content: GrowthContent, ma
 export function isVipTemplateWelcome(row:{welcome_action_keys_json?:unknown}):boolean {
  try {const keys=JSON.parse(String(row.welcome_action_keys_json??"[]"));return Array.isArray(keys)&&keys.length===3&&typeof keys[0]==="string"&&/^tplvip_[a-f0-9]{32}$/.test(keys[0])&&keys[1]==="tplinfo_"+keys[0].slice(7)&&keys[2]==="tplreviews_"+keys[0].slice(7)}catch{return false}
 }
+
+/** Customer-configured external destination; only rendered after an action is received.
+ * Do not fetch the URL server-side or reuse the admin/contact URL validator.
+ */
+export function normalizeGrowthResourceLink(url:unknown,label:unknown):{url:string;label:string}|undefined{
+ if((url==null||url==="")&&(label==null||label===""))return undefined;
+ if(typeof url!=="string"||url.length>2048||typeof label!=="string"||!label.trim()||label.trim().length>120||/[\x00-\x20\x7f]/.test(url))throw Error("invalid_growth_resource_link");
+ const parsed=new URL(url);
+ if(parsed.protocol!=="https:"||!parsed.hostname||parsed.username||parsed.password)throw Error("invalid_growth_resource_link");
+ return {url:parsed.toString(),label:label.trim()};
+}

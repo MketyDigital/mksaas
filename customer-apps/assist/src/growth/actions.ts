@@ -2,7 +2,7 @@ import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -161,7 +161,9 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content)throw new Error("content_unavailable");
-   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,mainMenuButton(row)?{inline_keyboard:[[mainMenuButton(row)]]}:undefined));
+   const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
+   const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
+   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined));
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
    payload=growthTelegramPayload(chatId,{kind:"text",text:"Use the link below to open the team’s Telegram conversation."},{inline_keyboard:[[{text:row.label,url}]]});
