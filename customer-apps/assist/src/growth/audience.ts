@@ -32,10 +32,10 @@ export async function handleGrowthAudienceApi(request:Request,db:D1Database,sess
    COALESCE(SUM(vip_membership='joined'),0) AS vip_joined,
    COALESCE(SUM(vip_membership='unknown'),0) AS vip_unknown,
    COALESCE(SUM(vip_membership IN ('left','not_member','requested')),0) AS non_vip,
-   COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown'),0) AS website_qualification_unrecorded,
+   COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown' AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.customer_id=? AND s.assistant_id=? AND s.campaign_id=? AND s.external_consent_enabled=1 AND s.consent_attested_at IS NOT NULL)),0) AS website_qualification_unrecorded,
    COALESCE(SUM(reachability='blocked'),0) AS blocked,
    COALESCE(SUM(consent_state='withdrawn'),0) AS withdrawn
-   FROM (SELECT general_membership,reachability,consent_state,private_chat_id,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope,...scope).first<any>();
+   FROM (SELECT general_membership,reachability,consent_state,private_chat_id,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope,...scope,...scope).first<any>();
   return json({counts,partial:Number(counts?.captured??0)>=10001,cap:10001});
  }
  if(request.method!=="POST")return json({error:"method_not_allowed"},405);
