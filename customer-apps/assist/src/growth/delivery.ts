@@ -51,17 +51,17 @@ async function materializeSequences(db:D1Database,now:number){
 }
 /** Bounded cursor, atomic insertion and cursor advance. Wait for previous batch. */
 async function expandBroadcasts(db:D1Database,now:number){
- const rows=await db.prepare(`SELECT b.* FROM growth_broadcasts b ${active("b")}
+ const rows=await db.prepare(`SELECT b.*,s.external_consent_enabled,s.consent_attested_at FROM growth_broadcasts b ${active("b")}
  WHERE b.status IN ('scheduled','processing') AND b.due_at<=? AND b.expanded_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.status IN ('scheduled','processing'))
  ORDER BY b.due_at,b.id LIMIT 3`).bind(now).all<any>();
  for(const b of rows.results??[]){
   const cursor=String(b.recipient_cursor??""),cutoff=Number(b.audience_cutoff_at??now);
-  const contacts=await db.prepare(`SELECT id,consent_state,reachability FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id>? AND created_at<=?
+  const contacts=await db.prepare(`SELECT id,consent_state,reachability,private_chat_id FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id>? AND created_at<=?
  ORDER BY id LIMIT 20`).bind(b.customer_id,b.assistant_id,b.campaign_id,cursor,cutoff).all<any>();
   const list=contacts.results??[],last=list.length?String(list[list.length-1].id):cursor;
   await db.batch([
-   ...list.filter(ct=>ct.consent_state==="granted"&&ct.reachability==="eligible").map(ct=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,broadcast_id,action_mode,action_keys_json)
+   ...list.filter(ct=>(ct.consent_state==="granted"||ct.consent_state==="unknown"&&Number(b.external_consent_enabled)===1&&b.consent_attested_at!=null)&&ct.reachability==="eligible"&&ct.private_chat_id).map(ct=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,broadcast_id,action_mode,action_keys_json)
  SELECT ?,b.customer_id,b.assistant_id,b.campaign_id,?,b.content_id,?,?,?,?,b.audience,b.id,b.action_mode,b.action_keys_json FROM growth_broadcasts b
  WHERE b.id=? AND b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? AND b.status IN ('scheduled','processing') AND b.expanded_at IS NULL AND COALESCE(b.recipient_cursor,'')=? AND b.due_at=? AND b.due_at<=?`)
     .bind(crypto.randomUUID(),ct.id,"broadcast:"+b.id+":"+ct.id,now,now,now,b.id,b.customer_id,b.assistant_id,b.campaign_id,cursor,b.due_at,now)),
@@ -75,7 +75,7 @@ async function expandBroadcasts(db:D1Database,now:number){
 }
 async function loadDelivery(db:D1Database,id:string){
  return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
- g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
+ g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,s.external_consent_enabled,s.consent_attested_at,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
  CASE WHEN EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version) THEN 1 ELSE 0 END AS automatic_conversion,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
  WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
@@ -90,8 +90,9 @@ async function finish(db:D1Database,row:any,at:number,status:string,error:string
  .bind(status,error,messageId,dueAt,at,row.id,row.customer_id,row.assistant_id,row.claimed_at).run();
 }
 function audienceOf(row:any):GrowthAudience{return Number(row.automatic_conversion)===1?"non_vip":row.audience as GrowthAudience}
+function upstreamQualified(row:any){return Number(row.external_consent_enabled)===1&&row.consent_attested_at!=null}
 function eligible(row:any){
- return growthDeliveryEligible({campaignActive:true,paused:false,consent:row.consent_state,reachability:row.reachability,privateChatId:row.private_chat_id,vipMembership:row.vip_membership,verification:row.verification,audience:audienceOf(row)});
+ return growthDeliveryEligible({campaignActive:true,paused:false,consent:row.consent_state,upstreamQualified:upstreamQualified(row),reachability:row.reachability,privateChatId:row.private_chat_id,vipMembership:row.vip_membership,verification:row.verification,audience:audienceOf(row)});
 }
 // Keep separate broadcasts independent of automatic conversion sequences.
 async function finishIfConverted(db:D1Database,row:any,at:number){
@@ -108,7 +109,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  if(!claimed)return false;row={...row,...claimed};
  if(await finishIfConverted(db,row,clock()))return true;
  if(row.kind!=="text"&&row.source_bot_id!==row.verified_bot_id){await finish(db,row,clock(),"failed","media_bot_changed");return true}
- const preflightError=row.consent_state!=="granted"?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":row.verification==="pending"?"vip_verification_pending":audienceOf(row)==="non_vip"&&row.verification==="granted"?"vip_member_excluded":null;
+ const preflightError=row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)!=="all"&&row.verification==="pending"?"vip_verification_pending":audienceOf(row)==="non_vip"&&row.verification==="granted"?"vip_member_excluded":null;
  if(preflightError){await finish(db,row,clock(),"suppressed",preflightError);return true}
  const token=await deps.getToken(row.assistant_id);
  if(!token){await finish(db,row,clock(),"failed","bot_token_unavailable");return true}
@@ -130,7 +131,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  row=fresh;
  if(await finishIfConverted(db,row,clock()))return true;
  if(!eligible(row)){
-  const reason=row.verification==="pending"?"vip_verification_pending":row.consent_state!=="granted"?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)==="non_vip"&&(row.vip_membership==="joined"||row.verification==="granted")?"vip_member_excluded":audienceOf(row)==="vip"&&row.vip_membership!=="joined"?"non_vip_member_excluded":"recipient_or_automation_ineligible";
+  const reason=audienceOf(row)!=="all"&&row.verification==="pending"?"vip_verification_pending":row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)==="non_vip"&&(row.vip_membership==="joined"||row.verification==="granted")?"vip_member_excluded":audienceOf(row)==="vip"&&row.vip_membership!=="joined"?"non_vip_member_excluded":"recipient_or_automation_ineligible";
   await finish(db,row,clock(),"suppressed",reason);return true;
  }
  if(!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){
