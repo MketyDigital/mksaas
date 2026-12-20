@@ -25,6 +25,27 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
   const rows=await db.prepare("SELECT * FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 30").bind(...scope).all();
   return json({methods:rows.results??[]});
  }
+ if(path[4]==="vip-methods"&&path.length===6&&["PATCH","DELETE"].includes(request.method)){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
+  if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const guard=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=?
+   AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_vip_methods.campaign_id AND g.customer_id=growth_vip_methods.customer_id AND g.assistant_id=growth_vip_methods.assistant_id AND g.status='draft' AND s.activated_at IS NULL)
+   AND NOT EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=growth_vip_methods.customer_id AND app.assistant_id=growth_vip_methods.assistant_id AND app.campaign_id=growth_vip_methods.campaign_id AND app.method_id=growth_vip_methods.id)`;
+  let stmt:D1PreparedStatement;
+  if(request.method==="PATCH"){
+   let m;try{m=normalizeVipMethod(body)}catch{return json({error:"invalid_growth_vip_method"},400)}
+   const old=body.expected;
+   if(!old||typeof old.name!=="string"||typeof old.instructions!=="string")return json({error:"growth_configuration_changed_reload"},409);
+   stmt=db.prepare(`UPDATE growth_vip_methods SET kind=?,name=?,instructions=?,require_photo=?,require_reference=? WHERE ${guard} AND kind=? AND name=? AND instructions=? AND require_photo=? AND require_reference=?`).bind(m.kind,m.name,m.instructions,m.requirePhoto,m.requireReference,...scope,path[5],old.kind,old.name,old.instructions,old.require_photo,old.require_reference);
+  }else{
+   stmt=db.prepare(`DELETE FROM growth_vip_methods WHERE ${guard} AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=growth_vip_methods.customer_id AND a.assistant_id=growth_vip_methods.assistant_id AND a.campaign_id=growth_vip_methods.campaign_id AND a.kind='vip' AND json_extract(a.config_json,'$.methodId')=growth_vip_methods.id)`).bind(...scope,path[5]);
+  }
+  const result=await db.batch([stmt,db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],"growth.vip_method."+request.method.toLowerCase(),scope[2],now())]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_item_in_use_or_changed"},409);
+ }
  if(path[4]==="vip-methods"&&path.length===5&&request.method==="POST"){
   if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
   if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
