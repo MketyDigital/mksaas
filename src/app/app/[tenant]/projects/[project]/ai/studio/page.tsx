@@ -55,7 +55,7 @@ export default async function AiStudioPage({
           ← Back to AI Workspace
         </Link>
         {env.ENABLE_AI_FEATURES && canUseAi && process.env.MKETY_WORKSPACE_SAVED_CHAT_ENABLED === 'true' ? (
-          <SavedWorkspaceChats key={access.project.id + ':' + access.session.user.id} tenantSlug={access.tenant.slug} projectSlug={access.project.slug} nativeSearchAvailable={Boolean(getWorkspaceMeteredChatOptions()?.nativeSearch)} projectToolsAvailable={Boolean(getWorkspaceMeteredChatOptions()?.tools)} voiceAvailable={process.env.MKETY_WORKSPACE_VOICE_ENABLED === 'true'} researchAvailable={process.env.MKETY_WORKSPACE_RESEARCH_ENABLED === 'true'} />
+          <SavedWorkspaceChats key={access.project.id + ':' + access.session.user.id} tenantSlug={access.tenant.slug} projectSlug={access.project.slug} nativeSearchAvailable={Boolean(getWorkspaceMeteredChatOptions()?.nativeSearch)} projectToolsAvailable={Boolean(getWorkspaceMeteredChatOptions()?.tools)} voiceAvailable={process.env.MKETY_WORKSPACE_VOICE_ENABLED === 'true'} researchAvailable={process.env.MKETY_WORKSPACE_RESEARCH_ENABLED === 'true'} githubAvailable={process.env.MKETY_WORKSPACE_GITHUB_APP_ENABLED === 'true'} />
         ) : null}
         <AiStudioClient
           canCreateAgents={access.canManage && canUseAi}

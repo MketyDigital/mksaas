@@ -502,3 +502,7 @@ Exact 01bd474815f93bd3931d10164e18cd0166ff4238 passed all main CI jobs (50633219
 ### P3.01 bounded research and document preparation — 2026-12-20
 
 Independently gated reference endpoint uses existing Workspace authorization and entitlement, bounded request streams, fixed trusted public documentation origins, no redirects/credentials, text-only responses, and existing private saved-chat context limits. Narrow CSV, UTF-8, DOCX/XLSX and ZIP extraction without filesystem writes, formula execution, macros or nested unpacking; ZIP central/local metadata, expansion, CRC and path checks. Limits intentionally conservative (2 MB archive, 2 MB expanded, 16 KB extracted, three refs/24 KB chat); unsupported packages fail closed. No new paid storage or provider calls. PDF extraction, persistent large artifacts, configurable research quota, GitHub scoped app/write approval and LTX worker remain open. New offline tests; exact-head CI pending.
+
+### P3.01 scoped GitHub App read integration — 2026-12-20
+
+Project manager explicitly configures customer-owned App and exact repository ID, encrypted key, selected installation token narrowed to one repository and read-only permissions. No personal OAuth fallback or tenant-wide token. Verify identity, bound responses, immutable commit file/tree/compare/check reads and explicit reviewed attachment. Manager-only private repository reads; no external writes yet. Existing GitHub reader unchanged. New flag off. No actual GitHub App configured or customer repository access performed. Exact-head CI pending.

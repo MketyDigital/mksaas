@@ -4,6 +4,7 @@ import { type ChangeEvent, useRef, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 
+import { WorkspaceGithubPanel } from './WorkspaceGithubPanel';
 import { WorkspaceVoiceControls } from './WorkspaceVoiceControls';
 import { readMeteredChatStream } from './read-metered-chat-stream';
 
@@ -12,7 +13,7 @@ type Source = { name: string; content: string };
 type Turn = { sourceNames: string[]; nativeSearch: boolean; projectTools?: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable, githubAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean; githubAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
@@ -164,6 +165,11 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
             <button type="button" disabled={busy || !referenceUrl.trim() || sources.length >= 3} onClick={() => void reference('url', referenceUrl.trim())}>Retrieve reference</button>
             <p className="text-xs">Approved public documentation origins only. No remote execution. Extracted references are reviewed before sending to the metered chat.</p>
           </div> : null}
+          {githubAvailable ? <WorkspaceGithubPanel endpoint={endpoint.replace(/conversations$/, 'github-app')} onSource={(source) => {
+            const next = [...sources, source];
+            if (next.length > 3 || new TextEncoder().encode(JSON.stringify(next)).byteLength > 24000) { setError('Source limit exceeded. Remove an attachment first.'); return; }
+            setSources(next);
+          }} /> : null}
           {sources.length ? <p className="text-sm">{sources.map(({ name }) => name).join(', ')} <button type="button" disabled={busy} onClick={() => setSources([])}>Remove</button></p> : null}
           {nativeSearchAvailable ? <label className="block text-sm"><input type="checkbox" checked={nativeSearch} disabled={busy} onChange={(event) => { setNativeSearch(event.target.checked); if (event.target.checked) setProjectTools(false); }} /> Metered web search</label> : null}
           {projectToolsAvailable ? <label className="block text-sm"><input type="checkbox" checked={projectTools} disabled={busy}
