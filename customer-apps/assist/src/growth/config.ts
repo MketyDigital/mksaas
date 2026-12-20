@@ -116,7 +116,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const at=now();
   const result=await db.batch([
    db.prepare(`DELETE FROM growth_campaigns WHERE customer_id=? AND assistant_id=? AND id=? AND name=? AND status IN ('draft','paused','archived')
-    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_campaigns.customer_id AND v.assistant_id=growth_campaigns.assistant_id AND v.campaign_id=growth_campaigns.id AND (v.status IN ('awaiting_evidence','capturing','evidence_ready','review') OR v.evidence_hold=1 OR v.evidence_r2_key IS NOT NULL OR v.invite_status='processing' OR v.notice_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_campaigns.customer_id AND v.assistant_id=growth_campaigns.assistant_id AND v.campaign_id=growth_campaigns.id AND (v.status IN ('capturing','evidence_ready','review') OR v.evidence_hold=1 OR v.evidence_r2_key IS NOT NULL OR v.invite_status='processing' OR v.notice_status='processing'))
     AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=growth_campaigns.customer_id AND d.assistant_id=growth_campaigns.assistant_id AND d.campaign_id=growth_campaigns.id AND d.status='processing')
     AND NOT EXISTS(SELECT 1 FROM growth_join_requests j WHERE j.customer_id=growth_campaigns.customer_id AND j.assistant_id=growth_campaigns.assistant_id AND j.campaign_id=growth_campaigns.id AND (j.welcome_status='processing' OR j.approval_status='processing'))
     AND NOT EXISTS(SELECT 1 FROM growth_vip_join_requests j WHERE j.customer_id=growth_campaigns.customer_id AND j.assistant_id=growth_campaigns.assistant_id AND j.campaign_id=growth_campaigns.id AND j.status='processing')
@@ -234,8 +234,8 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   await audit(db,session,"growth.invite.created."+prefix,row.id);
   return json({ok:true,inviteUrl:link});
  }
- // Remove only unreferenced, never-published drafts. Live references and delivery
- // history are deliberately preserved rather than cascading deletion.
+ // Paused owners may modify published content and remove unreferenced items.
+ // A remaining live or historical content reference must be removed explicitly.
  if(path.length===6&&["content","actions"].includes(path[4])&&["DELETE","PATCH"].includes(request.method)){
   if(session.role!=="owner")return json({error:"owner_required"},403);
   if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
@@ -322,6 +322,16 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
     SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=? AND g.customer_id=? AND g.assistant_id=? AND g.status IN ('draft','paused'))`).bind(id,...scope,actionKey,label,kind,JSON.stringify(config),now(),scope[2],scope[0],scope[1]).run()}catch(error){return json({error:String(error).includes("growth_menu_cycle")?"growth_menu_cycle":"growth_action_dependency_changed"},409)}
   if(!Number(result.meta.changes||0))return json({error:"growth_action_key_conflict"},409);
   return json({id},201);
+ }
+ if(path[4]==="welcome"&&path.length===5&&request.method==="DELETE"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if((await request.json<any>().catch(()=>null))?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_campaign_settings SET welcome_content_id=NULL,welcome_action_keys_json='[]',fallback_text='',updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_campaign_settings.campaign_id AND g.customer_id=growth_campaign_settings.customer_id AND g.assistant_id=growth_campaign_settings.assistant_id AND g.status IN ('draft','paused'))`).bind(now(),...scope),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.welcome.cleared','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,now())
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"campaign_must_be_paused"},409);
  }
  if(path[4]==="welcome"&&path.length===5&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),mode=body?.mode as GrowthMode,keys=body?.actionKeys;
