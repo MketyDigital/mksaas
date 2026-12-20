@@ -512,6 +512,13 @@
       "when": 1797667200010,
       "tag": "0072_studio_briefs",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797667200011,
+      "tag": "0073_workspace_github_writes",
+      "breakpoints": true
     }
   ]
 }

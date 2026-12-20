@@ -67,3 +67,4 @@ export * from './workspace-conversations';
 export * from './workspace-speech-routes';
 export * from './studio-job-links';
 export * from './studio-briefs';
+export * from './workspace-github-writes';

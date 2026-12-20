@@ -506,3 +506,7 @@ Independently gated reference endpoint uses existing Workspace authorization and
 ### P3.01 scoped GitHub App read integration — 2026-12-20
 
 Project manager explicitly configures customer-owned App and exact repository ID, encrypted key, selected installation token narrowed to one repository and read-only permissions. No personal OAuth fallback or tenant-wide token. Verify identity, bound responses, immutable commit file/tree/compare/check reads and explicit reviewed attachment. Manager-only private repository reads; no external writes yet. Existing GitHub reader unchanged. New flag off. No actual GitHub App configured or customer repository access performed. Exact-head CI pending.
+
+### P3.01 explicit GitHub branch and draft PR approval — 2026-12-20
+
+Separate disabled write gate, manager reauthorization, exact selected installation/repository and base commit, bounded reviewed file replacements/new files, no workflow/hidden path writes, no symlinks/submodules, no default branch mutation or merge. Migration 0073 durable operation claim binds approver, proposal digest, base and unique branch. Replays never dispatch; uncertain outcomes retain a receipt for manual inspection. New branch/draft PR can trigger existing customer CI (explicitly disclosed). No actual customer GitHub write performed. Tests validate input; actual App acceptance and end-to-end write/reconciliation tests outstanding.

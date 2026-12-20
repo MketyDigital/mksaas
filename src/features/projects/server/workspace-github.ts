@@ -1,9 +1,9 @@
 import { and, eq } from 'drizzle-orm';
-import { createPrivateKey, sign } from 'node:crypto';
+import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
-import { aiProviderConnections, projects } from '@/shared/db/schema';
+import { aiProviderConnections, projects, workspaceGithubWrites } from '@/shared/db/schema';
 import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
 import { decryptConnectionSecret, encryptConnectionSecret } from '@/shared/security/connection-secrets';
 
@@ -20,6 +20,19 @@ const query = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('checks'), commit: sha }),
 ]);
 export const workspaceGithubReadInput = query;
+const writablePath = filePath.refine((path) => path.split('/').every((part) => !part.startsWith('.') && /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(part)) &&
+  /\.(ts|tsx|js|jsx|css|html|md|txt|json|py|sql)$/.test(path) && !/(^|\/)(package-lock\.json|package\.json|tsconfig\.json|Dockerfile|Makefile)$/i.test(path));
+export const workspaceGithubWriteInput = z.strictObject({
+  operationKey: z.uuid(), connectionId: z.uuid(), base: sha, title: z.string().trim().min(1).max(100), createPullRequest: z.boolean(),
+  confirmed: z.literal(true), changes: z.array(z.strictObject({
+    path: writablePath, expectedBlob: sha.nullable(), content: z.string().max(16000).refine((value) => !value.includes('\0')),
+  })).min(1).max(5),
+}).superRefine((value, ctx) => {
+  const paths = value.changes.map(({ path }) => path);
+  if (new Set(paths).size !== paths.length || paths.some((path) => paths.some((other) => other !== path && other.startsWith(path + '/'))) ctx.addIssue({code:'custom',message:'Conflicting paths.'});
+  if (new TextEncoder().encode(JSON.stringify(value.changes)).byteLength > 48000) ctx.addIssue({code:'custom',message:'Patch exceeds limit.'});
+});
+
 type Config = z.infer<typeof config>;
 type Scope = { tenantId: string; projectId: string };
 const enc = encodeURIComponent;
@@ -45,15 +58,16 @@ async function github(path: string, token: string, signal: AbortSignal, method =
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
 }
 const repoInfo = z.object({ id: z.number().int().positive(), full_name: z.string(), default_branch: z.string().min(1).max(200), archived: z.boolean() });
-async function open(config: Config, signal: AbortSignal, fetcher: typeof fetch = fetch) {
+async function open(config: Config, signal: AbortSignal, fetcher: typeof fetch = fetch, writable = false) {
   const auth = jwt(config.appId, config.privateKey);
   const grant = z.object({ token: z.string().min(10).max(4096) }).parse(await github('/app/installations/' + config.installationId + '/access_tokens',
-    auth, signal, 'POST', { repository_ids: [Number(config.repositoryId)], permissions: { contents: 'read', checks: 'read', metadata: 'read' } }, fetcher));
+    auth, signal, 'POST', { repository_ids: [Number(config.repositoryId)], permissions: writable ? { contents: 'write', pull_requests: 'write', metadata: 'read' } : { contents: 'read', checks: 'read', metadata: 'read' } }, fetcher));
   const base = '/repos/' + enc(config.owner) + '/' + enc(config.repository);
   const read = (path: string) => github(base + path, grant.token, signal, 'GET', undefined, fetcher);
   const repo = repoInfo.parse(await read(''));
   if (String(repo.id) !== config.repositoryId || repo.full_name.toLowerCase() !== (config.owner + '/' + config.repository).toLowerCase()) throw new Error('GitHub repository identity changed.');
-  return { read, repo };
+  const write = (path: string, body: unknown) => { if (!writable) throw new Error('Read-only GitHub grant.'); return github(base + path, grant.token, signal, 'POST', body, fetcher); };
+  return { read, write, repo };
 }
 export function createWorkspaceGithub(database: Database, scope: Scope) {
   return {
@@ -64,10 +78,11 @@ export function createWorkspaceGithub(database: Database, scope: Scope) {
       const parsed = metadata.safeParse(rows[0]!.metadata);
       return parsed.success ? { id: rows[0]!.id, ...parsed.data } : null;
     },
-    async configure(raw: unknown, actor: string, signal: AbortSignal) {
+    async configure(raw: unknown, actor: string, signal: AbortSignal, authorize: () => Promise<void>) {
       const input = config.parse(raw);
       if (!actor || !Number.isSafeInteger(Number(input.repositoryId))) throw new Error('GitHub configuration unavailable.');
       await open(input, signal);
+      await authorize();
       const { privateKey, ...selection } = input;
       const secretRef = await encryptConnectionSecret({ privateKey });
       await database.transaction(async (tx) => {
@@ -80,6 +95,73 @@ export function createWorkspaceGithub(database: Database, scope: Scope) {
     },
     async disable() {
       await database.update(aiProviderConnections).set({ status: 'disabled', updatedAt: new Date() }).where(scopeWhere(scope));
+    },
+    async publish(raw: unknown, actor: string, signal: AbortSignal, authorize: () => Promise<void>) {
+      const input = workspaceGithubWriteInput.parse(raw);
+      const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      const operation = and(eq(workspaceGithubWrites.tenantId, scope.tenantId), eq(workspaceGithubWrites.projectId, scope.projectId), eq(workspaceGithubWrites.operationKey, input.operationKey));
+      const receipt = (row: typeof workspaceGithubWrites.$inferSelect) => ({ status: row.status, branch: row.branch, base: row.baseSha, commit: row.commitSha, pullUrl: row.pullUrl });
+      const [prior] = await database.select().from(workspaceGithubWrites).where(operation);
+      if (prior) {
+        if (prior.proposalSha256 !== digest || prior.approvedBy !== actor || prior.connectionId !== input.connectionId) throw new Error('GitHub operation conflict.');
+        await authorize();
+        return receipt(prior);
+      }
+      const [connection] = await database.select().from(aiProviderConnections)
+        .where(and(scopeWhere(scope), eq(aiProviderConnections.id,input.connectionId),eq(aiProviderConnections.status,'active')));
+      if (!connection?.secretRef) throw new Error('GitHub approval unavailable.');
+      const { read, write, repo } = await open(config.parse({...metadata.parse(connection.metadata),privateKey:(await decryptConnectionSecret(connection.secretRef)).privateKey}),signal,fetch,true);
+      if (repo.archived) throw new Error('Repository is archived.');
+      const check = async () => {
+        await authorize();
+        const [current] = await database.select({id:aiProviderConnections.id}).from(aiProviderConnections)
+          .where(and(scopeWhere(scope),eq(aiProviderConnections.id,connection.id),eq(aiProviderConnections.status,'active')));
+        if (!current) throw new Error('GitHub approval changed.');
+        signal.throwIfAborted();
+      };
+      const assertBase = async () => {
+        if (z.object({sha}).parse(await read('/commits/'+enc(repo.default_branch))).sha !== input.base) throw new Error('Default branch advanced; review a new proposal.');
+      };
+      await check(); await assertBase();
+      const baseTree = z.object({tree:z.object({sha})}).parse(await read('/git/commits/'+input.base)).tree.sha;
+      const tree = z.object({truncated:z.boolean(),tree:z.array(z.object({path:z.string(),mode:z.string(),type:z.string(),sha}))}).parse(await read('/git/trees/'+baseTree+'?recursive=1'));
+      if (tree.truncated) throw new Error('Repository tree exceeds patch review limit.');
+      const entries = new Map(tree.tree.map(item=>[item.path,item]));
+      for (const change of input.changes) {
+        const entry=entries.get(change.path);
+        if (change.expectedBlob === null ? Boolean(entry) : (!entry || entry.type!=='blob' || entry.mode!=='100644' || entry.sha!==change.expectedBlob)) throw new Error('File base changed.');
+        const parts=change.path.split('/');
+        for(let i=1;i<parts.length;i++){const parent=entries.get(parts.slice(0,i).join('/'));if(parent&&parent.type!=='tree')throw new Error('Unsafe parent path.');}
+      }
+      const branch='mkety-workspace/'+input.operationKey;
+      if (repo.default_branch===branch) throw new Error('Cannot modify default branch.');
+      const [claim] = await database.insert(workspaceGithubWrites).values({...scope,operationKey:input.operationKey,connectionId:connection.id,approvedBy:actor,
+        proposalSha256:digest,branch,baseSha:input.base}).onConflictDoNothing().returning();
+      if (!claim) throw new Error('GitHub operation already claimed. Refresh status.');
+      try {
+        await check();
+        const updatedTree=z.object({sha}).parse(await write('/git/trees',{base_tree:baseTree,tree:input.changes.map(({path,content})=>({path,mode:'100644',type:'blob',content}))})).sha;
+        await check();
+        const commit=z.object({sha}).parse(await write('/git/commits',{message:input.title,tree:updatedTree,parents:[input.base]})).sha;
+        await check(); await assertBase(); await check();
+        await write('/git/refs',{ref:'refs/heads/'+branch,sha:commit});
+        await database.update(workspaceGithubWrites).set({commitSha:commit}).where(operation);
+        let pullUrl:string|null=null;
+        if(input.createPullRequest){
+          await check();
+          const pull=z.object({html_url:z.string().url(),number:z.number().int().positive()}).parse(await write('/pulls',{title:input.title,head:branch,base:repo.default_branch,draft:true,body:'Explicitly approved Mkety Workspace patch. Review all changes before merging.'}));
+          if(pull.html_url!=='https://github.com/'+repo.full_name+'/pull/'+pull.number)throw new Error('Unexpected pull request identity.');
+          pullUrl=pull.html_url;
+        }
+        const [completed]=await database.update(workspaceGithubWrites).set({status:'completed',commitSha:commit,pullUrl,finishedAt:new Date()}).where(operation).returning();
+        await authorize();
+        return receipt(completed!);
+      } catch {
+        const [uncertain]=await database.update(workspaceGithubWrites).set({status:'unknown',finishedAt:new Date()}).where(and(operation,eq(workspaceGithubWrites.status,'claimed'))).returning();
+        if(!uncertain)throw new Error('GitHub write outcome unavailable.');
+        await authorize();
+        return receipt(uncertain);
+      }
     },
     async read(raw: unknown, signal: AbortSignal, authorize: () => Promise<void>) {
       const input = query.parse(raw);
