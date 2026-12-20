@@ -32,7 +32,7 @@ export function createStudioVideoWorker(config:{
   const execute:JobHandler=async(job,signal,inputs)=>{
     if(process.env.MKETY_STUDIO_VIDEO_ENABLED!=='true'||job.product!=='studio'||job.operation!=='studio-video-v1')return 'not-dispatched';
     const prepared=await config.load(job.id,job.tenantId,job.projectId);
-    if(!prepared||job.requestSha256!==prepared.admission.requestSha256||job.idempotencyKey!==prepared.admission.idempotencyKey)return 'not-dispatched';
+    if(!prepared||job.requestSha256!==prepared.admission.requestSha256||job.idempotencyKey!==prepared.admission.idempotencyKey||job.tenantId!==prepared.plan.request.scope.tenantId||job.projectId!==prepared.plan.request.scope.projectId)return 'not-dispatched';
     const {plan,pricing}=prepared;
     const source=inputs.get('source');
     if(plan.request.mode==='text'?inputs.size!==0:(!source||inputs.size!==1||source.revision.artifactId!==plan.request.source.artifactId||

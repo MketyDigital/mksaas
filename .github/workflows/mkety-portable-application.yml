@@ -64,3 +64,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node ops/workspace-pdf/extract.test.mjs
+      - name: Build isolated PDF image without production secrets
+        run: docker build -f ops/workspace-pdf/Dockerfile -t mkety-workspace-pdf:smoke .

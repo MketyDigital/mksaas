@@ -28,7 +28,7 @@ export async function loadStudioVideoPlan(database:Database,jobId:string,tenantI
       eq(sharedJobs.projectId,projectId),eq(sharedJobs.product,'studio'),eq(sharedJobs.operation,'studio-video-v1')));
   if(!row)return null;
   const result=await prepareStudioVideoPlan(row.stored.plan);
-  if(row.stored.contractId!==result.plan.contractId||row.stored.planSha256!==result.planSha256||
+  if(result.plan.request.scope.tenantId!==tenantId||result.plan.request.scope.projectId!==projectId||row.stored.contractId!==result.plan.contractId||row.stored.planSha256!==result.planSha256||
     row.job.requestSha256!==result.admission.requestSha256||row.job.idempotencyKey!==result.admission.idempotencyKey)throw new Error('Video plan integrity mismatch.');
   return result;
 }

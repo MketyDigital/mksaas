@@ -5,7 +5,7 @@ ENV HUSKY=0
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
 COPY ops/vendor/braces ./ops/vendor/braces
-RUN pnpm install --prod --frozen-lockfile
+RUN pnpm install --frozen-lockfile && pnpm prune --prod
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
