@@ -1,3 +1,4 @@
+import { applyVipTemplate } from "./template.ts";
 import { handleGrowthAudienceApi } from "./audience.ts";
 import { refreshGrowthVipMembership } from "./acquisition.ts";
 import { handleGrowthStudioUpload } from "./studio.ts";
@@ -102,6 +103,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const row=await campaign(db,customerId,path[3]);
  if(!row)return json({error:"campaign_not_found"},404);
  const scope=[customerId,String(row.assistant_id),String(row.id)];
+ if(path.length===5&&path[4]==="vip-template"&&request.method==="POST")return applyVipTemplate(request,db,session,row);
  if(path.length===5&&path[4]==="studio-upload")return handleGrowthStudioUpload(request,db,session,row,{getToken:deps.getToken,read:growthTelegramCall});
  const activation=await handleGrowthActivationApi(request,db,session,row,path,{...deps,verify:verifyGrowthChannels});if(activation)return activation;
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
