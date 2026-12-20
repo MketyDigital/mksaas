@@ -129,6 +129,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(input.vip!==row.vip_chat_id&&input.vipLink===row.vip_invite_url)input.vipLink=null;
   const channelChanged=input.general!==row.general_chat_id||input.vip!==row.vip_chat_id||input.studio!==(row.studio_chat_id??null);
   const generalChanged=input.general!==row.general_chat_id||input.generalLink!==(row.general_invite_url??null);
+  const acquisitionChanged=generalChanged||input.acquisitionMode!==row.acquisition_mode;
   const vipChanged=input.vip!==row.vip_chat_id||input.vipLink!==(row.vip_invite_url??null);
   if(channelChanged&&(row.status!=="draft"||row.activated_at))return json({error:"growth_channels_locked_after_activation"},409);
   const at=now();
@@ -142,7 +143,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
     vip_link_bot_id=CASE WHEN ? THEN NULL ELSE vip_link_bot_id END,vip_link_verified_at=CASE WHEN ? THEN NULL ELSE vip_link_verified_at END,
     external_consent_enabled=CASE WHEN ? THEN 0 ELSE external_consent_enabled END,consent_attested_at=CASE WHEN ? THEN NULL ELSE consent_attested_at END,consent_attested_by=CASE WHEN ? THEN NULL ELSE consent_attested_by END,updated_at=?
     WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND changes()>0`)
-    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,generalChanged?1:0,generalChanged?1:0,generalChanged?1:0,at,...scope)
+    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,at,...scope)
   ]);
   if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.draft.updated",row.id);
@@ -189,7 +190,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const link=String(created.result.invite_link),at=now();
   const result=await db.batch([
    db.prepare("UPDATE growth_campaigns SET "+prefix+"_invite_url=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=? AND status IN ('draft','paused') AND "+prefix+"_chat_id=? AND "+prefix+"_invite_url IS ? AND EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.campaign_id=growth_campaigns.id AND s.customer_id=growth_campaigns.customer_id AND s.assistant_id=growth_campaigns.assistant_id AND s.verified_at IS NOT NULL AND s.verified_bot_id=?)").bind(link,at,...scope,row[prefix+"_chat_id"],row[prefix+"_invite_url"]??null,row.verified_bot_id),
-   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=? AND changes()>0").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
+   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=?"+(kind==="general"?",external_consent_enabled=0,consent_attested_at=NULL,consent_attested_by=NULL":"")+" WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=? AND changes()>0").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
   ]);
   if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.invite.created."+prefix,row.id);
