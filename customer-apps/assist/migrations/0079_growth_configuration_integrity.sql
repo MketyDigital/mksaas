@@ -50,3 +50,34 @@ BEGIN SELECT RAISE(ABORT,'growth_action_dependency_changed'); END;
 
 -- Optimistic edit token for direct sequence edits, not another sequence version.
 ALTER TABLE growth_sequences ADD COLUMN edit_token TEXT;
+
+-- A campaign reset must not erase a recipient's earlier marketing withdrawal.
+-- This minimal record is separate from campaign history and follows assistant deletion.
+CREATE TABLE IF NOT EXISTS growth_deleted_contact_withdrawals (
+ customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+ assistant_id TEXT NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+ telegram_user_id TEXT NOT NULL,
+ withdrawn_at INTEGER NOT NULL,
+ PRIMARY KEY(customer_id,assistant_id,telegram_user_id)
+);
+CREATE TRIGGER IF NOT EXISTS growth_keep_deleted_withdrawal BEFORE DELETE ON growth_contacts
+WHEN OLD.consent_state='withdrawn'
+ AND EXISTS(SELECT 1 FROM assistants a WHERE a.id=OLD.assistant_id AND a.customer_id=OLD.customer_id)
+ AND EXISTS(SELECT 1 FROM customers c WHERE c.id=OLD.customer_id)
+BEGIN
+ INSERT INTO growth_deleted_contact_withdrawals(customer_id,assistant_id,telegram_user_id,withdrawn_at)
+ VALUES(OLD.customer_id,OLD.assistant_id,OLD.telegram_user_id,COALESCE(OLD.consent_at,OLD.updated_at))
+ ON CONFLICT(customer_id,assistant_id,telegram_user_id) DO UPDATE SET withdrawn_at=MAX(withdrawn_at,excluded.withdrawn_at);
+END;
+CREATE TRIGGER IF NOT EXISTS growth_restore_deleted_withdrawal AFTER INSERT ON growth_contacts
+WHEN EXISTS(SELECT 1 FROM growth_deleted_contact_withdrawals w WHERE w.customer_id=NEW.customer_id AND w.assistant_id=NEW.assistant_id AND w.telegram_user_id=NEW.telegram_user_id)
+BEGIN
+ UPDATE growth_contacts SET consent_state='withdrawn',consent_source='prior_campaign_withdrawal',
+ consent_at=(SELECT w.withdrawn_at FROM growth_deleted_contact_withdrawals w WHERE w.customer_id=NEW.customer_id AND w.assistant_id=NEW.assistant_id AND w.telegram_user_id=NEW.telegram_user_id)
+ WHERE id=NEW.id AND customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND campaign_id=NEW.campaign_id;
+END;
+CREATE TRIGGER IF NOT EXISTS growth_clear_deleted_withdrawal AFTER UPDATE OF consent_state ON growth_contacts
+WHEN NEW.consent_state='granted' AND NEW.consent_source='telegram_explicit_subscribe' AND NEW.consent_at IS NOT NULL
+BEGIN
+ DELETE FROM growth_deleted_contact_withdrawals WHERE customer_id=NEW.customer_id AND assistant_id=NEW.assistant_id AND telegram_user_id=NEW.telegram_user_id AND withdrawn_at<NEW.consent_at;
+END;
