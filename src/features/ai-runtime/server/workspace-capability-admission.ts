@@ -19,6 +19,7 @@ import { conservativeInputTokenUpperBound } from './commercial-estimation';
 import { measureWorkspaceCapability } from './workspace-capability-measurement';
 import type { SharedCapabilityAdapter, SharedCapabilityRequest } from '../providers/capability-contracts';
 import type { executeScopedCapability } from '../providers/capability-runtime';
+import { standardSpeechCharacters } from '../providers/speech-metering';
 
 type Admit = Parameters<typeof executeScopedCapability>[0]['admit'];
 type LanguageRequest = Extract<SharedCapabilityRequest, { capability: 'language' }>;
@@ -52,25 +53,45 @@ export function priceWorkspaceLanguage(request: LanguageRequest, tariff: Workspa
   return { inputBound, meters };
 }
 
+export type WorkspaceSpeechTariff = {
+  rateVersion: string;
+  capability: 'speech-synthesis' | 'transcription';
+  quantity: number;
+  artifactId?: string;
+  credits: string;
+  usdMicros: string;
+};
+function priceWorkspaceSpeech(request: SharedCapabilityRequest, tariff: WorkspaceSpeechTariff) {
+  if (request.capability !== tariff.capability || !Number.isSafeInteger(tariff.quantity) || tariff.quantity < 1 ||
+    (request.capability === 'speech-synthesis' && (standardSpeechCharacters(request.text) !== tariff.quantity || tariff.quantity > 2000)) ||
+    (request.capability === 'transcription' && (request.artifactId !== tariff.artifactId || tariff.quantity > 120))) throw new Error('Workspace speech scope unavailable.');
+  const speechMeter = tariff.capability === 'speech-synthesis' ? 'speech-characters' : 'audio-seconds';
+  return { inputBound: BigInt(tariff.quantity), speechMeter, rateVersion: tariff.rateVersion,
+    meters: [{ meter: speechMeter, maxQuantity: String(tariff.quantity), minorPerUnit: tariff.credits, providerUsdMicrosPerUnit: tariff.usdMicros }] };
+}
+
 /** Server-only admission. Caller resolves the project member, exact route and approved tariff. */
 export function createWorkspaceCapabilityAdmission(config: {
   tenantId: string;
   projectId: string;
   routeId: string;
-  tariff: WorkspaceLanguageTariff;
   authorize?(): Promise<void>;
-}): (request: SharedCapabilityRequest, adapter: Pick<SharedCapabilityAdapter, 'route'>) => ReturnType<Admit> {
+} & ({ tariff: WorkspaceLanguageTariff; speech?: never } | { speech: WorkspaceSpeechTariff; tariff?: never })): (request: SharedCapabilityRequest, adapter: Pick<SharedCapabilityAdapter, 'route'>) => ReturnType<Admit> {
   return async (request, adapter) => {
-    const { tenantId, projectId, tariff } = config;
-    if (request.capability !== 'language' || request.scope.product !== 'ai-workspace' ||
+    const { tenantId, projectId } = config;
+    if (request.scope.product !== 'ai-workspace' ||
       request.scope.tenantId !== tenantId || request.scope.projectId !== projectId ||
-      adapter.route.id !== config.routeId || adapter.route.billingClass !== 'azure-direct') throw new Error('Workspace managed capability is unavailable.');
+      adapter.route.id !== config.routeId || adapter.route.capability !== request.capability || adapter.route.billingClass !== 'azure-direct') throw new Error('Workspace managed capability is unavailable.');
     await config.authorize?.();
-    const { inputBound, meters } = priceWorkspaceLanguage(request, tariff);
+    const selected = request.capability === 'language' && config.tariff
+      ? { ...priceWorkspaceLanguage(request, config.tariff), rateVersion: config.tariff.rateVersion, speechMeter: undefined }
+      : config.speech && adapter.route.provider === 'azure-speech' ? priceWorkspaceSpeech(request, config.speech) : null;
+    if (!selected) throw new Error('Workspace managed capability is unavailable.');
+    const { inputBound, meters, rateVersion, speechMeter } = selected;
     const route = { routeId: adapter.route.id, provider: adapter.route.provider,
       deployment: adapter.route.deployment, version: adapter.route.version };
     const { price, reserved, providerReserved } = normalizeCapabilityPrice({
-      ...route, projectId, arithmetic: 'decimal-v1', rateVersion: tariff.rateVersion, meters,
+      ...route, projectId, arithmetic: 'decimal-v1', rateVersion, meters,
     });
     if (providerReserved === null || providerReserved <= 0n) {
       throw new Error('Workspace provider pricing is unavailable.');
@@ -95,6 +116,7 @@ export function createWorkspaceCapabilityAdmission(config: {
           providerKey: route.provider, nativeModel: route.deployment, reservedCredits: reserved,
           status: 'admitting', providerCostMetadata: {
             meteringProduct: 'ai-workspace', price, inputBound: inputBound.toString(), dispatchStarted: false,
+            ...(speechMeter ? { workspaceSpeechMeter: speechMeter } : {}),
             reservedProviderCostUsdMicros: providerReserved.toString(),
           },
         }).onConflictDoNothing({ target: [aiRequests.tenantId, aiRequests.idempotencyKey] }).returning({ id: aiRequests.id });
@@ -152,7 +174,7 @@ export function createWorkspaceCapabilityAdmission(config: {
         assertCapabilityReceiptIdentity(price, receipt);
         await db.update(aiRequests).set({ status: 'reconciliation_required', providerCostMetadata: metadata({ receipt }) }).where(where);
         const { inputTokens, cachedInputTokens, outputTokens, actualCredits, providerCostUsdMicros } =
-          measureWorkspaceCapability(price, receipt, inputBound);
+          measureWorkspaceCapability(price, receipt, inputBound, speechMeter);
         await db.transaction(async (tx) => {
           const [claim] = await tx.select({ status: aiRequests.status, settledCredits: aiRequests.settledCredits })
             .from(aiRequests).where(where).for('update');

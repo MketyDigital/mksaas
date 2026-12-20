@@ -348,3 +348,35 @@ export function createTranscriptionCapability(
     },
   };
 }
+
+/** Request-local PCM dictation. No persistent artifact or storage grant is
+ * fabricated; the input ID identifies only the validated request bytes. */
+export function createWorkspaceDictationCapability(
+  route: CapabilityRoute,
+  config: { endpoint: string; apiKey: string; maxSeconds: number; inputId: string; bytes: ArrayBuffer },
+  fetcher: typeof fetch = fetch,
+): SharedCapabilityAdapter {
+  if (route.capability !== 'transcription' || route.provider !== 'azure-speech' ||
+      route.allowedProducts.length !== 1 || route.allowedProducts[0] !== 'ai-workspace') throw new Error('Workspace Speech route unavailable.');
+  const endpoint = assertPublicHttpsUrl(config.endpoint, { label: 'Azure Speech endpoint', allowedSuffixes: ['.cognitiveservices.azure.com'] });
+  if (endpoint.pathname !== '/' || endpoint.search || endpoint.hash || endpoint.port) throw new Error('Expected a Speech resource origin.');
+  const seconds = wholeSecondPcmWav(config.bytes);
+  if (seconds > config.maxSeconds) throw new Error('Approved dictation duration exceeded.');
+  return {
+    route,
+    async execute(request, signal) {
+      if (request.capability !== 'transcription' || request.scope.product !== 'ai-workspace' ||
+        request.artifactId !== config.inputId || request.locale !== 'en-US') throw new Error('Workspace dictation input unavailable.');
+      const form = new FormData();
+      form.set('audio', new Blob([config.bytes], { type: 'audio/wav' }), 'dictation.wav');
+      form.set('definition', JSON.stringify(mapSpeechTranscriptionDefinition(request)));
+      const response = await post(`${endpoint.origin}/speechtotext/transcriptions:transcribe?api-version=2025-10-15`,
+        { 'Ocp-Apim-Subscription-Key': config.apiKey }, form, signal, fetcher);
+      const mapped = mapSpeechTranscriptionResponse(JSON.parse(new TextDecoder().decode(await readBounded(response, 4_000_000))));
+      return { output: { capability: 'transcription', text: mapped.text, segments: mapped.segments },
+        receipt: { routeId: route.id, provider: route.provider, deployment: route.deployment, version: route.version,
+          providerRequestId: response.headers.get('x-ms-request-id') ?? undefined,
+          usage: measuredSpeechDuration(seconds, mapped.sourceDurationMs) } };
+    },
+  };
+}

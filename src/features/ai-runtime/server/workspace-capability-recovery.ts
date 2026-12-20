@@ -141,7 +141,7 @@ export function recoverWorkspaceCapabilityAccounting(batchSize = 20) {
             throw new Error('Workspace budget holds do not match the recorded claim.');
           }
           const { inputTokens, cachedInputTokens, outputTokens, actualCredits, providerCostUsdMicros } =
-            measureWorkspaceCapability(price, receipt, BigInt(metadata.inputBound));
+            measureWorkspaceCapability(price, receipt, BigInt(metadata.inputBound), metadata.workspaceSpeechMeter);
           if ((metadata.actualCredits !== undefined && metadata.actualCredits !== actualCredits.toString()) ||
             (metadata.providerCostUsdMicros !== undefined && metadata.providerCostUsdMicros !== providerCostUsdMicros.toString())) {
             throw new Error('Workspace measured costs disagree with the stored receipt.');

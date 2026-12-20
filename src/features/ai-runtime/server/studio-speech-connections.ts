@@ -11,15 +11,15 @@ const connection = z.strictObject({
   apiKey: z.string().trim().min(8).max(512),
 });
 const metadata = z.object({ resource: connection.shape.resource, region: connection.shape.region });
-function scope(id?: string) {
+function speechConnections(database: Database, mode: 'studio-speech' | 'workspace-speech') {
+  function scope(id?: string) {
   return and(isNull(aiProviderConnections.tenantId), isNull(aiProviderConnections.projectId),
-    eq(aiProviderConnections.providerKey, 'azure-speech'), eq(aiProviderConnections.mode, 'studio-speech'),
+    eq(aiProviderConnections.providerKey, 'azure-speech'), eq(aiProviderConnections.mode, mode),
     ...(id ? [eq(aiProviderConnections.id, id)] : []));
 }
 
 /** Ops-only isolated connection mode. Never enters the central language/BYOK
  * connection list or implicit provider routing. No credentials in route JSON. */
-export function createStudioSpeechConnections(database: Database) {
   return {
     async save(raw: unknown, actor: string, id?: string, now = new Date()) {
       if (!actor || (id !== undefined && !z.uuid().safeParse(id).success)) throw new Error('Speech connection unavailable.');
@@ -37,7 +37,7 @@ export function createStudioSpeechConnections(database: Database) {
         return updated;
       }
       const [created] = await database.insert(aiProviderConnections).values({
-        tenantId: null, projectId: null, providerKey: 'azure-speech', mode: 'studio-speech', status: 'active',
+        tenantId: null, projectId: null, providerKey: 'azure-speech', mode, status: 'active',
         secretRef, endpointUrl, metadata: { resource, region, approvedBy: actor, approvedAt: now.toISOString() },
         updatedAt: now,
       }).returning({ id: aiProviderConnections.id });
@@ -68,3 +68,6 @@ export function createStudioSpeechConnections(database: Database) {
     },
   };
 }
+
+export function createStudioSpeechConnections(database: Database) { return speechConnections(database, 'studio-speech'); }
+export function createWorkspaceSpeechConnections(database: Database) { return speechConnections(database, 'workspace-speech'); }

@@ -128,6 +128,23 @@ it('admits the exact scoped route, charges measured native-search requests, and 
     await expect(hold.beginDispatch?.()).rejects.toThrow('dispatch claim');
     expect(releaseAiCommercialRequest).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledTimes(3);
+    const speechRoute = { ...route, capability: 'speech-synthesis' as const, provider: 'azure-speech', nativeSearch: false };
+    const speech = createWorkspaceCapabilityAdmission({ tenantId, projectId: project.id, routeId: speechRoute.id,
+      speech: { capability: 'speech-synthesis', quantity: 5, rateVersion: 'voice-r1', credits: '1', usdMicros: '0.5' } });
+    const speechRequest = { capability: 'speech-synthesis' as const, scope: { ...scope, idempotencyKey: 'speech-1' },
+      text: 'Hello', voice: 'en-US-JennyNeural', locale: 'en-US', format: 'wav' as const };
+    const voiceHold = await speech(speechRequest, { route: speechRoute });
+    await voiceHold.beginDispatch?.();
+    jest.mocked(settleAiCommercialRequest).mockRejectedValueOnce(new Error('Voice settlement interrupted'));
+    await expect(voiceHold.complete({ output: { capability: 'speech-synthesis', artifactIds: ['transient'] },
+      receipt: { routeId: speechRoute.id, provider: speechRoute.provider, deployment: speechRoute.deployment,
+        version: speechRoute.version, usage: { status: 'reported', units: [{ meter: 'speech-characters', quantity: '5' }] } } }))
+      .rejects.toThrow('Voice settlement interrupted');
+    await expect(recoverWorkspaceCapabilityAccounting()).resolves.toMatchObject({ workspaceSettled: 1 });
+    const voiceRows = (await mockDatabase.select().from(aiRequests)).filter((item) => item.providerCostMetadata.workspaceSpeechMeter);
+    expect(voiceRows).toEqual([expect.objectContaining({ status: 'completed', settledCredits: 5n,
+      inputTokens: 0n, cachedInputTokens: 0n, outputTokens: 0n, providerCostMetadata: expect.objectContaining({ providerCostUsdMicros: '3' }) })]);
+    await expect(speech(speechRequest, { route: speechRoute })).rejects.toThrow('already claimed');
   } finally {
     await fixture.client.close();
   }
