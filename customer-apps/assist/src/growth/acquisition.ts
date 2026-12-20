@@ -96,14 +96,14 @@ async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinI
  WHERE j.customer_id=? AND j.assistant_id=? AND j.id=? LIMIT 1`).bind(customerId,assistantId,joinId).first<any>();
 }
 
-export async function actionMarkup(db:D1Database,row:any){
+export async function actionMarkup(db:D1Database,row:any,onboarding=false){
  let keys:string[]=[];try{keys=JSON.parse(row.welcome_action_keys_json||"[]")}catch{}
  if(!Array.isArray(keys)||keys.length>8)throw new Error("invalid_growth_actions");
  if(!keys.length)return undefined;
  const rows=await db.prepare(`SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (${keys.map(()=>"?").join(",")})`)
   .bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
- const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");let url: string|undefined; if(action.kind==="url"){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}} return {key,label:String(action.label),url}});
- return growthActionMarkup(row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
+ const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");let url: string|undefined; if(action.kind==="url"&&!onboarding){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}} return {key,label:String(action.label),url}});
+ return growthActionMarkup(onboarding?"deep_link":row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
 }
 
 // Only welcome messages offer the first-party updates action. Scheduled messages
@@ -113,8 +113,8 @@ export function growthWelcomeUpdatesMarkup(row:any,markup:any){
  if(row.consent_state==="granted")return markup;
  const id=String(row.campaign_id||""),username=String(row.verified_bot_username||"");
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!/^[A-Za-z0-9_]{5,32}$/.test(username))return markup;
- if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Get campaign updates"}]]};
- return {...markup,inline_keyboard:[...(markup?.inline_keyboard||[]),[{text:"Get campaign updates",url:"https://t.me/"+username+"?start=gu_"+id}]]};
+ if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Join Free Channel + updates"}]]};
+ return {...markup,inline_keyboard:[...(markup?.inline_keyboard||[]),[{text:"Join Free Channel + updates",url:"https://t.me/"+username+"?start=gu_"+id}]]};
 }
 
 async function finishWelcome(db:D1Database,row:any,status:string,now:number,error:string|null,messageId:string|null=null,retryAt=now){
@@ -168,7 +168,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
    const target=String(permanent?row.private_chat_id:row.temporary_chat_id);
    let payload;let fallback=false;
    try{
-    const markup=growthWelcomeUpdatesMarkup(row,await actionMarkup(db,row));
+    const markup=growthWelcomeUpdatesMarkup(row,await actionMarkup(db,row,!permanent));
     const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
     payload=growthTelegramPayload(target,content,markup);
    }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)})}
