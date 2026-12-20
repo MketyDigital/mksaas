@@ -59,7 +59,7 @@ export async function observeGrowthPrivateMessage(db:D1Database,customerId:strin
 /** Explicit first-party subscription. Starting the bot or joining a channel alone never grants consent. */
 export async function handleGrowthSubscription(db:D1Database,customerId:string,assistantId:string,message:any,updateId:string,deps:Deps):Promise<boolean>{
  const text=String(message?.text??"").trim();
- const match=/^\/start gu_([A-Za-z0-9_-]{1,48})$/.exec(text)||/^\/subscribe(?:\s+([A-Za-z0-9_-]{1,48}))?$/i.exec(text)||(text==="Get campaign updates"?[text,undefined]:null);
+ const match=/^\/start gu_([A-Za-z0-9_-]{1,48})$/.exec(text)||/^\/subscribe(?:\s+([A-Za-z0-9_-]{1,48}))?$/i.exec(text)||(["Get campaign updates","Join Free Channel + updates"].includes(text)?[text,undefined]:null);
  if(!match||message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||!validId(message?.from?.id)||!validId(message?.chat?.id)||!Number.isSafeInteger(message.date)||!/^\d{1,16}$/.test(updateId)||!Number.isSafeInteger(Number(updateId)))return false;
  const userId=String(message.from.id),chatId=String(message.chat.id),at=Number(message.date),stamp=now(),event=Number(updateId);
  if(at>stamp+60)return true;
@@ -68,12 +68,16 @@ export async function handleGrowthSubscription(db:D1Database,customerId:string,a
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return true;
  const call=deps.call??growthTelegramCall;
  if(campaigns.results.length!==1){
-  await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose the Get campaign updates link in the welcome message for the specific campaign, or ask the team."});return true;
+  await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose the Join Free Channel + updates link in the welcome message for the specific campaign, or ask the team."});return true;
  }
  const campaign=campaigns.results[0];
  // An explicit newer command can restore marketing consent; an older command must never undo withdrawal.
  const result=await db.prepare("UPDATE growth_contacts SET private_chat_id=?,reachability='eligible',last_private_inbound_at=?,reachability_at=?,reachability_event_id=?,consent_state='granted',consent_source='telegram_explicit_subscribe',consent_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND (consent_at IS NULL OR consent_at<?) AND (reachability_at<? OR (reachability_at=? AND reachability_event_id<?)) AND campaign_id IN (SELECT g.id FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL JOIN growth_assistant_policies p ON p.customer_id=g.customer_id AND p.assistant_id=g.assistant_id AND p.enabled=1 JOIN feature_policy fp ON fp.customer_id=g.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1 JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id JOIN assistants a ON a.id=g.assistant_id AND a.customer_id=g.customer_id AND a.status='active' AND a.automation_paused=0 JOIN customers c ON c.id=g.customer_id AND c.status='active' AND c.automation_paused=0 WHERE g.customer_id=? AND g.assistant_id=? AND g.status='active')").bind(chatId,at,at,event,at,stamp,customerId,assistantId,campaign.id,userId,at,at,at,event,customerId,assistantId).run();
- if(Number(result.meta.changes||0))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Campaign updates are now on for "+String(campaign.name).slice(0,120)+". Send /stop to stop them at any time."});
+ if(Number(result.meta.changes||0)){
+  const link=String(campaign.general_invite_url||"");
+  const markup=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(link)?{inline_keyboard:[[{text:"Open Free Channel",url:link}]]}:undefined;
+  await call(deps.token,"sendMessage",{chat_id:chatId,text:"Campaign updates are now on for "+String(campaign.name).slice(0,120)+". Send /stop to stop them at any time."+(markup?" Open the free channel below.":""),...(markup?{reply_markup:markup}:{})});
+ }
  return true;
 }
 
