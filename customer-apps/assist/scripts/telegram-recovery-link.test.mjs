@@ -26,7 +26,7 @@ test("ordinary owner/admin Telegram messages remain ignored", () => {
 
 test("linked owner direct Growth actions are processed before ordinary owner reply suppression",()=>{
  const direct=intake.indexOf("const directGrowthMessage");
- const guard=intake.indexOf("if (ownerSender && !directGrowthMessage)");
+ const guard=intake.indexOf("if (ownerSender && (!directGrowthMessage || !await isExplicitOwnerGrowthInteraction(");
  const action=intake.indexOf("const handled=await handleGrowthPrivateAction");
  const ownerFilter=intake.indexOf("if (ownerSender)");
  const ordinary=intake.indexOf("const conversation = await upsertConversation",ownerFilter);
