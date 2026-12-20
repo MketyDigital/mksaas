@@ -25,7 +25,7 @@ export function normalizeSequence(body:any){
  if(!validKey(body?.key)||typeof body?.name!=="string"||!body.name.trim()||body.name.length>120||!Array.isArray(body.steps)||body.steps.length<1||body.steps.length>30)throw Error("invalid_growth_sequence");
  const steps=body.steps.map((s:any,i:number)=>{
   if(!validId(s?.contentId)||!validAudience(s?.audience)||!Number.isSafeInteger(s?.delaySeconds)||s.delaySeconds<0||s.delaySeconds>90*86400)throw Error("invalid_growth_step");
-  return {step:i,contentId:s.contentId,audience:s.audience,delaySeconds:s.delaySeconds,...normalizeScheduledActions(s)};
+  return {step:i,contentId:s.contentId,audience:body.automatic===true?"non_vip":s.audience,delaySeconds:s.delaySeconds,...normalizeScheduledActions(s)};
  });
  return {key:body.key,name:body.name.trim(),automatic:body.automatic===true,steps};
 }
