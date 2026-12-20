@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import { requireProjectAccess } from '@/features/projects/server/access';
 import { extractWorkspaceDocument, MAX_WORKSPACE_DOCUMENT_BYTES } from '@/features/projects/server/workspace-document';
+import { extractWorkspacePdf } from '@/features/projects/server/workspace-pdf';
 import { retrieveWorkspaceReference } from '@/features/projects/server/workspace-research';
 import { withRequestDatabase } from '@/shared/db/request';
 import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
@@ -25,9 +26,10 @@ export async function POST(request: Request, context: Context) {
       if (access.status !== 'ok' || !await hasEntitlement({ tenantId: access.tenant.id, entitlement: 'workspace.ai' })) return unavailable();
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
       const bytes = await readPrivateObject(body, undefined, kind === 'url' ? 2000 : MAX_WORKSPACE_DOCUMENT_BYTES, signal);
+      const name = kind === 'document' ? decodeURIComponent(request.headers.get('x-workspace-filename') ?? '') : '';
       const source = kind === 'url'
         ? await retrieveWorkspaceReference(z.string().url().max(1800).parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), signal)
-        : await extractWorkspaceDocument(decodeURIComponent(request.headers.get('x-workspace-filename') ?? ''), bytes, signal);
+        : /\.pdf$/i.test(name) ? await extractWorkspacePdf(name,bytes,signal) : await extractWorkspaceDocument(name, bytes, signal);
       const current = await requireProjectAccess({ tenantSlug, projectSlug });
       if (current.status !== 'ok' || current.tenant.id !== access.tenant.id || current.project.id !== access.project.id ||
           current.session.user.id !== access.session.user.id || !await hasEntitlement({ tenantId: access.tenant.id, entitlement: 'workspace.ai' })) return unavailable();

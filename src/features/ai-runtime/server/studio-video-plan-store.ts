@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
-import { studioVideoPlans, sharedJobs } from '@/shared/db/schema';
+import { sharedJobs, studioVideoPlans } from '@/shared/db/schema';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
 import { prepareStudioVideoPlan, type StudioVideoPlan } from './studio-video-plan';

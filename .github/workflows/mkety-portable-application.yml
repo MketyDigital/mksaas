@@ -50,3 +50,17 @@ jobs:
           test -f dist/shared-job-functions/package.json
       - name: Record package digest
         run: sha256sum dist/shared-job-functions/index.js dist/shared-job-functions/host.json dist/shared-job-functions/package.json
+  isolated-workspace-pdf-parser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node ops/workspace-pdf/extract.test.mjs

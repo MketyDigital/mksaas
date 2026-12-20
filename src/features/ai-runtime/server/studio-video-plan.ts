@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import { normalizeCapabilityPrice } from '@/features/product-contracts/server/capability-accounting';
-import { jobInputsDigest, type JobInputs } from '@/shared/infrastructure/job-inputs';
+import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { videoRequestSchema } from '@/shared/media/contracts';
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
