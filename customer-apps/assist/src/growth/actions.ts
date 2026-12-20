@@ -33,7 +33,7 @@ const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.general_in
  WHERE ga.customer_id=? AND ga.assistant_id=?`;
 
 async function findAction(db:D1Database,customerId:string,assistantId:string,userId:string,key:string|null,label:string|null){
- const filter=key?" AND ga.action_key=?":" AND ga.label=? AND ct.id IS NOT NULL AND s.welcome_mode='reply' AND EXISTS(SELECT 1 FROM json_each(s.welcome_action_keys_json) WHERE value=ga.action_key)";
+ const filter=key?" AND ga.action_key=?":" AND ga.label=? AND ct.id IS NOT NULL AND s.welcome_mode='reply' AND (EXISTS(SELECT 1 FROM json_each(s.welcome_action_keys_json) WHERE value=ga.action_key) OR (ga.kind='vip' AND (ga.action_key LIKE 'tplyes_%' OR ga.action_key LIKE 'tplno_%') AND EXISTS(SELECT 1 FROM growth_actions parent JOIN json_each(parent.config_json,'$.actionKeys') child ON child.value=ga.action_key WHERE parent.customer_id=ga.customer_id AND parent.assistant_id=ga.assistant_id AND parent.campaign_id=ga.campaign_id AND parent.kind='menu' AND parent.action_key LIKE 'tplvip_%' AND EXISTS(SELECT 1 FROM json_each(s.welcome_action_keys_json) WHERE value=parent.action_key))))";
  const rows=await db.prepare(FIND_ACTION+filter+" LIMIT 2").bind(userId,customerId,assistantId,key??label).all<any>();
  return rows.results?.length===1?rows.results[0]:null;
 }
@@ -120,6 +120,23 @@ async function finish(db:D1Database,row:any,id:string,status:string){
   .bind(status,now(),id,row.customer_id,row.assistant_id).run();
 }
 
+async function ensureVipTemplateCommands(row:any,chatId:string,deps:Deps){
+ if(!isVipTemplateWelcome(row))return;
+ const call=deps.call??growthTelegramCall;
+    // Chat-scoped commands leave other users and other campaigns' menus untouched.
+    try{
+     const scope={type:"chat",chat_id:Number(chatId)},commands=[{command:"proof",description:"Submit Verification Proof"}];
+     if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));commands.push({command:"admin",description:"Contact Admin"})}catch{}}
+     const scoped=await call(deps.token,"getMyCommands",{scope});
+     const defaults=scoped.ok&&Array.isArray(scoped.result)&&scoped.result.length?scoped:await call(deps.token,"getMyCommands",{});
+     if(defaults.ok&&Array.isArray(defaults.result)){
+      const retained=defaults.result.filter((x:any)=>x?.command!=="proof"&&x?.command!=="admin");
+      if(retained.length+commands.length<=100)await call(deps.token,"setMyCommands",{scope,commands:[...commands,...retained]});
+     }
+    }catch{}
+
+}
+
 async function execute(db:D1Database,row:any,chatId:string,userId:string,updateId:string,deps:Deps):Promise<boolean>{
  if(!row.contact_id||!await growthEnabled(db,row.customer_id,row.assistant_id))return false;
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return false;
@@ -128,9 +145,12 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
  try{
+  if(String(row.action_key).startsWith('tpl'))await ensureVipTemplateCommands(row,chatId,deps);
   if(row.kind==="vip"){
    const handled=await deps.onVip?.(row,String(config.methodId??""),chatId,userId);
-   await finish(db,row,claimed,handled?"handled":"failed");return Boolean(handled);
+   await finish(db,row,claimed,handled?"handled":"failed");
+   if(!handled)await call(deps.token,"sendMessage",{chat_id:chatId,text:"VIP verification is unavailable right now. Please try again or contact our team."});
+   return true;
   }
   if(row.kind==="human"){
    const handled=await deps.onHuman?.(chatId,userId);
@@ -143,17 +163,6 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const list=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
    const options=keys.map(key=>({key,label:String(list.results?.find(x=>x.action_key===key)?.label||"")}));
    if(options.every(x=>x.label))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:growthActionMarkup("reply",row.verified_bot_username,options)});
-    // Chat-scoped commands leave other users and other campaigns' menus untouched.
-    try{
-     const scope={type:"chat",chat_id:Number(chatId)},commands=[{command:"proof",description:"Submit Verification Proof"}];
-     if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));commands.push({command:"admin",description:"Contact Admin"})}catch{}}
-     const scoped=await call(deps.token,"getMyCommands",{scope});
-     const defaults=scoped.ok&&Array.isArray(scoped.result)&&scoped.result.length?scoped:await call(deps.token,"getMyCommands",{});
-     if(defaults.ok&&Array.isArray(defaults.result)){
-      const retained=defaults.result.filter((x:any)=>x?.command!=="proof"&&x?.command!=="admin");
-      if(retained.length+commands.length<=100)await call(deps.token,"setMyCommands",{scope,commands:[...commands,...retained]});
-     }
-    }catch{}
   }
   if(row.kind==="menu"){
    const keys=config.actionKeys;
