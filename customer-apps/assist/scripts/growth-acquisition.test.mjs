@@ -416,3 +416,26 @@ test("deleting a configured campaign retains only withdrawal protection and fres
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,1);
  db.close();
 });
+
+test("pausing before an action claim prevents the stale action from sending",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000)-5;
+ db.exec(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1);
+ INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('act','c','a','g','info','Info','content','{"contentId":"content"}',1);`);
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const calls=[];
+ await handleGrowthPrivateAction(adapter,"c","a",{chat:{type:"private",id:456},from:{id:456},date:at,text:"/start g_info"},"55",{
+  token:"test",canInteract:async()=>{db.exec("UPDATE growth_campaigns SET status='paused'");return true},
+  call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:2}}}
+ });
+ assert.equal(calls.length,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_action_events").get().n,0);
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const edit=()=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/content/content",{method:"PATCH",body:JSON.stringify({confirmed:true,kind:"text",expectedText:"Welcome",text:"New welcome"})}),adapter,owner,deps);
+ db.exec("INSERT INTO growth_action_events(id,customer_id,assistant_id,campaign_id,contact_id,action_id,telegram_update_id,status,created_at,updated_at) VALUES ('busy','c','a','g','ct','act','56','processing',1,1)");
+ assert.equal((await edit()).status,409);
+ assert.equal(db.prepare("SELECT text FROM growth_content").get().text,"Welcome");
+ db.exec("UPDATE growth_action_events SET status='sent'");
+ assert.equal((await edit()).status,200);
+ db.close();
+});
