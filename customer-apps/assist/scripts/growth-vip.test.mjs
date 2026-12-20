@@ -240,3 +240,25 @@ test("VIP template defaults to 30 days and validates configurable lifetime and p
  assert.equal(growthProofLink("ExampleBot","g"),"https://t.me/ExampleBot?start=gp_g");
  assert.equal(parseVipEvidence({photo:[{file_id:"photo"}]},{require_photo:1,require_reference:0}).valid,true);
 });
+
+test("VIP template accepts never-activated draft with selected welcome content and blank welcome text",async()=>{
+ const {db,adapter}=await fixture();
+ const {applyVipTemplate}=await import("../src/growth/template.ts");
+ db.exec("UPDATE growth_campaigns SET status='draft',acquisition_mode='channel_first'; INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('welcome','c','a','g','text','Saved welcome',1)");
+ const row=db.prepare("SELECT g.*,s.verified_bot_id,s.verified_bot_username,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id").get();
+ const owner={customerId:"c",userId:"reviewer",role:"owner"};
+ const body={confirmed:true,labels:["Join VIP","Learn","Reviews","Yes","No"],question:"Do you already have an account?",welcome:"",welcomeContentId:"welcome",infoUrl:"https://example.com/info",reviewsText:"Reviews",methodNames:["Existing account","New account"],onboarding:[{text:"Follow the guide",validityDays:"30"},{resourceUrl:"https://example.com/signup",validityDays:"90"}]};
+ const apply=(input)=>applyVipTemplate(new Request("https://example.test/template",{method:"POST",body:JSON.stringify(input)}),adapter,owner,row);
+ for(const [patch,code] of [[{welcomeContentId:""},"growth_template_welcome_content_or_text_required"],[{question:""},"growth_template_vip_question_required"],[{labels:["Join VIP","Learn","Reviews","Yes","Yes"]},"growth_template_buttons_must_be_unique_nonempty_and_not_reserved"],[{infoUrl:"http://example.com"},"growth_template_educational_invalid_https_link"],[{infoUrl:""},"growth_template_educational_content_text_or_link_required"]]){
+  const bad=await apply({...body,...patch});assert.equal(bad.status,400);assert.equal((await bad.json()).error,code);assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_actions").get().n,0);
+ }
+ const result=await apply(body);const data=await result.json();assert.equal(result.status,200,JSON.stringify(data));
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"draft");
+ assert.equal(db.prepare("SELECT welcome_content_id FROM growth_campaign_settings").get().welcome_content_id,"welcome");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_actions").get().n,5);
+ const info=db.prepare("SELECT config_json FROM growth_actions WHERE action_key=?").get(data.actionKeys[1]);
+ assert.equal(JSON.parse(info.config_json).resourceLink.label,"Open link");
+ const methods=db.prepare("SELECT require_photo,require_reference FROM growth_vip_methods WHERE id<>'m'").all();
+ assert.equal(methods.length,2);assert.ok(methods.every(x=>x.require_photo===1&&x.require_reference===0));
+ db.close();
+});
