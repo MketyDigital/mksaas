@@ -106,40 +106,11 @@ export async function actionMarkup(db:D1Database,row:any,onboarding=false){
  return growthActionMarkup(onboarding?"deep_link":row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
 }
 
-export const GROWTH_ONBOARDING_NOTICE="Starting or messaging this campaign bot enables channel updates and VIP offers. Send /stop any time to stop promotional messages.";
-const NOTICE_SHOWN="campaign_onboarding_notice_shown";
 export function growthWelcomeChannelMarkup(row:any,markup:any){
  const id=String(row.campaign_id||row.id||""),username=String(row.verified_bot_username||"");
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!/^[A-Za-z0-9_]{5,32}$/.test(username))return markup;
  if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Join Free Channel"}]]};
  return {...markup,inline_keyboard:[...(markup?.inline_keyboard||[]),[{text:"Join Free Channel",url:"https://t.me/"+username+"?start=gf_"+id}]]};
-}
-export function growthWelcomeText(kind:string,text:string,consentState:string){
- if(consentState!=="unknown")return text;
- const suffix="\n\n"+GROWTH_ONBOARDING_NOTICE;
- return text.length+suffix.length<=(kind==="text"?4096:1024)?text+suffix:text;
-}
-/** Record only a confirmed disclosure; no private reachability or grant is inferred from welcome delivery. */
-export async function markGrowthOnboardingNotice(db:D1Database,scope:{customer_id:string;assistant_id:string;campaign_id:string;contact_id:string}){
- await db.prepare("UPDATE growth_contacts SET consent_source=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND consent_state='unknown' AND consent_source IS NULL")
- .bind(NOTICE_SHOWN,scope.customer_id,scope.assistant_id,scope.campaign_id,scope.contact_id).run();
-}
-/** First actual private contact interaction activates disclosed onboarding, never revives an opt-out. */
-export async function activateGrowthOnboarding(db:D1Database,customerId:string,assistantId:string,userId:string,chatId:string,updateId:string,token:string,call=growthTelegramCall,campaignId?:string){
- const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND (? IS NULL OR g.id=?) AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' AND ct.reachability_event_id=? AND ct.consent_state='unknown') LIMIT 2").bind(customerId,assistantId,campaignId??null,campaignId??null,userId,chatId,Number(updateId)).all<any>();
- if(rows.results?.length!==1)return false;
- const g=rows.results[0],ct=await db.prepare("SELECT id,consent_source FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND private_chat_id=? AND reachability='eligible' AND reachability_event_id=? AND consent_state='unknown'").bind(customerId,assistantId,g.id,userId,chatId,Number(updateId)).first<any>();
- if(!ct)return false;
- // Legacy welcome messages or full-length media captions might not contain the disclosure.
- if(ct.consent_source!==NOTICE_SHOWN){
-  const response=await call(token,"sendMessage",{chat_id:chatId,text:GROWTH_ONBOARDING_NOTICE});
-  if(!response.ok)return false;
- }
- const at=seconds();
- const result=await db.prepare(`UPDATE growth_contacts SET consent_state='granted',consent_source='campaign_private_onboarding',consent_at=last_private_inbound_at,updated_at=?
-  WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND private_chat_id=? AND reachability='eligible' AND reachability_event_id=? AND consent_state='unknown'
-  AND campaign_id IN (SELECT g.id FROM (${ACTIVE_CAMPAIGN_SQL}) g WHERE g.customer_id=? AND g.assistant_id=? AND g.id=?)`).bind(at,customerId,assistantId,g.id,ct.id,chatId,Number(updateId),customerId,assistantId,g.id).run();
- return Number(result.meta.changes||0)>0;
 }
 
 async function finishWelcome(db:D1Database,row:any,status:string,now:number,error:string|null,messageId:string|null=null,retryAt=now){
@@ -194,7 +165,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
    let payload;let fallback=false;
    try{
     const markup=growthWelcomeChannelMarkup(row,await actionMarkup(db,row,!permanent));
-    const content={kind:row.content_kind,text:growthWelcomeText(row.content_kind,String(row.content_text??""),row.consent_state),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
+    const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
     payload=growthTelegramPayload(target,content,markup);
    }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)})}
    const stillWelcome=async()=>{
@@ -211,7 +182,6 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
     sent=await call(token,plain.method,plain.body);outcome=growthTelegramOutcome(sent);
    }
    if(outcome==="sent"){
-    if(!fallback&&String((payload.body as any).text??(payload.body as any).caption??"").includes(GROWTH_ONBOARDING_NOTICE))await markGrowthOnboardingNotice(db,row);
     await finishWelcome(db,row,"sent",clock(),null,sent.result?.message_id==null?null:String(sent.result.message_id));
    }
    else if(outcome==="retry"&&Number(row.welcome_attempts)<MAX_WELCOME_ATTEMPTS&&welcomeWindowOpen(Number(row.requested_at),clock()+retryDelay(sent),false)){
