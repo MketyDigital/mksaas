@@ -53,3 +53,12 @@ test("scheduled follow-ups are cancelled by newer customer or human activity, no
   assert.match(callback,/draft_text=CASE WHEN \?=1 THEN \? ELSE draft_text END/);
   assert.match(callback,/AND \(\?=0 OR o\.draft_text=\?\)/);
 });
+
+test("failed reanalysis reports exact reason and scoped saved portal draft without creating a send action",()=>{
+ assert.match(runtime,/opportunityId:String\(existing\.id\),reason:failureReason,draft:"",allowSend:false/);
+ assert.match(notifications,/WHERE id=\? AND customer_id=\? AND assistant_id=\? AND conversation_id=\? AND status='owner_action_required' AND blocked_reason=\?/);
+ assert.match(notifications,/savedOpportunity\?\.draft_text/);
+ assert.match(notifications,/Previous saved portal draft \(new review failed; verify before replying\)/);
+ assert.match(notifications,/Boolean\(eventId\).*input\.allowSend/);
+ assert.match(notifications,/draft && !savedOpportunity && codePoints<=256/);
+});

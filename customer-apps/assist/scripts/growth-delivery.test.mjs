@@ -17,7 +17,7 @@ async function fixture(){
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -267,5 +267,106 @@ test("a reverified replacement bot cannot inherit an already loaded token during
  });
  assert.equal(sends,0);
  assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
+ db.close();
+});
+
+test("delivery diagnostics distinguish no recipients from sent broadcasts and show actual enrollment",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE growth_contacts SET consent_state='unknown'; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1,'scheduled',1)");
+ const deps={now:()=>1000,getToken:async()=>"test",canDeliver:async()=>true,call:async()=>({ok:true,result:{message_id:3}})};
+ await processGrowthDeliveries(adapter,deps);
+ const session={customerId:"c",userId:"owner",role:"owner"},row={customer_id:"c",assistant_id:"a",id:"g",status:"active"};
+ const summary=async()=>await (await handleGrowthScheduleApi(new Request("https://example.test/delivery-summary"),adapter,session,row,["api","growth","campaigns","g","delivery-summary"])).json();
+ const empty=await summary();assert.equal(empty.audience.reachable,1);assert.equal(empty.audience.updates_not_enabled,1);assert.equal(empty.audience.eligible,0);
+ assert.equal(empty.broadcasts[0].status,"completed");assert.equal(empty.broadcasts[0].recipients,0);assert.equal(empty.broadcasts[0].sent,0);
+ db.exec("UPDATE growth_contacts SET consent_state='granted'; UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b2','c','a','g','content','all',1,'scheduled',2)");
+ await enrollGrowthContact(adapter,scope,"welcome",1,1000);
+ await processGrowthDeliveries(adapter,deps);
+ const data=await summary();assert.equal(data.audience.eligible,1);assert.equal(data.settings.auto_sequence_key,"welcome");assert.equal(data.enrollments[0].count,1);
+ assert.equal(data.broadcasts[0].recipients,1);assert.equal(data.broadcasts[0].sent,1);
+ db.close();
+});
+
+test("automatic conversion sequences end for VIP contacts while separate broadcasts still reach them",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1; UPDATE growth_steps SET audience='all'; UPDATE growth_contacts SET vip_membership='joined',vip_membership_at=1000;");
+ assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,1000),true);
+ db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1000,'scheduled',1)");
+ const deps={now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:9}}}};
+ await processGrowthDeliveries(adapter,deps);
+ assert.equal(db.prepare("SELECT status FROM growth_enrollments").get().status,"converted");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries WHERE enrollment_id IS NOT NULL").get().status,"suppressed");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries WHERE broadcast_id='b'").get().status,"sent");
+ assert.equal(calls.filter(x=>x[0]==="sendMessage").length,1);
+ db.close();
+});
+
+test("broadcast edits are compare-and-set before expansion and preserve history after sending",async()=>{
+ const {db,adapter}=await fixture();
+ const now=Math.floor(Date.now()/1000),session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active",verified_bot_id:"123",verified_bot_username:"ExampleBot"};
+ const request=(suffix,method,body)=>handleGrowthScheduleApi(new Request("https://example.test/",{method,...(body?{body:JSON.stringify(body)}:{})}),adapter,session,row,["api","growth","campaigns","g","broadcasts",...suffix]);
+ const {id}=await (await request([],"POST",{contentId:"content",audience:"all",dueAt:now+600})).json();
+ const edit={action:"edit",contentId:"content",audience:"non_vip",dueAt:now+1200,expectedDueAt:now+600,expectedContentId:"content",expectedAudience:"all",expectedActionMode:"callback",expectedActionKeys:"[]"};
+ assert.equal((await request([id],"PATCH",edit)).status,200);
+ assert.equal((await request([id],"PATCH",edit)).status,409);
+ assert.equal(db.prepare("SELECT due_at FROM growth_broadcasts").get().due_at,now+1200);
+ const calls=[];
+ await processGrowthDeliveries(adapter,{now:()=>now+1200,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return {ok:true,result:m==="getChatMember"?{status:"left"}:{message_id:9}}}});
+ assert.equal(calls.filter(m=>m==="sendMessage").length,1);
+ assert.equal((await request([id],"PATCH",{...edit,expectedDueAt:now+1200,expectedAudience:"non_vip"})).status,409);
+ assert.equal((await request([id],"DELETE",{confirmed:true})).status,409);
+ const fresh=await (await request([],"POST",{contentId:"content",audience:"all",dueAt:now+1200})).json();
+ assert.equal((await request([fresh.id],"PATCH",{action:"cancel"})).status,200);
+ assert.equal((await request([fresh.id],"DELETE",{confirmed:true})).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ assert.equal((await request([fresh.id],"DELETE",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,1);
+ assert.equal((await request([id],"DELETE",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,0);
+ db.close();
+});
+test("sequence revision read, disable, cancel and unused removal preserve delivered records",async()=>{
+ const {db,adapter}=await fixture();
+ const now=Math.floor(Date.now()/1000),session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active",verified_bot_id:"123",verified_bot_username:"ExampleBot"};
+ const request=(suffix,method,body)=>handleGrowthScheduleApi(new Request("https://example.test/",{method,...(body?{body:JSON.stringify(body)}:{})}),adapter,session,row,["api","growth","campaigns","g","sequences",...suffix]);
+ const loaded=await (await request(["sq"],"GET")).json();assert.equal(loaded.steps.length,2);
+ db.exec("UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1");
+ assert.equal((await request([],"PATCH",{action:"disable_automatic",expectedKey:"welcome",expectedVersion:2})).status,409);
+ assert.equal((await request([],"PATCH",{action:"disable_automatic",expectedKey:"welcome",expectedVersion:1})).status,200);
+ assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,now),true);
+ await processGrowthDeliveries(adapter,{now:()=>now,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m)=>({ok:true,result:m==="getChatMember"?{status:"left"}:{message_id:9}})});
+ assert.equal((await request(["sq"],"PATCH",{action:"cancel_enrollments",confirmed:true})).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ assert.equal((await request(["sq"],"PATCH",{action:"cancel_enrollments",confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT status FROM growth_enrollments").get().status,"cancelled");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"sent");
+ assert.equal((await request(["sq"],"DELETE",{confirmed:true})).status,409);
+ db.exec("UPDATE growth_campaigns SET status='draft'");
+ const created=await (await request([],"POST",{key:"unused",name:"Unused",steps:[{contentId:"content",audience:"all",delaySeconds:120}]})).json();
+ assert.equal((await request([created.id],"DELETE",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps WHERE sequence_key='unused'").get().n,0);
+ db.close();
+});
+
+test("paused sequence edits replace steps atomically without allocating another version",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000);
+ const session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"paused",verified_bot_id:"123",verified_bot_username:"ExampleBot"};
+ const call=(method,body)=>handleGrowthScheduleApi(new Request("https://example.test/",{method,body:JSON.stringify(body)}),adapter,session,row,["api","growth","campaigns","g","sequences","sq"]);
+ assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,at),true);
+ const body={action:"edit",confirmed:true,key:"welcome",name:"New sequence",automatic:true,steps:[{contentId:"content",audience:"all",delaySeconds:30}],expectedToken:null,restart:false};
+ assert.equal((await call("PATCH",body)).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ assert.equal((await call("PATCH",body)).status,409);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,2);
+ assert.equal((await call("PATCH",{...body,restart:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_sequences").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,1);
+ assert.equal(db.prepare("SELECT audience FROM growth_steps").get().audience,"non_vip");
+ assert.equal(db.prepare("SELECT version FROM growth_sequences").get().version,1);
+ assert.equal((await call("PATCH",{...body,restart:true})).status,409);
+ db.exec("UPDATE growth_campaign_settings SET auto_sequence_key=NULL,auto_sequence_version=NULL");
+ assert.equal((await call("DELETE",{confirmed:true,deleteHistory:true})).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,0);
  db.close();
 });

@@ -1,27 +1,31 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { type ChangeEvent, useRef, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 
 import { readMeteredChatStream } from './read-metered-chat-stream';
 
 type Conversation = { id: string; title: string };
-type Turn = { id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
+type Source = { name: string; content: string };
+type Turn = { sourceNames: string[]; nativeSearch: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug }: { tenantSlug: string; projectSlug: string }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
   const [draft, setDraft] = useState('');
+  const [sources, setSources] = useState<Source[]>([]);
+  const [nativeSearch, setNativeSearch] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [preview, setPreview] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const lock = useRef(false);
   const stop = useRef<AbortController | null>(null);
-  const retry = useRef<{ conversationId: string; prompt: string; operationKey: string } | null>(null);
+  const retry = useRef<{ conversationId: string; prompt: string; optionsKey: string; operationKey: string } | null>(null);
 
   async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const response = await fetch(url, { cache: 'no-store', ...options });
@@ -43,26 +47,41 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug }: { tenantSlug: s
     catch { setError('Saved chat could not complete. Refresh history before retrying.'); }
     finally { lock.current = false; setBusy(false); }
   }
+  async function attach(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    await exclusively(async () => {
+      if (files.length > 3 || files.some((file) => file.size < 1 || file.size > 16000)) throw new Error('File size');
+      const next = await Promise.all(files.map(async (file) => ({ name: file.name.slice(0, 200), content: await file.text() })));
+      if (next.some(({ content }) => !content.trim() || content.includes('\0')) || new TextEncoder().encode(JSON.stringify(next)).byteLength > 24000) throw new Error('File size');
+      setSources(next);
+    });
+  }
   async function send() {
     const prompt = draft.trim();
     if (!history || !prompt || history.turns.some((turn) => turn.status === 'pending')) return;
     const conversationId = history.conversation.id;
     await exclusively(async () => {
+      const options = { nativeSearch: nativeSearchAvailable && nativeSearch, sources };
+      const optionsKey = JSON.stringify(options);
       const previous = retry.current;
-      const operationKey = previous?.conversationId === conversationId && previous.prompt === prompt ? previous.operationKey : crypto.randomUUID();
-      retry.current = { conversationId, prompt, operationKey };
+      const operationKey = previous?.conversationId === conversationId && previous.prompt === prompt && previous.optionsKey === optionsKey ? previous.operationKey : crypto.randomUUID();
+      retry.current = { conversationId, prompt, optionsKey, operationKey };
       const controller = new AbortController();
       stop.current = controller;
       setStreaming(true);
       setPreview('');
       try {
         const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-          body: JSON.stringify({ action: 'send', conversationId, operationKey, prompt }) });
-        await readMeteredChatStream(response, (delta) => setPreview((current) => current + delta), () => {});
+          body: JSON.stringify({ action: 'send', conversationId, operationKey, prompt, options }) });
+        await readMeteredChatStream(response, (delta) => setPreview((current) => current + delta), setSearching);
         setDraft('');
+        setSources([]);
         retry.current = null;
       } finally {
         setStreaming(false);
+        setSearching(false);
         stop.current = null;
         setPreview('');
         await read(conversationId);
@@ -74,7 +93,7 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug }: { tenantSlug: s
   return (
     <section className="space-y-4 rounded-2xl border p-4" aria-label="Private saved chats">
       <h2 className="text-lg font-semibold">Private saved chats</h2>
-      <p className="text-sm text-muted-foreground">Saved chats use metered AI. Files, prototypes and project tools are not yet supported in this mode.</p>
+      <p className="text-sm text-muted-foreground">Saved chats use metered AI. Text attachments are stored privately with the current turn. Earlier attachment contents are not resent automatically. Prototypes and project tools use the separate builder.</p>
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void exclusively(async () => {
           await list(); if (history) await read(history.conversation.id);
@@ -82,12 +101,12 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug }: { tenantSlug: s
         <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void exclusively(async () => {
           const { conversation } = await request<{ conversation: Conversation }>(endpoint, { method: 'POST',
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create', title: 'New saved chat' }) });
-          setDraft(''); retry.current = null; await read(conversation.id); await list();
+          setDraft(''); setSources([]); retry.current = null; await read(conversation.id); await list();
         })}>New saved chat</button>
         <select aria-label="Open saved conversation" className="max-w-full rounded border bg-background px-3 py-2 text-sm" disabled={busy}
           value={history?.conversation.id ?? ''} onChange={(event) => {
             const id = event.target.value;
-            if (id) void exclusively(async () => { setDraft(''); retry.current = null; await read(id); });
+            if (id) void exclusively(async () => { setDraft(''); setSources([]); retry.current = null; await read(id); });
           }}>
           <option value="">Select conversation</option>
           {conversations.map((chat, index) => <option key={chat.id} value={chat.id}>{chat.title} · {index + 1}</option>)}
@@ -101,7 +120,8 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug }: { tenantSlug: s
         })}>Load older messages</button> : null}
         <div role="log" className="max-h-[50vh] space-y-4 overflow-auto">
           {history.turns.map((turn) => <article key={turn.id} className="space-y-2 rounded border p-3">
-            <p className="text-xs font-semibold">You</p>
+            <p className="text-xs font-semibold">You{turn.nativeSearch ? ' · web search' : ''}</p>
+            {turn.sourceNames?.length ? <p className="text-xs text-muted-foreground">Attached: {turn.sourceNames.join(', ')}</p> : null}
             <ChatMessageRenderer content={turn.prompt} tenantSlug={tenantSlug} isUserMessage />
             {turn.answer ? <>
               <p className="text-xs font-semibold">Mkety AI</p>
@@ -109,9 +129,20 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug }: { tenantSlug: s
               {turn.citations.map(({ url, title }) => <a key={url} className="block break-words text-sm underline" href={url} target="_blank" rel="noreferrer">{title || url}</a>)}
             </> : <p className="text-sm text-muted-foreground">{turn.status === 'pending' ? 'Pending · refresh to check recovery status' : 'Interrupted · no final answer saved'}</p>}
           </article>)}
+          {searching ? <p className="text-sm" role="status">Searching the web…</p> : null}
           {preview ? <p className="whitespace-pre-wrap text-sm" aria-live="polite">{preview}</p> : null}
         </div>
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          {history.turns.some((turn) => turn.status === 'pending') ? <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void exclusively(async () => {
+            await request(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'recover', conversationId: history.conversation.id }) });
+            await read(history.conversation.id);
+          })}>Check abandoned turn (after 10 minutes)</button> : null}
+          <label className="block text-sm">Attach text files (up to 3)
+            <input type="file" multiple accept=".txt,.md,.csv,.json,.xml,.yaml,.html,.css,.js,.ts" disabled={busy} onChange={(event) => void attach(event)} />
+          </label>
+          {sources.length ? <p className="text-sm">{sources.map(({ name }) => name).join(', ')} <button type="button" disabled={busy} onClick={() => setSources([])}>Remove</button></p> : null}
+          {nativeSearchAvailable ? <label className="block text-sm"><input type="checkbox" checked={nativeSearch} disabled={busy} onChange={(event) => setNativeSearch(event.target.checked)} /> Metered web search</label> : null}
           <textarea aria-label="Saved chat message" maxLength={4000} value={draft} onChange={(event) => setDraft(event.target.value)}
             disabled={busy} className="w-full rounded border bg-background p-3" />
           <button type="submit" disabled={busy || !draft.trim() || history.turns.some((turn) => turn.status === 'pending')}

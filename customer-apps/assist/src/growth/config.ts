@@ -105,10 +105,62 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  const schedule=await handleGrowthScheduleApi(request,db,session,row,path);if(schedule)return schedule;
  const vip=await handleGrowthVipApi(request,db,session,row,path,deps.media);if(vip)return vip;
  const audience=await handleGrowthAudienceApi(request,db,session,row,path);if(audience)return audience;
+ // A deliberate hard delete is different from archive. All campaign-scoped
+ // SQL children cascade; shared assistant/approval/conversation records do not.
+ // External evidence must be purged first using the retryable storage workflow.
+ if(path.length===4&&request.method==="DELETE"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true||body?.name!==row.name)return json({error:"growth_delete_name_confirmation_required"},400);
+  if(!["draft","paused","archived"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
+  const at=now();
+  const result=await db.batch([
+   db.prepare(`DELETE FROM growth_campaigns WHERE customer_id=? AND assistant_id=? AND id=? AND name=? AND status IN ('draft','paused','archived')
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_campaigns.customer_id AND v.assistant_id=growth_campaigns.assistant_id AND v.campaign_id=growth_campaigns.id AND (v.status IN ('capturing','evidence_ready','review') OR v.evidence_hold=1 OR v.evidence_r2_key IS NOT NULL OR v.invite_status='processing' OR v.notice_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=growth_campaigns.customer_id AND d.assistant_id=growth_campaigns.assistant_id AND d.campaign_id=growth_campaigns.id AND d.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests j WHERE j.customer_id=growth_campaigns.customer_id AND j.assistant_id=growth_campaigns.assistant_id AND j.campaign_id=growth_campaigns.id AND (j.welcome_status='processing' OR j.approval_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_join_requests j WHERE j.customer_id=growth_campaigns.customer_id AND j.assistant_id=growth_campaigns.assistant_id AND j.campaign_id=growth_campaigns.id AND j.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events e WHERE e.customer_id=growth_campaigns.customer_id AND e.assistant_id=growth_campaigns.assistant_id AND e.campaign_id=growth_campaigns.id AND (e.welcome_status='processing' OR e.invite_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events e WHERE e.customer_id=growth_campaigns.customer_id AND e.assistant_id=growth_campaigns.assistant_id AND e.campaign_id=growth_campaigns.id AND e.status='processing')`).bind(...scope,row.name),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.campaign.deleted','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,at)
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true,deleted:true}):json({error:"growth_delete_requires_no_pending_work_or_stored_evidence"},409);
+ }
+ if(path.length===5&&["archive","restore"].includes(path[4])&&request.method==="POST"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const restoring=path[4]==="restore",at=now();
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_campaigns SET status=CASE WHEN ?=1 THEN CASE WHEN EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.campaign_id=growth_campaigns.id AND s.activated_at IS NOT NULL) THEN 'paused' ELSE 'draft' END ELSE 'archived' END,updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND id=? AND ((?=1 AND status='archived') OR (?=0 AND status IN ('draft','paused')
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_campaigns.customer_id AND v.assistant_id=growth_campaigns.assistant_id AND v.campaign_id=growth_campaigns.id AND v.status IN ('awaiting_evidence','capturing','evidence_ready','review'))
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=growth_campaigns.customer_id AND d.assistant_id=growth_campaigns.assistant_id AND d.campaign_id=growth_campaigns.id AND d.status='processing')))`).bind(restoring?1:0,at,...scope,restoring?1:0,restoring?1:0),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,restoring?"growth.campaign.restored":"growth.campaign.archived",row.id,at)
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_archive_requires_pause_and_no_pending_review"},409);
+ }
  if(path.length===4&&request.method==="GET"){
   const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
   return json({campaign:row,content:content.results??[],actions:actions.results??[]});
+ }
+ if(path[4]==="contacts"&&validId(path[5])&&path.length===6&&request.method==="DELETE"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if((await request.json<any>().catch(()=>null))?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const result=await db.batch([
+   db.prepare(`DELETE FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?
+    AND consent_state<>'withdrawn' AND reachability<>'blocked'
+    AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=growth_contacts.customer_id AND g.assistant_id=growth_contacts.assistant_id AND g.id=growth_contacts.campaign_id AND g.status IN ('draft','paused'))
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_applications v WHERE v.customer_id=growth_contacts.customer_id AND v.assistant_id=growth_contacts.assistant_id AND v.campaign_id=growth_contacts.campaign_id AND v.contact_id=growth_contacts.id AND (v.status IN ('capturing','evidence_ready','review') OR v.evidence_hold=1 OR v.evidence_r2_key IS NOT NULL OR v.invite_status='processing' OR v.notice_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.customer_id=growth_contacts.customer_id AND d.assistant_id=growth_contacts.assistant_id AND d.campaign_id=growth_contacts.campaign_id AND d.contact_id=growth_contacts.id AND d.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests j WHERE j.customer_id=growth_contacts.customer_id AND j.assistant_id=growth_contacts.assistant_id AND j.campaign_id=growth_contacts.campaign_id AND j.contact_id=growth_contacts.id AND (j.welcome_status='processing' OR j.approval_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_vip_join_requests j WHERE j.customer_id=growth_contacts.customer_id AND j.assistant_id=growth_contacts.assistant_id AND j.campaign_id=growth_contacts.campaign_id AND j.contact_id=growth_contacts.id AND j.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events e WHERE e.customer_id=growth_contacts.customer_id AND e.assistant_id=growth_contacts.assistant_id AND e.campaign_id=growth_contacts.campaign_id AND e.contact_id=growth_contacts.id AND (e.welcome_status='processing' OR e.invite_status='processing'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events e WHERE e.customer_id=growth_contacts.customer_id AND e.assistant_id=growth_contacts.assistant_id AND e.campaign_id=growth_contacts.campaign_id AND e.contact_id=growth_contacts.id AND e.status='processing')`).bind(...scope,path[5]),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.contact.deleted','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,now())
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_contact_delete_blocked"},409);
  }
  if(path[4]==="contacts"&&validId(path[5])&&path[6]==="consent"&&path.length===7&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),source=str(body?.source,500),state=body?.state;
@@ -124,28 +176,32 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  if(path.length===4&&request.method==="PATCH"){
   if(session.role!=="owner")return json({error:"owner_required"},403);
   const body=await request.json<any>().catch(()=>null);
+  const old=body?.expected;
+  const editFields=["name","acquisition_mode","general_chat_id","vip_chat_id","studio_chat_id","general_invite_url","vip_invite_url","admin_chat_url","auto_approve","status","updated_at"];
+  if(!old||editFields.some(k=>(old[k]??null)!==(row[k]??null)))return json({error:"growth_configuration_changed_reload"},409);
   let input;try{input=normalizeGrowthDraft({...body,assistantId:row.assistant_id,consentSource:row.consent_source})}catch{return json({error:"invalid_growth_draft"},400)}
   if(input.general!==row.general_chat_id&&input.generalLink===row.general_invite_url)input.generalLink=null;
   if(input.vip!==row.vip_chat_id&&input.vipLink===row.vip_invite_url)input.vipLink=null;
   const channelChanged=input.general!==row.general_chat_id||input.vip!==row.vip_chat_id||input.studio!==(row.studio_chat_id??null);
   const generalChanged=input.general!==row.general_chat_id||input.generalLink!==(row.general_invite_url??null);
+  const acquisitionChanged=generalChanged||input.acquisitionMode!==row.acquisition_mode;
   const vipChanged=input.vip!==row.vip_chat_id||input.vipLink!==(row.vip_invite_url??null);
   if(channelChanged&&(row.status!=="draft"||row.activated_at))return json({error:"growth_channels_locked_after_activation"},409);
   const at=now();
   const result=await db.batch([
    db.prepare(`UPDATE growth_campaigns SET name=?,acquisition_mode=?,general_chat_id=?,vip_chat_id=?,studio_chat_id=?,general_invite_url=?,vip_invite_url=?,admin_chat_url=?,auto_approve=?,updated_at=?
-    WHERE customer_id=? AND assistant_id=? AND id=? AND status=? AND updated_at=? AND general_chat_id=? AND vip_chat_id=? AND studio_chat_id IS ? AND general_invite_url IS ? AND vip_invite_url IS ?`)
-    .bind(input.name,input.acquisitionMode,input.general,input.vip,input.studio,input.generalLink,input.vipLink,input.adminUrl,input.autoApprove,at,...scope,row.status,row.updated_at,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url??null,row.vip_invite_url??null),
+    WHERE customer_id=? AND assistant_id=? AND id=? AND status=? AND updated_at=? AND general_chat_id=? AND vip_chat_id=? AND studio_chat_id IS ? AND general_invite_url IS ? AND vip_invite_url IS ? AND name=? AND acquisition_mode=? AND admin_chat_url IS ? AND auto_approve=?`)
+    .bind(input.name,input.acquisitionMode,input.general,input.vip,input.studio,input.generalLink,input.vipLink,input.adminUrl,input.autoApprove,at,...scope,row.status,row.updated_at,row.general_chat_id,row.vip_chat_id,row.studio_chat_id??null,row.general_invite_url??null,row.vip_invite_url??null,row.name,row.acquisition_mode,row.admin_chat_url??null,row.auto_approve),
    db.prepare(`UPDATE growth_campaign_settings SET
     verified_at=CASE WHEN ? THEN NULL ELSE verified_at END,
     general_link_bot_id=CASE WHEN ? THEN NULL ELSE general_link_bot_id END,general_link_verified_at=CASE WHEN ? THEN NULL ELSE general_link_verified_at END,
     vip_link_bot_id=CASE WHEN ? THEN NULL ELSE vip_link_bot_id END,vip_link_verified_at=CASE WHEN ? THEN NULL ELSE vip_link_verified_at END,
     external_consent_enabled=CASE WHEN ? THEN 0 ELSE external_consent_enabled END,consent_attested_at=CASE WHEN ? THEN NULL ELSE consent_attested_at END,consent_attested_by=CASE WHEN ? THEN NULL ELSE consent_attested_by END,updated_at=?
     WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND changes()>0`)
-    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,generalChanged?1:0,generalChanged?1:0,generalChanged?1:0,at,...scope)
+    .bind(channelChanged?1:0,generalChanged?1:0,generalChanged?1:0,vipChanged?1:0,vipChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,acquisitionChanged?1:0,at,...scope),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.draft.updated','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,at)
   ]);
   if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
-  await audit(db,session,"growth.draft.updated",row.id);
   return json({ok:true,verificationRequired:channelChanged});
  }
  if(path[4]==="verify"&&path.length===5&&request.method==="POST"){
@@ -189,11 +245,53 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const link=String(created.result.invite_link),at=now();
   const result=await db.batch([
    db.prepare("UPDATE growth_campaigns SET "+prefix+"_invite_url=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=? AND status IN ('draft','paused') AND "+prefix+"_chat_id=? AND "+prefix+"_invite_url IS ? AND EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.campaign_id=growth_campaigns.id AND s.customer_id=growth_campaigns.customer_id AND s.assistant_id=growth_campaigns.assistant_id AND s.verified_at IS NOT NULL AND s.verified_bot_id=?)").bind(link,at,...scope,row[prefix+"_chat_id"],row[prefix+"_invite_url"]??null,row.verified_bot_id),
-   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=? AND changes()>0").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
+   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=?"+(kind==="general"?",external_consent_enabled=0,consent_attested_at=NULL,consent_attested_by=NULL":"")+" WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=? AND changes()>0").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
   ]);
   if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.invite.created."+prefix,row.id);
   return json({ok:true,inviteUrl:link});
+ }
+ // Paused owners may modify published content and remove unreferenced items.
+ // A remaining live or historical content reference must be removed explicitly.
+ if(path.length===6&&["content","actions"].includes(path[4])&&["DELETE","PATCH"].includes(request.method)){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const draftGuard=(table:string)=>`EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=${table}.campaign_id AND g.customer_id=${table}.customer_id AND g.assistant_id=${table}.assistant_id AND g.status IN ('draft','paused'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.welcome_status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.welcome_status='processing')`;
+  let statement:D1PreparedStatement;
+  if(path[4]==="content"){
+   const co="growth_content",where=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND ${draftGuard(co)}`;
+   if(request.method==="PATCH"){
+    const value=str(body.text,body.kind==="text"?4096:1024);
+    if((body.kind==="text"&&!value)||!["text","photo","video"].includes(body.kind)||typeof body.expectedText!=="string")return json({error:"growth_text_required"},400);
+    statement=db.prepare(`UPDATE growth_content SET text=?,entities_json='[]' WHERE ${where} AND kind=? AND text=?`).bind(value,...scope,path[5],body.kind,body.expectedText);
+   }else{
+    const ref=(table:string)=>`${table}.customer_id=${co}.customer_id AND ${table}.assistant_id=${co}.assistant_id AND ${table}.campaign_id=${co}.campaign_id`;
+    statement=db.prepare(`DELETE FROM growth_content WHERE ${where}
+     AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE ${ref("s")} AND s.welcome_content_id=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE ${ref("a")} AND a.kind='content' AND json_extract(a.config_json,'$.contentId')=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_steps st WHERE ${ref("st")} AND st.content_id=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_broadcasts b WHERE ${ref("b")} AND b.content_id=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE ${ref("d")} AND d.content_id=${co}.id)`).bind(...scope,path[5]);
+   }
+  }else{
+   if(request.method!=="DELETE")return json({error:"method_not_allowed"},405);
+   const a="growth_actions",ref=(table:string)=>`${table}.customer_id=${a}.customer_id AND ${table}.assistant_id=${a}.assistant_id AND ${table}.campaign_id=${a}.campaign_id`;
+   statement=db.prepare(`DELETE FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=? AND ${draftGuard(a)}
+    AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s,json_each(s.welcome_action_keys_json) j WHERE ${ref("s")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_actions m,json_each(m.config_json,'$.actionKeys') j WHERE ${ref("m")} AND m.kind='menu' AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_steps st,json_each(st.action_keys_json) j WHERE ${ref("st")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_broadcasts b,json_each(b.action_keys_json) j WHERE ${ref("b")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d,json_each(d.action_keys_json) j WHERE ${ref("d")} AND j.value=${a}.action_key)
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events ev WHERE ${ref("ev")} AND ev.action_id=${a}.id AND ev.status='processing')`).bind(...scope,path[5]);
+  }
+  const result=await db.batch([statement,db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,"growth."+path[4]+"."+request.method.toLowerCase(),row.id,now())]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_item_in_use_or_changed"},409);
  }
  if(path[4]==="content"&&path.length===5&&request.method==="POST"){
   const body=await request.json<any>().catch(()=>null),text=str(body?.text,4096);
@@ -204,10 +302,11 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  }
  if(path[4]==="actions"&&path.length===5&&["POST","PATCH"].includes(request.method)){
   const editing=request.method==="PATCH";
-  if(editing&&(row.status!=="draft"||row.activated_at))return json({error:"growth_action_locked_after_activation"},409);
+  if(editing&&session.role!=="owner")return json({error:"owner_required"},403);
+  if(editing&&!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
   const body=await request.json<any>().catch(()=>null),actionKey=str(body?.key,48),label=str(body?.label,120),kind=str(body?.kind,20);
   if(!keyPattern.test(actionKey)||!label||!["content","menu","sequence","vip","ai","human","url"].includes(kind))return json({error:"invalid_growth_action"},400);
-  if(label==="Get campaign updates")return json({error:"growth_reserved_action_label"},400);
+  if(["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(label))return json({error:"growth_reserved_action_label"},400);
   const config:Record<string,unknown>={};
   if(kind==="content"){
    if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
@@ -229,20 +328,35 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    try{config.url=normalizeGrowthAdminUrl(str(body.url,256))}catch{return json({error:"invalid_growth_admin_url"},400)}
   }
   if(editing){
-   // Keep immutable action key and only edit unactivated drafts; existing
-   // scheduled payloads and externally delivered buttons must not change.
-   const result=await db.prepare(`UPDATE growth_actions SET label=?,kind=?,config_json=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=?
-    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_actions.campaign_id AND g.customer_id=growth_actions.customer_id AND g.assistant_id=growth_actions.assistant_id AND g.status='draft' AND s.activated_at IS NULL)`)
-    .bind(label,kind,JSON.stringify(config),...scope,actionKey).run();
-   if(!Number(result.meta.changes||0))return json({error:"growth_action_not_found"},404);
+   // An explicit paused edit changes future handling of the existing action key.
+   const old=body.expected;
+   if(!old||typeof old.label!=="string"||typeof old.kind!=="string"||typeof old.config_json!=="string")return json({error:"growth_configuration_changed_reload"},409);
+   let result;try{result=await db.prepare(`UPDATE growth_actions SET label=?,kind=?,config_json=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=? AND label=? AND kind=? AND config_json=?
+    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_actions.campaign_id AND g.customer_id=growth_actions.customer_id AND g.assistant_id=growth_actions.assistant_id AND g.status IN ('draft','paused'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.welcome_status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.welcome_status='processing')`)
+    .bind(label,kind,JSON.stringify(config),...scope,actionKey,old.label,old.kind,old.config_json).run()}catch(error){return json({error:String(error).includes("growth_menu_cycle")?"growth_menu_cycle":"growth_action_dependency_changed"},409)}
+   if(!Number(result.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
    await audit(db,session,"growth.action.updated",row.id);
    return json({ok:true});
   }
   const id=crypto.randomUUID();
-  const result=await db.prepare(`INSERT OR IGNORE INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at)
-    VALUES (?,?,?,?,?,?,?,?,?)`).bind(id,...scope,actionKey,label,kind,JSON.stringify(config),now()).run();
+  let result;try{result=await db.prepare(`INSERT OR IGNORE INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=? AND g.customer_id=? AND g.assistant_id=? AND g.status IN ('draft','paused'))`).bind(id,...scope,actionKey,label,kind,JSON.stringify(config),now(),scope[2],scope[0],scope[1]).run()}catch(error){return json({error:String(error).includes("growth_menu_cycle")?"growth_menu_cycle":"growth_action_dependency_changed"},409)}
   if(!Number(result.meta.changes||0))return json({error:"growth_action_key_conflict"},409);
   return json({id},201);
+ }
+ if(path[4]==="welcome"&&path.length===5&&request.method==="DELETE"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if((await request.json<any>().catch(()=>null))?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_campaign_settings SET welcome_content_id=NULL,welcome_action_keys_json='[]',fallback_text='',updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_campaign_settings.campaign_id AND g.customer_id=growth_campaign_settings.customer_id AND g.assistant_id=growth_campaign_settings.assistant_id AND g.status IN ('draft','paused'))`).bind(now(),...scope),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.welcome.cleared','growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,customerId,row.id,now())
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"campaign_must_be_paused"},409);
  }
  if(path[4]==="welcome"&&path.length===5&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),mode=body?.mode as GrowthMode,keys=body?.actionKeys;
@@ -260,8 +374,13 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   try{const markup=actions.length?growthActionMarkup(mode,row.verified_bot_username||"ExampleBot",actions):undefined;
     growthTelegramPayload("123",{kind:content.kind,text:content.text,fileId:content.telegram_file_id},markup);
   }catch{return json({error:"invalid_growth_welcome"},400)}
-  await db.prepare("UPDATE growth_campaign_settings SET welcome_content_id=?,welcome_mode=?,welcome_action_keys_json=?,fallback_text=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=?")
-   .bind(content.id,mode,JSON.stringify(keys),fallback,now(),...scope).run();
+  const old=body.expected;
+  if(!old||typeof old.welcome_mode!=="string"||typeof old.welcome_action_keys_json!=="string"||typeof old.fallback_text!=="string")return json({error:"growth_configuration_changed_reload"},409);
+  let changed;try{changed=await db.prepare(`UPDATE growth_campaign_settings SET welcome_content_id=?,welcome_mode=?,welcome_action_keys_json=?,fallback_text=?,updated_at=?
+    WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND welcome_content_id IS ? AND welcome_mode=? AND welcome_action_keys_json=? AND fallback_text=?
+    AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=growth_campaign_settings.customer_id AND g.assistant_id=growth_campaign_settings.assistant_id AND g.id=growth_campaign_settings.campaign_id AND g.status IN ('draft','paused'))`)
+   .bind(content.id,mode,JSON.stringify(keys),fallback,now(),...scope,old.welcome_content_id??null,old.welcome_mode,old.welcome_action_keys_json,old.fallback_text).run()}catch{return json({error:"growth_action_dependency_changed"},409)}
+  if(!Number(changed.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.welcome.updated",row.id);
   return json({ok:true});
  }

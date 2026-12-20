@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { check, foreignKey, index, integer, jsonb, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
+import type { SavedTurnOptions } from '@/features/projects/server/workspace-saved-options';
+
 import { users } from './auth';
 import { projects } from './projects';
 import { appSchema } from './schema';
@@ -37,6 +39,7 @@ export const workspaceConversationTurns = appSchema.table(
     operationKey: varchar('operation_key', { length: 100 }).notNull(),
     mode: varchar('mode', { length: 16 }).$type<'chat' | 'prototype'>().notNull(),
     prompt: text('prompt').notNull(),
+    options: jsonb('options').$type<SavedTurnOptions>().notNull().default({ nativeSearch: false, sources: [] }),
     answer: text('answer'),
     citations: jsonb('citations').$type<Array<{ url: string; title?: string }>>().notNull().default([]),
     status: varchar('status', { length: 16 }).$type<'pending' | 'completed' | 'interrupted'>().notNull().default('pending'),

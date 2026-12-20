@@ -1,8 +1,10 @@
-import { and, desc, eq, lt } from 'drizzle-orm';
+import { and, desc, eq, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
 import { workspaceConversations as conversations, workspaceConversationTurns as turns } from '@/shared/db/schema';
+
+import { savedTurnOptions } from './workspace-saved-options';
 
 type Scope = { tenantId: string; projectId: string; userId: string };
 const id = z.uuid();
@@ -11,6 +13,7 @@ const beginInput = z.strictObject({
   operationKey: operation,
   mode: z.enum(['chat', 'prototype']),
   prompt: z.string().trim().min(1).max(4000),
+  options: savedTurnOptions.default({ nativeSearch: false, sources: [] }),
 });
 const answerInput = z.string().trim().min(1).max(32000);
 const citationInput = z.array(z.strictObject({
@@ -62,7 +65,9 @@ export function createWorkspaceConversationStore(database: Database, scope: Scop
           eq(turns.conversationId, conversation.id), eq(turns.operationKey, input.operationKey),
         ));
         if (existing) {
-          if (existing.mode !== input.mode || existing.prompt !== input.prompt) throw new Error('Conversation operation conflict.');
+          if (existing.mode !== input.mode || existing.prompt !== input.prompt ||
+            existing.options.nativeSearch !== input.options.nativeSearch ||
+            JSON.stringify(existing.options.sources.map(({ name, content }) => [name, content])) !== JSON.stringify(input.options.sources.map(({ name, content }) => [name, content]))) throw new Error('Conversation operation conflict.');
           return { created: false, turn: existing };
         }
         const [pending] = await tx.select({ id: turns.id }).from(turns).where(and(
@@ -75,6 +80,20 @@ export function createWorkspaceConversationStore(database: Database, scope: Scop
         await tx.update(conversations).set({ nextTurn: conversation.nextTurn + 1, updatedAt: new Date() })
           .where(eq(conversations.id, conversation.id));
         return { created: true, turn: turn! };
+      });
+    },
+    // The route has a 30-second maximum lifetime; allow a conservative ten
+    // minutes before closing a stranded history turn. Never release holds,
+    // replay provider calls or assert whether a provider was charged.
+    async recoverStale(conversationId: string) {
+      return database.transaction(async (tx) => {
+        const [conversation] = await tx.select().from(conversations).where(owned(conversationId)).for('update');
+        if (!conversation) return null;
+        const recovered = await tx.update(turns).set({ status: 'interrupted', finishedAt: sql`clock_timestamp()` })
+          .where(and(eq(turns.conversationId, conversation.id), eq(turns.status, 'pending'),
+            sql`${turns.createdAt} < clock_timestamp() - interval '10 minutes'`)).returning({ id: turns.id });
+        if (recovered.length) await tx.update(conversations).set({ updatedAt: sql`clock_timestamp()` }).where(eq(conversations.id, conversation.id));
+        return { recovered: recovered.length };
       });
     },
     // Call only after the runtime has finished and returned its final answer.

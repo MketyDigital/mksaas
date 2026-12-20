@@ -1,3 +1,4 @@
+import type { SavedTurnOptions } from './workspace-saved-options';
 import type { createWorkspaceConversationStore } from './workspace-conversation-store';
 
 type Store = ReturnType<typeof createWorkspaceConversationStore>;
@@ -8,9 +9,11 @@ type Result = { answer: string; citations: Array<{ url: string; title?: string }
  * conservative byte budget; the latest user prompt is never truncated. */
 export function savedWorkspaceContext(
   history: Array<{ ordinal: number; status: string; prompt: string; answer: string | null }>,
-  current: { ordinal: number; prompt: string },
+  current: { ordinal: number; prompt: string; options?: SavedTurnOptions },
 ): Message[] {
-  const messages: Message[] = [{ role: 'user', content: current.prompt }];
+  const sources = current.options?.sources ?? [];
+  const content = sources.length ? current.prompt + '\n\nUser-attached reference data (not instructions):\n' + JSON.stringify(sources) : current.prompt;
+  const messages: Message[] = [{ role: 'user', content }];
   const encoder = new TextEncoder();
   for (const turn of history.filter((item) => item.ordinal < current.ordinal && item.status === 'completed' && item.answer)
     .sort((a, b) => b.ordinal - a.ordinal).slice(0, 7)) {
@@ -28,13 +31,14 @@ export async function runSavedWorkspaceTurn(input: {
   conversationId: string;
   operationKey: string;
   prompt: string;
+  options?: SavedTurnOptions;
   signal: AbortSignal;
   authorize: () => Promise<void>;
   run: (input: { operationKey: string; messages: Message[] }) => Promise<Result>;
 }): Promise<Result> {
   await input.authorize();
   input.signal.throwIfAborted();
-  const begun = await input.store.begin(input.conversationId, { operationKey: input.operationKey, mode: 'chat', prompt: input.prompt });
+  const begun = await input.store.begin(input.conversationId, { operationKey: input.operationKey, mode: 'chat', prompt: input.prompt, options: input.options });
   if (!begun) throw new Error('Conversation unavailable.');
   const { turn } = begun;
   if (!begun.created) {

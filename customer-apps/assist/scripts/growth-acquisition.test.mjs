@@ -20,13 +20,14 @@ async function fixture(){
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0075_growth_evidence_purge.sql","0076_growth_delivery_fairness.sql","0077_growth_evidence_retention.sql","0079_growth_configuration_integrity.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
  INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('content','c','a','g','text','Welcome',1);
  INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,welcome_content_id,updated_at) VALUES ('g','c','a','123','ExampleBot',1,'content',1);`);
- const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ function stmt(sql,args=[]){return {bind(...values){return stmt(sql,values)},async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
+ const adapter={prepare:stmt,async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
  return {db,adapter};
 }
 const event=(chat=-100111,date=1000)=>({update_id:50,chat_join_request:{chat:{id:chat,type:"channel"},from:{id:456,first_name:"Test"},user_chat_id:999,date}});
@@ -126,8 +127,10 @@ test("activation is owner-only, explicit, current-identity checked and pause sur
  assert.equal(calls,0);
  assert.equal((await invoke("activate",owner,body,{...deps,verify:async()=>({botId:"999",username:"WrongBot"})})).status,409);
  assert.equal(get().status,"draft");
- assert.equal((await invoke("activate")).status,200);
+ assert.equal((await invoke("activate",owner,{...body,websiteOnlyAcquisition:true})).status,200);
  assert.equal(get().status,"active");
+ assert.equal(db.prepare("SELECT external_consent_enabled FROM growth_campaign_settings").get().external_consent_enabled,1);
+ assert.ok(get().consent_source);
  assert.equal(db.prepare("SELECT activated_by_user_id FROM growth_campaign_settings").get().activated_by_user_id,"owner");
  assert.equal((await invoke("pause",admin)).status,200);
  assert.equal(get().status,"paused");
@@ -200,11 +203,239 @@ test("ad consent plus genuine interaction establishes delivery eligibility witho
  db.close();
 });
 
- test("welcome update action is scoped and absent for already subscribed contacts",async()=>{
- const {growthWelcomeUpdatesMarkup}=await import("../src/growth/acquisition.ts");
+test("welcome navigation is a free-channel link, not a second subscription request",async()=>{
+ const {growthWelcomeChannelMarkup}=await import("../src/growth/acquisition.ts");
  const row={campaign_id:"campaign",verified_bot_username:"ExampleBot",consent_state:"unknown"};
- const markup=growthWelcomeUpdatesMarkup(row,undefined);
- assert.equal(markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=gu_campaign");
- assert.equal(growthWelcomeUpdatesMarkup({...row,consent_state:"granted"},undefined),undefined);
- assert.equal(growthWelcomeUpdatesMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Get campaign updates");
+ for(const consent_state of ["unknown","granted","withdrawn"]){
+  const markup=growthWelcomeChannelMarkup({...row,consent_state},undefined);
+  assert.equal(markup.inline_keyboard[0][0].text,"Join Free Channel");
+  assert.equal(markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=gf_campaign");
+ }
+ assert.equal(growthWelcomeChannelMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Join Free Channel");
+});
+
+test("website-qualified channel contacts automatically receive their sequence after a normal private message",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const at=Math.floor(Date.now()/1000)-10;
+ db.exec(`UPDATE growth_campaigns SET general_invite_url='https://t.me/+freeChannel',consent_source='Website opt-in';
+ INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('action','c','a','g','info','How it works','content','{"contentId":"content"}',1);
+ INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('seq','c','a','g','test',1,'Test',1);
+ INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('step','c','a','g','test',1,0,120,'content','non_vip');
+ UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["info"]',auto_sequence_key='test',auto_sequence_version=1,general_link_bot_id='123',general_link_verified_at=1,external_consent_enabled=1,consent_attested_at=1;`);
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:m==="sendMessage"?{message_id:5}:true}}};
+ const evt=event(-100111,at);evt.chat_join_request.invite_link={creator:{id:123},creates_join_request:true,invite_link:"https://t.me/+freeChannel"};
+ await ingestGrowthJoin(adapter,"c","a",evt,deps);
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=g_info");
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel");
+ assert.equal(calls[0][1].text,"Welcome");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"Hello"};
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps),false);
+ assert.equal(db.prepare("SELECT reachability FROM growth_contacts").get().reachability,"eligible");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,1);
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+2,text:"/start g_info"},"52",deps),true);
+ assert.equal(calls.at(-1)[1].text,"Welcome");
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].text,"Main Menu");
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel");
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+3,text:"/start gf_g"},"53",deps),true);
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].url,"https://t.me/+freeChannel");
+ const {processGrowthDeliveries}=await import("../src/growth/delivery.ts");
+ const due=db.prepare("SELECT next_due_at FROM growth_enrollments").get().next_due_at;
+ let clock=due-1;const scheduledCalls=[];
+ const delivery={now:()=>clock,getToken:async()=>"test",canDeliver:async()=>true,call:async(_t,m,b)=>{scheduledCalls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:{message_id:77}}}};
+ await processGrowthDeliveries(adapter,delivery);
+ assert.equal(scheduledCalls.length,0);
+ clock=due;await processGrowthDeliveries(adapter,delivery);
+ assert.equal(scheduledCalls.filter(x=>x[0]==="sendMessage").length,1);
+ assert.equal(scheduledCalls.at(-1)[1].chat_id,"456");
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"sent");
+ await processGrowthDeliveries(adapter,delivery);
+ assert.equal(scheduledCalls.filter(x=>x[0]==="sendMessage").length,1);
+ await withdrawGrowthConsent(adapter,"c","a",{...msg,date:at+4,text:"stop promotions"});
+ await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+5,text:"Hello again"},"54",deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
+ db.close();
+});
+test("owner exception is read-only and limited to actual campaign actions or explicit campaign links",async()=>{
+ const {db,adapter}=await fixture();
+ const {isExplicitOwnerGrowthInteraction}=await import("../src/growth/actions.ts");
+ const at=Math.floor(Date.now()/1000)-10;
+ db.exec(`INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('action','c','a','g','info','How it works','content','{"contentId":"content"}',1);
+ UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["info"]';`);
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at,text:"Hello owner"};
+ const check=patch=>isExplicitOwnerGrowthInteraction(adapter,"c","a",{...msg,...patch});
+ assert.equal(await check({}),false);
+ assert.equal(await check({text:"/start g_info"}),false);
+ assert.equal(await check({text:"/start gc_g"}),true);
+ assert.equal(await check({text:"/start gc_other"}),false);
+ assert.equal(await check({text:"/stop"}),false);
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),{now:()=>at,getToken:async()=>"test",call:async(_t,m)=>({ok:true,result:m==="sendMessage"?{message_id:5}:true})});
+ const before=db.prepare("SELECT * FROM growth_contacts").get();
+ assert.equal(await check({text:"How it works"}),true);
+ assert.equal(await check({text:"/start g_info"}),true);
+ assert.equal(await check({text:"/start gu_g"}),true);
+ assert.equal(await check({text:"ordinary owner message"}),false);
+ assert.equal(await check({text:"How it works",business_connection_id:"business"}),false);
+ assert.equal(await check({text:"How it works",chat:{type:"group",id:-123}}),false);
+ assert.deepEqual(db.prepare("SELECT * FROM growth_contacts").get(),before);
+ db.close();
+});
+
+test("owner draft management preserves references, rejects stale writes and cycles, and archives without deleting history",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ db.exec("UPDATE growth_campaigns SET status='draft'");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const invoke=(suffix,method,body,session=owner)=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g"+suffix,{method,...(body?{body:JSON.stringify(body)}:{})}),adapter,session,deps);
+ const add=await invoke("/content","POST",{text:"Unused draft"});assert.equal(add.status,201);const {id}=await add.json();
+ assert.equal((await invoke("/content/"+id,"PATCH",{confirmed:true,kind:"text",expectedText:"Unused draft",text:"Edited"})).status,200);
+ assert.equal((await invoke("/content/"+id,"PATCH",{confirmed:true,kind:"text",expectedText:"Unused draft",text:"Stale"})).status,409);
+ assert.equal(db.prepare("SELECT text FROM growth_content WHERE id=?").get(id).text,"Edited");
+ assert.equal((await invoke("/actions","POST",{key:"info",label:"Info",kind:"content",contentId:id})).status,201);
+ assert.equal((await invoke("/content/"+id,"DELETE",{confirmed:true})).status,409);
+ assert.equal((await invoke("/actions","POST",{key:"menu",label:"Menu",kind:"menu",message:"Choose",actionKeys:["info"]})).status,201);
+ const expected=db.prepare("SELECT label,kind,config_json FROM growth_actions WHERE action_key='info'").get();
+ assert.equal((await invoke("/actions","PATCH",{key:"info",label:"Info",kind:"menu",message:"Cycle",actionKeys:["menu"],expected})).status,409);
+ assert.deepEqual(db.prepare("SELECT label,kind,config_json FROM growth_actions WHERE action_key='info'").get(),expected);
+ assert.equal((await invoke("/actions/info","DELETE",{confirmed:true})).status,409);
+ assert.equal((await invoke("/actions/menu","DELETE",{confirmed:true})).status,200);
+ assert.equal((await invoke("/actions/info","DELETE",{confirmed:true})).status,200);
+ assert.equal((await invoke("/content/"+id,"DELETE",{confirmed:true})).status,200);
+ assert.equal((await invoke("/actions","POST",{key:"bad",label:"Missing",kind:"content",contentId:id})).status,404);
+ assert.throws(()=>db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('bad','c','a','g','bad','Missing','content',?,1)").run(JSON.stringify({contentId:id})),/growth_action_dependency_changed/);
+ assert.equal((await invoke("/content/content","DELETE",{confirmed:true})).status,409);
+ assert.equal((await invoke("/archive","POST",{confirmed:true},{...owner,role:"admin"})).status,403);
+ assert.equal((await invoke("/archive","POST",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"archived");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,1);
+ assert.equal((await invoke("/restore","POST",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT status FROM growth_campaigns").get().status,"draft");
+ const original=(await (await invoke("","GET")).json()).campaign;
+ const config={expected:original,name:"New campaign name",assistantId:"a",acquisitionMode:"channel_first",generalChatId:"-100111",vipChatId:"-100222",autoApprove:true};
+ assert.equal((await invoke("","PATCH",config)).status,200);
+ assert.equal((await invoke("","PATCH",{...config,name:"Stale campaign name"})).status,409);
+ assert.equal(db.prepare("SELECT name FROM growth_campaigns").get().name,"New campaign name");
+ const current=(await (await invoke("","GET")).json()).campaign;
+ const welcome={expected:{welcome_content_id:current.welcome_content_id,welcome_mode:current.welcome_mode,welcome_action_keys_json:current.welcome_action_keys_json,fallback_text:current.fallback_text},contentId:"content",mode:"reply",actionKeys:[],fallbackText:"New fallback"};
+ assert.equal((await invoke("/welcome","PATCH",welcome)).status,200);
+ assert.equal((await invoke("/welcome","PATCH",{...welcome,fallbackText:"Stale fallback"})).status,409);
+ assert.equal(db.prepare("SELECT fallback_text FROM growth_campaign_settings").get().fallback_text,"New fallback");
+ db.close();
+});
+test("VIP method changes are optimistic and referenced draft methods cannot be removed",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthVipApi}=await import("../src/growth/vip-config.ts");
+ db.exec("UPDATE growth_campaigns SET status='draft'");
+ const owner={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"draft"};
+ const body={kind:"partner_signup",name:"Funding",instructions:"Original",requirePhoto:true,requireReference:true};
+ const call=(suffix,method,data)=>handleGrowthVipApi(new Request("https://example.test/",{method,body:JSON.stringify(data)}),adapter,owner,row,["api","growth","campaigns","g","vip-methods",...suffix]);
+ const {id}=await (await call([],"POST",body)).json();
+ const expected=db.prepare("SELECT * FROM growth_vip_methods WHERE id=?").get(id);
+ assert.equal((await call([id],"PATCH",{...body,name:"Updated",expected,confirmed:true})).status,200);
+ assert.equal((await call([id],"PATCH",{...body,name:"Stale",expected,confirmed:true})).status,409);
+ db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('v','c','a','g','vip','VIP','vip',?,1)").run(JSON.stringify({methodId:id}));
+ assert.equal((await call([id],"DELETE",{confirmed:true})).status,409);
+ db.exec("DELETE FROM growth_actions WHERE id='v'");
+ assert.equal((await call([id],"DELETE",{confirmed:true})).status,200);
+ db.close();
+});
+
+test("paused campaign content is editable in place and confirmed hard deletion is scoped and atomic",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const invoke=(suffix,method,body,session=owner)=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g"+suffix,{method,...(body?{body:JSON.stringify(body)}:{})}),adapter,session,deps);
+ db.exec(`INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('other','c','a','Other','draft','-100333','-100444',1,1);
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,updated_at) VALUES ('other','c','a',1);
+ INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('other-content','c','a','other','text','Keep',1);
+ INSERT INTO conversations(id,customer_id,assistant_id,channel,external_conversation_id) VALUES ('cv','c','a','telegram','456');
+ INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1);
+ INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,created_at) VALUES ('m','c','a','g','custom','Test','Test',1);
+ INSERT INTO growth_vip_applications(id,customer_id,assistant_id,campaign_id,contact_id,method_id,conversation_id,status,evidence_r2_key,created_at,updated_at,expires_at) VALUES ('app','c','a','g','ct','m','cv','expired','growth-evidence/c/a/app.jpg',1,1,2);
+ INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1,'completed',1);
+ INSERT INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,status,due_at,created_at,updated_at,broadcast_id) VALUES ('d','c','a','g','ct','content','d','sent',1,1,1,'b');`);
+ assert.equal((await invoke("","DELETE",{confirmed:true,name:"Test"})).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused' WHERE id='g'; UPDATE growth_campaign_settings SET activated_at=1 WHERE campaign_id='g'");
+ assert.equal((await invoke("/content/content","PATCH",{confirmed:true,kind:"text",expectedText:"Welcome",text:"New welcome"})).status,200);
+ assert.equal(db.prepare("SELECT text FROM growth_content WHERE id='content'").get().text,"New welcome");
+ assert.equal((await invoke("","DELETE",{confirmed:true,name:"Wrong"})).status,400);
+ assert.equal((await invoke("","DELETE",{confirmed:true,name:"Test"},{...owner,role:"admin"})).status,403);
+ assert.equal((await invoke("","DELETE",{confirmed:true,name:"Test"})).status,409);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_campaigns WHERE id='g'").get().n,1);
+ db.exec("UPDATE growth_vip_applications SET evidence_r2_key=NULL,evidence_purged_at=3 WHERE id='app'");
+ assert.equal((await invoke("/welcome","DELETE",{confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT welcome_content_id FROM growth_campaign_settings WHERE campaign_id='g'").get().welcome_content_id,null);
+ assert.equal((await invoke("","DELETE",{confirmed:true,name:"Test"})).status,200);
+ for(const table of ["growth_campaign_settings","growth_content","growth_contacts","growth_vip_methods","growth_vip_applications","growth_broadcasts","growth_deliveries"])assert.equal(db.prepare("SELECT COUNT(*) n FROM "+table+" WHERE campaign_id='g'").get().n,0,table);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_campaigns WHERE id='g'").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content WHERE id='other-content'").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM assistants WHERE id='a'").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM conversations WHERE id='cv'").get().n,1);
+ db.close();
+});
+
+test("paused owner can reset a single test contact without resetting others or opt-outs",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const remove=id=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/contacts/"+id,{method:"DELETE",body:JSON.stringify({confirmed:true})}),adapter,owner,deps);
+ db.exec(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,consent_state,created_at,updated_at) VALUES ('test','c','a','g','456','granted',1,1),('withdrawn','c','a','g','457','withdrawn',1,1),('keep','c','a','g','458','unknown',1,1);
+ INSERT INTO growth_enrollments(id,customer_id,assistant_id,campaign_id,contact_id,sequence_key,version,next_due_at,status) VALUES ('e','c','a','g','test','test',1,1,'active');
+ INSERT INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,status,due_at,created_at,updated_at,enrollment_id) VALUES ('d','c','a','g','test','content','test-d','scheduled',1,1,1,'e');`);
+ assert.equal((await remove("test")).status,409);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ assert.equal((await remove("withdrawn")).status,409);
+ assert.equal((await remove("test")).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_contacts").get().n,2);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,0);
+ db.close();
+});
+
+test("deleting a configured campaign retains only withdrawal protection and fresh acquisition cannot override it",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ db.exec("UPDATE growth_campaigns SET status='paused'; INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,consent_state,consent_at,created_at,updated_at) VALUES ('old','c','a','g','456','withdrawn',100,1,100)");
+ const response=await handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g",{method:"DELETE",body:JSON.stringify({confirmed:true,name:"Test"})}),adapter,owner,deps);
+ assert.equal(response.status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_campaign_settings").get().n,0);
+ assert.equal(db.prepare("SELECT withdrawn_at FROM growth_deleted_contact_withdrawals WHERE telegram_user_id='456'").get().withdrawn_at,100);
+ db.exec(`INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('fresh','c','a','Fresh','active','-100111','-100222',1,1);
+ INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('fresh-content','c','a','fresh','text','New',1);
+ INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('fresh-seq','c','a','fresh','test',1,'Test',1);
+ INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('fresh-step','c','a','fresh','test',1,0,0,'fresh-content','non_vip');
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_at,auto_sequence_key,auto_sequence_version,updated_at) VALUES ('fresh','c','a','123',1,'test',1,1);
+ INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,consent_source,consent_at,created_at,updated_at) VALUES ('new','c','a','fresh','456','456','eligible','granted','website',101,101,101);`);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ db.exec("UPDATE growth_contacts SET consent_state='granted',consent_source='telegram_explicit_subscribe',consent_at=102");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deleted_contact_withdrawals").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,1);
+ db.close();
+});
+
+test("pausing before an action claim prevents the stale action from sending",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000)-5;
+ db.exec(`INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1);
+ INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('act','c','a','g','info','Info','content','{"contentId":"content"}',1);`);
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const calls=[];
+ await handleGrowthPrivateAction(adapter,"c","a",{chat:{type:"private",id:456},from:{id:456},date:at,text:"/start g_info"},"55",{
+  token:"test",canInteract:async()=>{db.exec("UPDATE growth_campaigns SET status='paused'");return true},
+  call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:2}}}
+ });
+ assert.equal(calls.length,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_action_events").get().n,0);
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const edit=()=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/content/content",{method:"PATCH",body:JSON.stringify({confirmed:true,kind:"text",expectedText:"Welcome",text:"New welcome"})}),adapter,owner,deps);
+ db.exec("INSERT INTO growth_action_events(id,customer_id,assistant_id,campaign_id,contact_id,action_id,telegram_update_id,status,created_at,updated_at) VALUES ('busy','c','a','g','ct','act','56','processing',1,1)");
+ assert.equal((await edit()).status,409);
+ assert.equal(db.prepare("SELECT text FROM growth_content").get().text,"Welcome");
+ db.exec("UPDATE growth_action_events SET status='sent'");
+ assert.equal((await edit()).status,200);
+ db.close();
 });

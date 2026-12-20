@@ -24,6 +24,7 @@ it('persists private ordered turns with scoped access, duplicate-safe admission 
     `);
     await client.exec(readFileSync('src/shared/db/migrations/0067_workspace_conversations.sql', 'utf8'));
     await client.exec(readFileSync('src/shared/db/migrations/0068_workspace_turn_citations.sql', 'utf8'));
+    await client.exec(readFileSync('src/shared/db/migrations/0069_workspace_turn_options.sql', 'utf8'));
     const scope = { tenantId, projectId, userId };
     const owner = createWorkspaceConversationStore(database, scope);
     const chat = await owner.create('Private conversation');
@@ -71,6 +72,14 @@ it('persists private ordered turns with scoped access, duplicate-safe admission 
     await expect(runSavedWorkspaceTurn(failed)).rejects.toThrow('Runtime interrupted');
     await expect(runSavedWorkspaceTurn(failed)).rejects.toThrow('already recorded');
     expect(failed.run).toHaveBeenCalledTimes(1);
+    const pending = await owner.begin(chat.id, { ...input, operationKey: 'fixture-stale', options: { nativeSearch: true, sources: [{ name: 'notes.txt', content: 'Reference' }] } });
+    expect(pending?.turn.options.sources).toEqual([{ name: 'notes.txt', content: 'Reference' }]);
+    await expect(owner.begin(chat.id, { ...input, operationKey: 'fixture-stale' })).rejects.toThrow('operation conflict');
+    expect(await owner.recoverStale(chat.id)).toEqual({ recovered: 0 });
+    await client.exec(`UPDATE saas_template.workspace_conversation_turns SET created_at = clock_timestamp() - interval '11 minutes' WHERE id = '${pending!.turn.id}'`);
+    expect(await owner.recoverStale(chat.id)).toEqual({ recovered: 1 });
+    expect(await owner.recoverStale(chat.id)).toEqual({ recovered: 0 });
+    await expect(owner.complete(chat.id, 'fixture-stale', 'Late result')).rejects.toThrow('already finalized');
     await client.exec(`DELETE FROM saas_template.users WHERE id = 'fixture-owner'`);
     expect(await owner.read(chat.id)).toBeNull();
   } finally {

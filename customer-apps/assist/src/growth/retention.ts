@@ -58,16 +58,16 @@ export async function processGrowthEvidenceRetention(db:D1Database,media:R2Bucke
  // Claim a bounded retry window; repeat deletes are safe, even when the previous outcome was ambiguous.
  const pending=await db.prepare(`SELECT id,customer_id,assistant_id,campaign_id,evidence_r2_key FROM growth_vip_applications
  WHERE evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND evidence_purge_retry_at IS NOT NULL AND evidence_purge_retry_at<=?
- AND evidence_hold=0 AND status IN ('approved','rejected') ORDER BY evidence_purge_retry_at,id LIMIT 10`).bind(at).all<any>();
+ AND evidence_hold=0 AND status IN ('approved','rejected','expired','cancelled') ORDER BY evidence_purge_retry_at,id LIMIT 10`).bind(at).all<any>();
  for(const a of pending.results??[]){
   const scope=[a.id,a.customer_id,a.assistant_id,a.campaign_id];
-  const claimed=await db.prepare("UPDATE growth_vip_applications SET evidence_purge_retry_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND evidence_purged_at IS NULL AND evidence_purge_retry_at<=? AND evidence_hold=0 AND status IN ('approved','rejected') RETURNING evidence_r2_key").bind(at+3600,...scope,at).first<any>();
+  const claimed=await db.prepare("UPDATE growth_vip_applications SET evidence_purge_retry_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND evidence_purged_at IS NULL AND evidence_purge_retry_at<=? AND evidence_hold=0 AND status IN ('approved','rejected','expired','cancelled') RETURNING evidence_r2_key").bind(at+3600,...scope,at).first<any>();
   if(!claimed)continue;
   const expected="growth-evidence/"+a.customer_id+"/"+a.assistant_id+"/"+a.id+".jpg";
   if(claimed.evidence_r2_key&&claimed.evidence_r2_key!==expected)continue;
   try{if(claimed.evidence_r2_key)await media.delete(expected)}catch{continue}
   await db.batch([
-   db.prepare("UPDATE growth_vip_applications SET evidence_text=NULL,evidence_r2_key=NULL,evidence_purged_at=?,evidence_purge_retry_at=NULL WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND status IN ('approved','rejected')").bind(at,...scope),
+   db.prepare("UPDATE growth_vip_applications SET evidence_text=NULL,evidence_r2_key=NULL,evidence_purged_at=?,evidence_purge_retry_at=NULL WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND status IN ('approved','rejected','expired','cancelled')").bind(at,...scope),
    db.prepare("INSERT INTO audit_events(id,actor_type,customer_id,action,target_type,target_id,created_at) SELECT ?,'system',?,'growth.evidence.purged','growth_vip_application',?,? WHERE changes()>0").bind(crypto.randomUUID(),a.customer_id,a.id,at)
   ]);
  }
