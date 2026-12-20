@@ -1,0 +1,72 @@
+name: Mkety Assist Starpips Growth Delivery Audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mkety-assist-starpips-growth-delivery-audit.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mkety-assist-starpips-growth-delivery-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MKETY_ASSIST_CF_SAAS_TOKEN: ${{ secrets.MKETY_ASSIST_CF_SAAS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read-only bounded Starpips delivery diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID||"";
+          if(!/^[a-f0-9]{32}$/i.test(account))throw Error("Missing account");
+          const base="https://api.cloudflare.com/client/v4/accounts/"+account+"/d1/database";
+          let token="",db="";
+          for(const candidate of new Set([process.env.CLOUDFLARE_API_TOKEN,process.env.MKETY_ASSIST_CF_SAAS_TOKEN])){
+            if(!candidate)continue;
+            try{
+              const r=await fetch(base+"?name=mkety-assist-prod",{headers:{Authorization:"Bearer "+candidate},signal:AbortSignal.timeout(15000)});
+              const x=await r.json();
+              if(r.ok&&x.success&&x.result?.length===1&&/^[0-9a-f-]{36}$/i.test(x.result[0].uuid)){token=candidate;db=x.result[0].uuid;break}
+            }catch{}
+          }
+          if(!db)throw Error("Production database unavailable");
+          // Fixed tenant and campaign; never select contact identities, content, credentials, URLs, or arbitrary error strings.
+          const scope="WITH scope AS (SELECT g.* FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id WHERE lower(c.slug)='starpips' AND (g.id=? OR (lower(g.name)='signals auto assist' AND g.general_chat_id=? AND g.vip_chat_id=?)) ORDER BY (g.status='active') DESC,(g.id=?) DESC,g.updated_at DESC LIMIT 1) ";
+          const params=["0323fdf6-bb49-46be-8a8b-a03632da4fc7","-1005717101990","-1005899257063","0323fdf6-bb49-46be-8a8b-a03632da4fc7"];
+          const join=" JOIN scope g ON g.id=x.campaign_id AND g.customer_id=x.customer_id AND g.assistant_id=x.assistant_id ";
+          const reason="CASE WHEN x.last_error IS NULL THEN 'none' WHEN x.last_error IN ('vip_membership_unconfirmed','vip_membership_rate_limited','vip_membership_bot_or_channel_unavailable','vip_membership_invalid_user','vip_verification_pending','recipient_not_qualified','recipient_private_access_unavailable','recipient_automation_restricted','vip_member_excluded','non_vip_member_excluded','recipient_or_automation_ineligible','recipient_not_eligible','vip_converted','growth_rate_budget','telegram_rate_limited','telegram_delivery_failed','media_bot_changed','invalid_content','bot_token_unavailable','telegram_transport_uncertain') THEN x.last_error ELSE 'other' END";
+          const queries=[
+            ["campaign", "SELECT g.status,g.acquisition_mode,g.auto_approve,s.verified_at IS NOT NULL AS verified,s.external_consent_enabled AS website_acquisition,s.consent_attested_at IS NOT NULL AS website_attested,s.auto_sequence_key IS NOT NULL AS automatic_sequence,s.auto_sequence_version,coalesce(p.enabled,0) AS assistant_growth_enabled,coalesce(f.growth_campaigns_enabled,0) AS tenant_growth_enabled,a.status AS assistant_status,c.status AS customer_status,a.automation_paused AS assistant_paused,c.automation_paused AS customer_paused FROM scope g JOIN customers c ON c.id=g.customer_id JOIN assistants a ON a.id=g.assistant_id AND a.customer_id=g.customer_id LEFT JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id LEFT JOIN growth_assistant_policies p ON p.customer_id=g.customer_id AND p.assistant_id=g.assistant_id LEFT JOIN feature_policy f ON f.customer_id=g.customer_id"],
+            ["contact_states","SELECT x.general_membership,x.vip_membership,x.reachability,x.consent_state,(x.private_chat_id IS NOT NULL) AS private_access,(x.vip_membership_at>0) AS vip_checked,COUNT(*) AS contacts FROM growth_contacts x"+join+" GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4 LIMIT 50"],
+            ["enrollments","SELECT x.status,COUNT(*) AS count,MIN(x.next_due_at) AS earliest_due FROM growth_enrollments x"+join+" GROUP BY 1 ORDER BY 1"],
+            ["broadcasts","SELECT x.status,x.audience,x.created_at,x.due_at,x.expanded_at IS NOT NULL AS expanded,(SELECT COUNT(*) FROM growth_deliveries d WHERE d.customer_id=x.customer_id AND d.assistant_id=x.assistant_id AND d.campaign_id=x.campaign_id AND d.broadcast_id=x.id) AS selected,(SELECT COUNT(*) FROM growth_deliveries d WHERE d.customer_id=x.customer_id AND d.assistant_id=x.assistant_id AND d.campaign_id=x.campaign_id AND d.broadcast_id=x.id AND d.status='sent') AS sent FROM growth_broadcasts x"+join+" ORDER BY x.created_at DESC LIMIT 10"],
+            ["delivery_outcomes","SELECT x.status,x.audience,"+reason+" AS reason,COUNT(*) AS count,MAX(x.updated_at) AS last_updated,MAX(x.attempts) AS max_attempts FROM growth_deliveries x"+join+" WHERE x.created_at>=unixepoch()-604800 GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 50"],
+            ["join_outcomes","SELECT x.welcome_status,x.approval_status,COUNT(*) AS count FROM growth_join_requests x"+join+" GROUP BY 1,2 LIMIT 30"],
+            ["vip_applications","SELECT x.status,COUNT(*) AS count FROM growth_vip_applications x"+join+" GROUP BY 1 LIMIT 20"],
+            ["vip_entitlements","SELECT x.status,COUNT(*) AS count FROM growth_vip_entitlements x"+join+" GROUP BY 1 LIMIT 20"],
+            ["conversation_controls","SELECT COUNT(*) AS contacts_with_conversation,COALESCE(SUM(v.automation_paused=1),0) AS paused_conversations,COALESCE(SUM(v.reminders_opt_out=1),0) AS reminder_opt_outs,COALESCE(SUM(v.business_connection_id IS NOT NULL),0) AS business_conversations,COALESCE(SUM(EXISTS(SELECT 1 FROM human_handoffs h WHERE h.customer_id=v.customer_id AND h.assistant_id=v.assistant_id AND h.conversation_id=v.id AND h.status='open')),0) AS open_handoffs FROM growth_contacts x"+join+" JOIN conversations v ON v.customer_id=x.customer_id AND v.assistant_id=x.assistant_id AND v.channel='telegram' AND v.external_conversation_id=x.private_chat_id"],
+          ];
+          for(const [name,sql] of queries){
+            if(!sql.startsWith("SELECT ")||/[;]|\b(INSERT|UPDATE|DELETE|ALTER|DROP|PRAGMA|ATTACH|REPLACE)\b/i.test(sql))throw Error("Unexpected audit statement");
+            const res=await fetch(base+"/"+db+"/query",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({sql:scope+sql,params}),signal:AbortSignal.timeout(20000)});
+            const data=await res.json();
+            if(!res.ok||!data.success||!data.result?.[0]?.success){console.log(JSON.stringify({section:name,query_failed:true}));continue}
+            const rows=data.result[0].results||[];
+            console.log(JSON.stringify({section:name,rows}));
+          }
+          NODE
