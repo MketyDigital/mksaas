@@ -2,10 +2,11 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle
 
 import type { Database } from '@/shared/db';
 import {
-  externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects,
-  studioArtifactRights, tenantMemberships, tenants,
+  externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
+  studioArtifactRights, studioJobLinks, tenantMemberships, tenants,
 } from '@/shared/db/schema';
 
+import { studioJobInputsVisible } from './studio-job-links';
 import { readStudioUploadUsage } from './studio-upload-admission';
 import { productTerms, studioContractRole } from './terms';
 
@@ -46,11 +47,11 @@ export async function readStudioPortal(database: Database, userId: string, contr
   if (eligible.length !== 1) return null;
   const row = eligible[0]!;
   const agreement = projectAgreement(row);
-  if (!row.active || !row.terms.studioProjectIds?.length) return { agreement, projects: [], media: [], activity: [] };
+  if (!row.active || !row.terms.studioProjectIds?.length) return { agreement, projects: [], media: [], activity: [], jobs: [] };
   const allowedProjects = await database.select({ id: projects.id, name: projects.name }).from(projects)
     .where(and(eq(projects.tenantId, row.tenantId), inArray(projects.id, row.terms.studioProjectIds)));
   const projectIds = allowedProjects.map(({ id }) => id);
-  if (!projectIds.length) return { agreement, projects: [], media: [], activity: [] };
+  if (!projectIds.length) return { agreement, projects: [], media: [], activity: [], jobs: [] };
   const media = await database.select({
     artifactId: privateArtifactRevisions.artifactId, projectId: privateArtifactRevisions.projectId,
     contentType: privateArtifactRevisions.contentType, byteLength: privateArtifactRevisions.byteLength,
@@ -65,15 +66,24 @@ export async function readStudioPortal(database: Database, userId: string, contr
       isNull(privateArtifactRevisions.retiredAt), isNull(studioArtifactRights.revokedAt),
       lte(studioArtifactRights.approvedAt, now), gt(studioArtifactRights.rightsUntil, now), gt(studioArtifactRights.retainUntil, now)))
     .orderBy(desc(privateArtifactRevisions.createdAt), desc(privateArtifactRevisions.artifactId)).limit(100);
-  // Contract usage is not queue state. Expose neither provider evidence nor
-  // shared job lease tokens. A future job/contract binding is required for jobs.
+  const linkedJobs = await database.select({ job: sharedJobs, capability: studioJobLinks.capability, approvedAt: studioJobLinks.approvedAt })
+    .from(studioJobLinks).innerJoin(sharedJobs, and(eq(sharedJobs.id, studioJobLinks.jobId), eq(sharedJobs.requestSha256, studioJobLinks.requestSha256)))
+    .where(and(eq(studioJobLinks.contractId, row.contract.id), eq(studioJobLinks.termsSha256, row.contract.termsSha256),
+      eq(sharedJobs.tenantId, row.tenantId), eq(sharedJobs.product, 'studio'), inArray(sharedJobs.projectId, projectIds), lte(studioJobLinks.approvedAt, now)))
+    .orderBy(desc(studioJobLinks.approvedAt), desc(sharedJobs.id)).limit(20);
+  const jobs = [];
+  for (const { job, capability, approvedAt } of linkedJobs) {
+    if (!row.terms.capabilities.includes(capability) || !await studioJobInputsVisible(database, job, row.contract.id, row.contract.termsSha256, capability, now)) continue;
+    jobs.push({ id: job.id, projectId: job.projectId, capability, status: job.state.status, approvedAt });
+  }
+  // Contract usage is not queue state. Expose neither provider evidence nor lease tokens.
   const activity = await database.select({ id: productContractUsage.id, capability: productContractUsage.capability,
     status: productContractUsage.status }).from(productContractUsage)
     .where(eq(productContractUsage.contractId, row.contract.id)).orderBy(desc(productContractUsage.id)).limit(100);
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
     ...row.terms.studioUploads, used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
-  return { agreement, uploadAllowance, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
+  return { agreement, jobs, uploadAllowance, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
       ['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType),

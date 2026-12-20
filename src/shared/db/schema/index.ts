@@ -65,3 +65,4 @@ export * from './workflow-webhook-endpoints';
 export * from './workflows';
 export * from './workspace-conversations';
 export * from './workspace-speech-routes';
+export * from './studio-job-links';
