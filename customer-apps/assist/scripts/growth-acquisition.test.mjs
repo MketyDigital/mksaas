@@ -392,3 +392,27 @@ test("paused owner can reset a single test contact without resetting others or o
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,0);
  db.close();
 });
+
+test("deleting a configured campaign retains only withdrawal protection and fresh acquisition cannot override it",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ db.exec("UPDATE growth_campaigns SET status='paused'; INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,consent_state,consent_at,created_at,updated_at) VALUES ('old','c','a','g','456','withdrawn',100,1,100)");
+ const response=await handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g",{method:"DELETE",body:JSON.stringify({confirmed:true,name:"Test"})}),adapter,owner,deps);
+ assert.equal(response.status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_campaign_settings").get().n,0);
+ assert.equal(db.prepare("SELECT withdrawn_at FROM growth_deleted_contact_withdrawals WHERE telegram_user_id='456'").get().withdrawn_at,100);
+ db.exec(`INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('fresh','c','a','Fresh','active','-100111','-100222',1,1);
+ INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('fresh-content','c','a','fresh','text','New',1);
+ INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('fresh-seq','c','a','fresh','test',1,'Test',1);
+ INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('fresh-step','c','a','fresh','test',1,0,0,'fresh-content','non_vip');
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_at,auto_sequence_key,auto_sequence_version,updated_at) VALUES ('fresh','c','a','123',1,'test',1,1);
+ INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,consent_state,consent_source,consent_at,created_at,updated_at) VALUES ('new','c','a','fresh','456','456','eligible','granted','website',101,101,101);`);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ db.exec("UPDATE growth_contacts SET consent_state='granted',consent_source='telegram_explicit_subscribe',consent_at=102");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deleted_contact_withdrawals").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,1);
+ db.close();
+});
