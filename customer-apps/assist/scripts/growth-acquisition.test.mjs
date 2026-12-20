@@ -145,7 +145,7 @@ test("explicit private subscribe grants only scoped consent, never from start al
  const at=Math.floor(Date.now()/1000)-10;
  const deps={now:()=>at,token:"token",getToken:async()=>"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:m==="approveChatJoinRequest"?true:{message_id:5}}}};
  await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
- const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/subscribe g"};
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/start gu_g"};
  assert.equal(await handleGrowthSubscription(adapter,"c","a",msg,"51",deps),true);
  assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"granted");
  assert.equal(db.prepare("SELECT private_chat_id FROM growth_contacts").get().private_chat_id,"456");
@@ -198,4 +198,13 @@ test("ad consent plus genuine interaction establishes delivery eligibility witho
  const contact=db.prepare("SELECT consent_state,reachability,private_chat_id FROM growth_contacts").get();
  assert.equal(contact.consent_state,"granted");assert.equal(contact.reachability,"eligible");assert.equal(contact.private_chat_id,"456");
  db.close();
+});
+
+ test("welcome update action is scoped and absent for already subscribed contacts",async()=>{
+ const {growthWelcomeUpdatesMarkup}=await import("../src/growth/acquisition.ts");
+ const row={campaign_id:"campaign",verified_bot_username:"ExampleBot",consent_state:"unknown"};
+ const markup=growthWelcomeUpdatesMarkup(row,undefined);
+ assert.equal(markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=gu_campaign");
+ assert.equal(growthWelcomeUpdatesMarkup({...row,consent_state:"granted"},undefined),undefined);
+ assert.equal(growthWelcomeUpdatesMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Get campaign updates");
 });

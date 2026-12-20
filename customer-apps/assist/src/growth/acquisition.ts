@@ -106,6 +106,17 @@ export async function actionMarkup(db:D1Database,row:any){
  return growthActionMarkup(row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
 }
 
+// Only welcome messages offer the first-party updates action. Scheduled messages
+// keep their configured markup; a click is an explicit request, not a grant
+// inferred from ordinary conversation, channel membership or a callback.
+export function growthWelcomeUpdatesMarkup(row:any,markup:any){
+ if(row.consent_state==="granted")return markup;
+ const id=String(row.campaign_id||""),username=String(row.verified_bot_username||"");
+ if(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!/^[A-Za-z0-9_]{5,32}$/.test(username))return markup;
+ if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Get campaign updates"}]]};
+ return {...markup,inline_keyboard:[...(markup?.inline_keyboard||[]),[{text:"Get campaign updates",url:"https://t.me/"+username+"?start=gu_"+id}]]};
+}
+
 async function finishWelcome(db:D1Database,row:any,status:string,now:number,error:string|null,messageId:string|null=null,retryAt=now){
  await db.prepare(`UPDATE growth_join_requests SET welcome_status=?,welcome_message_id=?,last_error=?,claimed_at=NULL,retry_at=?
   WHERE customer_id=? AND assistant_id=? AND id=? AND welcome_status='processing' AND claimed_at=?`)
@@ -157,7 +168,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
    const target=String(permanent?row.private_chat_id:row.temporary_chat_id);
    let payload;let fallback=false;
    try{
-    const markup=await actionMarkup(db,row);
+    const markup=growthWelcomeUpdatesMarkup(row,await actionMarkup(db,row));
     const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
     payload=growthTelegramPayload(target,content,markup);
    }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)})}
