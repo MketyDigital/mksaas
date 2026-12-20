@@ -12,6 +12,7 @@ type TelegramDeps={
  getToken:(assistantId:string)=>Promise<string|null>;
  register:(assistantId:string,token:string)=>Promise<boolean>;
  media?:R2Bucket;
+ read?:typeof growthTelegramCall;
 };
 export type TelegramResult={ok:boolean;result?:any;description?:string;error_code?:number;parameters?:{retry_after?:number};transportUnknown?:boolean};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
@@ -156,7 +157,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id=? AND g.status IN ('draft','paused','active') AND s.verified_at IS NOT NULL`).bind(...scope,path[5]).first<any>();
   if(!contact)return json({error:"growth_contact_or_channel_unverified"},409);
   const token=await deps.getToken(contact.assistant_id);if(!token)return json({error:"growth_bot_unavailable"},409);
-  const result=await refreshGrowthVipMembership(db,contact,token);
+  const result=await refreshGrowthVipMembership(db,contact,token,deps.read??growthTelegramCall);
   if(result.error)return json({error:result.error,retryAfter:result.retrySeconds},result.error==="vip_membership_rate_limited"?429:409);
   const fresh=await db.prepare("SELECT vip_membership,vip_membership_at FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,path[5]).first();
   return fresh?json({ok:true,...fresh}):json({error:"growth_contact_not_found"},404);
