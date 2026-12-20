@@ -463,3 +463,18 @@ test("owner can refresh actual VIP membership and confirm existing website leads
  assert.equal(calls.length,1);
  db.close();
 });
+
+test("VIP template suppresses only extra navigation for its own three-action keyboard",async()=>{
+ const {isVipTemplateWelcome,growthActionMarkup}=await import("../src/growth/telegram.ts");
+ const {growthWelcomeChannelMarkup}=await import("../src/growth/acquisition.ts");
+ const suffix="a".repeat(32),keys=["tplvip_","tplinfo_","tplreviews_"].map(k=>k+suffix),labels=["I want to join VIP","What are Deriv Indices?","Testimonials / Reviews"];
+ const row={campaign_id:"campaign",verified_bot_username:"ExampleBot",welcome_action_keys_json:JSON.stringify(keys)};
+ const actions=keys.map((key,i)=>({key,label:labels[i]}));
+ assert.equal(isVipTemplateWelcome(row),true);
+ const reply=growthWelcomeChannelMarkup(row,growthActionMarkup("reply","ExampleBot",actions));
+ assert.deepEqual(reply.keyboard.map(x=>x[0].text),labels);
+ const initial=growthWelcomeChannelMarkup(row,growthActionMarkup("deep_link","ExampleBot",actions));
+ assert.equal(initial.inline_keyboard.length,3);
+ assert.ok(initial.inline_keyboard.every(x=>x[0].url.includes("?start=")));
+ assert.equal(growthWelcomeChannelMarkup({...row,welcome_action_keys_json:"[]"},growthActionMarkup("reply","ExampleBot",actions)).keyboard.length,4);
+});

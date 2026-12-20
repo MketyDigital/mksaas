@@ -109,3 +109,8 @@ export function growthTelegramPayload(chatId: string, content: GrowthContent, ma
   return {method:content.kind === "photo" ? "sendPhoto" : "sendVideo",body:{...base,
     [content.kind]:content.fileId,caption:content.text,...(content.entities ? {caption_entities:content.entities} : {})}};
 }
+
+/** Only campaigns whose configured welcome uses the VIP template namespace suppress legacy navigation. */
+export function isVipTemplateWelcome(row:{welcome_action_keys_json?:unknown}):boolean {
+ try {const keys=JSON.parse(String(row.welcome_action_keys_json??"[]"));return Array.isArray(keys)&&keys.length===3&&typeof keys[0]==="string"&&/^tplvip_[a-f0-9]{32}$/.test(keys[0])&&keys[1]==="tplinfo_"+keys[0].slice(7)&&keys[2]==="tplreviews_"+keys[0].slice(7)}catch{return false}
+}

@@ -1,6 +1,6 @@
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall, type TelegramResult } from "./config.ts";
-import { growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
+import { isVipTemplateWelcome, growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
 
 const seconds=()=>Math.floor(Date.now()/1000);
 const validUser=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -127,6 +127,7 @@ export async function actionMarkup(db:D1Database,row:any,onboarding=false){
 }
 
 export function growthWelcomeChannelMarkup(row:any,markup:any){
+ if(isVipTemplateWelcome(row))return markup;
  const id=String(row.campaign_id||row.id||""),username=String(row.verified_bot_username||"");
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!/^[A-Za-z0-9_]{5,32}$/.test(username))return markup;
  if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Join Free Channel"}]]};
