@@ -184,7 +184,7 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
   if(rows.results?.length!==1||(deps.canInteract&&!await deps.canInteract(userId,chatId)))return false;
   const campaign=rows.results[0],link=String(campaign.general_invite_url||""),menu=mainMenuButton(campaign);
   // Never distribute the website-only acquisition link to unqualified chats.
-  if(Number(campaign.external_consent_enabled)===1&&!await db.prepare("SELECT 1 FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND consent_state='granted'").bind(customerId,assistantId,campaign.id,userId).first()){
+  if(Number(campaign.external_consent_enabled)===1&&!await db.prepare("SELECT 1 FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=? AND consent_state<>'withdrawn' AND reachability='eligible' AND private_chat_id IS NOT NULL").bind(customerId,assistantId,campaign.id,userId).first()){
    await (deps.call??growthTelegramCall)(deps.token,"sendMessage",{chat_id:chatId,text:"If you have joined already, open the free channel from your Telegram chat list. Otherwise use the invitation provided on our website.",...(menu?{reply_markup:{inline_keyboard:[[menu]]}}:{})});return true;
   }
   if(!/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(link))return false;

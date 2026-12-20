@@ -28,14 +28,14 @@ export async function handleGrowthAudienceApi(request:Request,db:D1Database,sess
   const counts=await db.prepare(`SELECT COUNT(*) AS captured,
    COALESCE(SUM(general_membership='joined'),0) AS general_joined,
    COALESCE(SUM(reachability='eligible'),0) AS reachable,
-   COALESCE(SUM(reachability='eligible' AND consent_state='granted' AND private_chat_id IS NOT NULL),0) AS messaging_candidates,
+   COALESCE(SUM(reachability='eligible' AND (consent_state='granted' OR (consent_state='unknown' AND EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.customer_id=? AND s.assistant_id=? AND s.campaign_id=? AND s.external_consent_enabled=1 AND s.consent_attested_at IS NOT NULL))) AND private_chat_id IS NOT NULL),0) AS messaging_candidates,
    COALESCE(SUM(vip_membership='joined'),0) AS vip_joined,
    COALESCE(SUM(vip_membership='unknown'),0) AS vip_unknown,
    COALESCE(SUM(vip_membership IN ('left','not_member','requested')),0) AS non_vip,
-   COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown'),0) AS website_qualification_unrecorded,
+   COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown' AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.customer_id=? AND s.assistant_id=? AND s.campaign_id=? AND s.external_consent_enabled=1 AND s.consent_attested_at IS NOT NULL)),0) AS website_qualification_unrecorded,
    COALESCE(SUM(reachability='blocked'),0) AS blocked,
    COALESCE(SUM(consent_state='withdrawn'),0) AS withdrawn
-   FROM (SELECT general_membership,reachability,consent_state,private_chat_id,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first<any>();
+   FROM (SELECT general_membership,reachability,consent_state,private_chat_id,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope,...scope,...scope).first<any>();
   return json({counts,partial:Number(counts?.captured??0)>=10001,cap:10001});
  }
  if(request.method!=="POST")return json({error:"method_not_allowed"},405);
@@ -60,7 +60,7 @@ export async function handleGrowthAudienceApi(request:Request,db:D1Database,sess
    JOIN assistant_channels ch ON ch.customer_id=ct.customer_id AND ch.assistant_id=ct.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
    JOIN customers c ON c.id=ct.customer_id AND c.status='active' AND c.automation_paused=0
    JOIN assistants a ON a.id=ct.assistant_id AND a.customer_id=ct.customer_id AND a.status='active' AND a.automation_paused=0
-   WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id IN (${page.map(()=>"?").join(",")}) AND ct.consent_state='granted' AND ct.reachability='eligible' AND ct.private_chat_id IS NOT NULL`).bind(at,key,version,...scope,...page.map(x=>x.id)),
+   WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id IN (${page.map(()=>"?").join(",")}) AND (ct.consent_state='granted' OR (ct.consent_state='unknown' AND s.external_consent_enabled=1 AND s.consent_attested_at IS NOT NULL)) AND ct.reachability='eligible' AND ct.private_chat_id IS NOT NULL`).bind(at,key,version,...scope,...page.map(x=>x.id)),
   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at) VALUES (?,'user',?,?,'growth.sequence.backfill','growth_campaign',?,?,?)").bind(crypto.randomUUID(),session.userId,scope[0],scope[2],JSON.stringify({key,version,scanned:page.length,after:cursor}),at)
  ]);
  return json({scanned:page.length,enrolled:Number(result[0]?.meta.changes??0),nextCursor:(rows.results?.length??0)>GROWTH_BACKFILL_PAGE?last:null});
