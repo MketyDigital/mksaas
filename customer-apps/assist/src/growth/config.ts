@@ -187,10 +187,11 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   const created=await growthTelegramCall(token,"createChatInviteLink",{chat_id:row[prefix+"_chat_id"],name:"Assist "+prefix+" requests",creates_join_request:true});
   if(!created.ok||created.result?.creates_join_request!==true||String(created.result?.creator?.id)!==String(row.verified_bot_id)||!invitePattern.test(String(created.result?.invite_link??"")))return json({error:"growth_invite_creation_failed"},502);
   const link=String(created.result.invite_link),at=now();
-  await db.batch([
-   db.prepare("UPDATE growth_campaigns SET "+prefix+"_invite_url=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=? AND status IN ('draft','paused')").bind(link,at,...scope),
-   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=?").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
+  const result=await db.batch([
+   db.prepare("UPDATE growth_campaigns SET "+prefix+"_invite_url=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND id=? AND status IN ('draft','paused') AND "+prefix+"_chat_id=? AND "+prefix+"_invite_url IS ? AND EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.campaign_id=growth_campaigns.id AND s.customer_id=growth_campaigns.customer_id AND s.assistant_id=growth_campaigns.assistant_id AND s.verified_at IS NOT NULL AND s.verified_bot_id=?)").bind(link,at,...scope,row[prefix+"_chat_id"],row[prefix+"_invite_url"]??null,row.verified_bot_id),
+   db.prepare("UPDATE growth_campaign_settings SET "+prefix+"_link_bot_id=?,"+prefix+"_link_verified_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND verified_bot_id=? AND changes()>0").bind(row.verified_bot_id,at,at,...scope,row.verified_bot_id)
   ]);
+  if(!Number(result[0]?.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
   await audit(db,session,"growth.invite.created."+prefix,row.id);
   return json({ok:true,inviteUrl:link});
  }
