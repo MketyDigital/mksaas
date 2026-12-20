@@ -51,7 +51,7 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
    return json({sequences:data.results??[]});
   }
   if(kind==="broadcasts"){
-   const data=await db.prepare("SELECT id,content_id,audience,due_at,status,created_at,expanded_at FROM growth_broadcasts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 50").bind(...scope).all();
+   const data=await db.prepare("SELECT id,content_id,audience,due_at,status,created_at,expanded_at,recipient_cursor,action_mode,action_keys_json FROM growth_broadcasts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 50").bind(...scope).all();
    return json({broadcasts:data.results??[]});
   }
   const [data,audience,enrollments,broadcasts,settings]=await Promise.all([
@@ -73,8 +73,38 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
   ]);
   return json({deliveries:data.results??[],audience,enrollments:enrollments.results??[],broadcasts:broadcasts.results??[],settings,summaryCap:10001});
  }
+ if(kind==="sequences"&&path.length===6&&request.method==="GET"){
+  const q=await db.prepare("SELECT * FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,path[5]).first<any>();
+  if(!q)return json({error:"growth_sequence_not_found"},404);
+  const steps=await db.prepare("SELECT step_number,content_id,audience,delay_seconds,action_mode,action_keys_json FROM growth_steps WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=? ORDER BY step_number").bind(...scope,q.sequence_key,q.version).all();
+  return json({sequence:q,steps:steps.results??[]});
+ }
+ if(kind==="sequences"&&path.length===5&&request.method==="PATCH"){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.action!=="disable_automatic"||!validKey(body.expectedKey)||!Number.isSafeInteger(body.expectedVersion))return json({error:"invalid_growth_sequence_action"},400);
+  const changed=await db.prepare("UPDATE growth_campaign_settings SET auto_sequence_key=NULL,auto_sequence_version=NULL,updated_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND auto_sequence_key=? AND auto_sequence_version=?").bind(now(),...scope,body.expectedKey,body.expectedVersion).run();
+  return Number(changed.meta.changes||0)?json({ok:true}):json({error:"growth_configuration_changed_reload"},409);
+ }
  if(kind==="broadcasts"&&path.length===6&&request.method==="PATCH"){
-  const body=await request.json<any>().catch(()=>null);if(body?.action!=="cancel")return json({error:"invalid_growth_broadcast_action"},400);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.action==="edit"){
+   if(session.role!=="owner")return json({error:"owner_required"},403);
+   if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
+   const at=now();
+   if(!validId(body.contentId)||!validAudience(body.audience)||!Number.isSafeInteger(body.dueAt)||body.dueAt<at-60||body.dueAt>at+365*86400||!Number.isSafeInteger(body.expectedDueAt)||!validId(body.expectedContentId)||!validAudience(body.expectedAudience)||typeof body.expectedActionKeys!=="string"||!["callback","deep_link"].includes(body.expectedActionMode))return json({error:"invalid_growth_broadcast"},400);
+   let actions;try{actions=normalizeScheduledActions(body)}catch{return json({error:"growth_schedule_actions_invalid"},400)}
+   if(!await scheduledActionsValid(db,scope,row.verified_bot_username,actions))return json({error:"growth_schedule_actions_invalid"},400);
+   const result=await db.prepare(`UPDATE growth_broadcasts SET content_id=?,audience=?,due_at=?,action_mode=?,action_keys_json=?
+    WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('draft','scheduled','paused') AND expanded_at IS NULL AND recipient_cursor IS NULL AND audience_cutoff_at IS NULL
+    AND due_at=? AND content_id=? AND audience=? AND action_mode=? AND action_keys_json=?
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=growth_broadcasts.id)
+    AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=growth_broadcasts.customer_id AND g.assistant_id=growth_broadcasts.assistant_id AND g.id=growth_broadcasts.campaign_id AND g.status IN ('draft','paused','active'))
+    AND EXISTS(SELECT 1 FROM growth_content co WHERE co.customer_id=growth_broadcasts.customer_id AND co.assistant_id=growth_broadcasts.assistant_id AND co.campaign_id=growth_broadcasts.campaign_id AND co.id=? AND (co.kind='text' OR co.source_bot_id=?))
+    AND NOT EXISTS(SELECT 1 FROM json_each(?) j WHERE NOT EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=growth_broadcasts.customer_id AND a.assistant_id=growth_broadcasts.assistant_id AND a.campaign_id=growth_broadcasts.campaign_id AND a.action_key=j.value))`).bind(body.contentId,body.audience,body.dueAt,actions.actionMode,JSON.stringify(actions.actionKeys),...scope,path[5],body.expectedDueAt,body.expectedContentId,body.expectedAudience,body.expectedActionMode,body.expectedActionKeys,body.contentId,row.verified_bot_id??"",JSON.stringify(actions.actionKeys)).run();
+   return Number(result.meta.changes||0)?json({ok:true}):json({error:"growth_broadcast_started_or_changed"},409);
+  }
+  if(body?.action!=="cancel")return json({error:"invalid_growth_broadcast_action"},400);
   const result=await db.prepare("UPDATE growth_broadcasts SET status='cancelled' WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('draft','scheduled','processing','paused')").bind(...scope,path[5]).run();
   return Number(result.meta.changes||0)?json({ok:true}):json({error:"growth_broadcast_not_cancellable"},409);
  }
