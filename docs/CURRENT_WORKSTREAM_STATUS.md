@@ -82,3 +82,5 @@ P2.01: Saved-chat metered project tools, independently gated Azure Speech read-a
 P2.02: Reviewed contract-bound job status (migration 0071) and private production brief intake (0072), public email draft, bounded duplicate-safe intake and explicit Ops review controls pushed. No anonymous job creation or paid dispatch. P2.01/P2.02 implementation slices await exact-head verification; voice limited to narrow supported Speech profiles. Prior voice lint failure fixed by exact audio transcript; no global lint change.
 
 Combined Phase 2 regression 9cf966f1: 1751 tests passed, one skipped; lint and actual PostgreSQL passed. Optional sales email type-check corrected; final exact-head CI/portable/candidate acceptance pending.
+
+Phase 2 offline gates CLOSED at exact 01bd4748; full CI, portable, SDK, isolated candidate and other required checks all passed. 15/27 verified. P3.01 active; live activation remains gated.
