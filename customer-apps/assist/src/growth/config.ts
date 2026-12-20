@@ -307,7 +307,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
     const ref=(table:string)=>`${table}.customer_id=${co}.customer_id AND ${table}.assistant_id=${co}.assistant_id AND ${table}.campaign_id=${co}.campaign_id`;
     statement=db.prepare(`DELETE FROM growth_content WHERE ${where}
      AND NOT EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE ${ref("s")} AND s.welcome_content_id=${co}.id)
-     AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE ${ref("a")} AND a.kind='content' AND json_extract(a.config_json,'$.contentId')=${co}.id)
+     AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE ${ref("a")} AND ((a.kind='content' AND json_extract(a.config_json,'$.contentId')=${co}.id) OR (a.kind='vip' AND json_extract(a.config_json,'$.onboardingContentId')=${co}.id)))
      AND NOT EXISTS(SELECT 1 FROM growth_steps st WHERE ${ref("st")} AND st.content_id=${co}.id)
      AND NOT EXISTS(SELECT 1 FROM growth_broadcasts b WHERE ${ref("b")} AND b.content_id=${co}.id)
      AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE ${ref("d")} AND d.content_id=${co}.id)`).bind(...scope,path[5]);
