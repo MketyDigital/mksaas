@@ -14,7 +14,11 @@ export async function handleGrowthAudienceApi(request:Request,db:D1Database,sess
   if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   const cursor=new URL(request.url).searchParams.get("after")??"";
   if(cursor.length>160)return json({error:"invalid_growth_cursor"},400);
-  const rows=await db.prepare("SELECT id,telegram_user_id,first_name,general_membership,vip_membership,reachability,consent_state,consent_source,consent_at FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id>? ORDER BY id LIMIT ?").bind(...scope,cursor,GROWTH_CONTACT_PAGE+1).all<any>();
+  const rows=await db.prepare(`SELECT ct.id,ct.telegram_user_id,ct.first_name,ct.general_membership,ct.vip_membership,ct.vip_membership_at,ct.reachability,ct.consent_state,ct.consent_source,ct.consent_at,ct.last_private_inbound_at,
+   CASE WHEN ct.private_chat_id IS NOT NULL THEN 1 ELSE 0 END AS has_private_access,
+   CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=ct.customer_id AND v.assistant_id=ct.assistant_id AND v.campaign_id=ct.campaign_id AND v.contact_id=ct.id AND v.status='granted') THEN 'granted'
+   WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=ct.customer_id AND v.assistant_id=ct.assistant_id AND v.campaign_id=ct.campaign_id AND v.contact_id=ct.id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications a WHERE a.customer_id=ct.customer_id AND a.assistant_id=ct.assistant_id AND a.campaign_id=ct.campaign_id AND a.contact_id=ct.id AND a.status IN ('awaiting_evidence','capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
+   FROM growth_contacts ct WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id>? ORDER BY ct.id LIMIT ?`).bind(...scope,cursor,GROWTH_CONTACT_PAGE+1).all<any>();
   const page=(rows.results??[]).slice(0,GROWTH_CONTACT_PAGE);
   return json({contacts:page,nextCursor:(rows.results?.length??0)>GROWTH_CONTACT_PAGE?page[page.length-1].id:null});
  }
@@ -26,6 +30,9 @@ export async function handleGrowthAudienceApi(request:Request,db:D1Database,sess
    COALESCE(SUM(reachability='eligible'),0) AS reachable,
    COALESCE(SUM(reachability='eligible' AND consent_state='granted' AND private_chat_id IS NOT NULL),0) AS messaging_candidates,
    COALESCE(SUM(vip_membership='joined'),0) AS vip_joined,
+   COALESCE(SUM(vip_membership='unknown'),0) AS vip_unknown,
+   COALESCE(SUM(vip_membership IN ('left','not_member','requested')),0) AS non_vip,
+   COALESCE(SUM(reachability='eligible' AND private_chat_id IS NOT NULL AND consent_state='unknown'),0) AS website_qualification_unrecorded,
    COALESCE(SUM(reachability='blocked'),0) AS blocked,
    COALESCE(SUM(consent_state='withdrawn'),0) AS withdrawn
    FROM (SELECT general_membership,reachability,consent_state,private_chat_id,vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 10001)`).bind(...scope).first<any>();
