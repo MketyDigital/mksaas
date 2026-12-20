@@ -206,5 +206,30 @@ test("ad consent plus genuine interaction establishes delivery eligibility witho
  const markup=growthWelcomeUpdatesMarkup(row,undefined);
  assert.equal(markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=gu_campaign");
  assert.equal(growthWelcomeUpdatesMarkup({...row,consent_state:"granted"},undefined),undefined);
- assert.equal(growthWelcomeUpdatesMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Get campaign updates");
+ assert.equal(growthWelcomeUpdatesMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Join Free Channel + updates");
+});
+
+test("new channel contacts receive Start links for reply-mode actions and can enable the automatic sequence",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const at=Math.floor(Date.now()/1000)-10;
+ db.exec(`UPDATE growth_campaigns SET general_invite_url='https://t.me/+freeChannel';
+ INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('action','c','a','g','info','How it works','content','{"contentId":"content"}',1);
+ INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('seq','c','a','g','test',1,'Test',1);
+ INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('step','c','a','g','test',1,0,120,'content','all');
+ UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["info"]',auto_sequence_key='test',auto_sequence_version=1;`);
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="sendMessage"?{message_id:5}:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=g_info");
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel + updates");
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/start g_info"};
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps),true);
+ assert.equal(calls.at(-1)[1].text,"Welcome");
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"unknown");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
+ assert.equal(await handleGrowthSubscription(adapter,"c","a",{...msg,date:at+2,text:"/start gu_g"},"52",deps),true);
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].url,"https://t.me/+freeChannel");
+ assert.equal(db.prepare("SELECT reachability FROM growth_contacts").get().reachability,"eligible");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,1);
+ db.close();
 });
