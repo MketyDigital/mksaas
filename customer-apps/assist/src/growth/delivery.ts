@@ -63,11 +63,11 @@ async function expandBroadcasts(db:D1Database,now:number){
   await db.batch([
    ...list.filter(ct=>ct.consent_state==="granted"&&ct.reachability==="eligible").map(ct=>db.prepare(`INSERT OR IGNORE INTO growth_deliveries(id,customer_id,assistant_id,campaign_id,contact_id,content_id,idempotency_key,due_at,created_at,updated_at,audience,broadcast_id,action_mode,action_keys_json)
  SELECT ?,b.customer_id,b.assistant_id,b.campaign_id,?,b.content_id,?,?,?,?,b.audience,b.id,b.action_mode,b.action_keys_json FROM growth_broadcasts b
- WHERE b.id=? AND b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? AND b.status IN ('scheduled','processing') AND b.expanded_at IS NULL AND COALESCE(b.recipient_cursor,'')=?`)
-    .bind(crypto.randomUUID(),ct.id,"broadcast:"+b.id+":"+ct.id,now,now,now,b.id,b.customer_id,b.assistant_id,b.campaign_id,cursor)),
+ WHERE b.id=? AND b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? AND b.status IN ('scheduled','processing') AND b.expanded_at IS NULL AND COALESCE(b.recipient_cursor,'')=? AND b.due_at=? AND b.due_at<=?`)
+    .bind(crypto.randomUUID(),ct.id,"broadcast:"+b.id+":"+ct.id,now,now,now,b.id,b.customer_id,b.assistant_id,b.campaign_id,cursor,b.due_at,now)),
    db.prepare(`UPDATE growth_broadcasts SET status='processing',recipient_cursor=?,audience_cutoff_at=COALESCE(audience_cutoff_at,?),expanded_at=?
-    WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND status IN ('scheduled','processing') AND expanded_at IS NULL AND COALESCE(recipient_cursor,'')=?`)
-    .bind(last,cutoff,list.length<20?now:null,b.id,b.customer_id,b.assistant_id,b.campaign_id,cursor)
+    WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND status IN ('scheduled','processing') AND expanded_at IS NULL AND COALESCE(recipient_cursor,'')=? AND due_at=? AND due_at<=?`)
+    .bind(last,cutoff,list.length<20?now:null,b.id,b.customer_id,b.assistant_id,b.campaign_id,cursor,b.due_at,now)
   ]);
  }
  const complete=await db.prepare(`SELECT b.id FROM growth_broadcasts b WHERE b.status='processing' AND b.expanded_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.status IN ('scheduled','processing')) LIMIT 20`).all<any>();
