@@ -108,7 +108,10 @@ export async function handleGrowthSubscription(db:D1Database,customerId:string,a
 async function claim(db:D1Database,row:any,contactId:string,updateId:string){
  const id=crypto.randomUUID(),at=now();
  const result=await db.prepare(`INSERT OR IGNORE INTO growth_action_events(id,customer_id,assistant_id,campaign_id,contact_id,action_id,telegram_update_id,status,created_at,updated_at)
- VALUES (?,?,?,?,?,?,?,'processing',?,?)`).bind(id,row.customer_id,row.assistant_id,row.campaign_id,contactId,row.id,updateId,at,at).run();
+ SELECT ?,ga.customer_id,ga.assistant_id,ga.campaign_id,ct.id,ga.id,?,'processing',?,?
+ FROM growth_actions ga JOIN (${ACTIVE_CAMPAIGN_SQL}) g ON g.id=ga.campaign_id AND g.customer_id=ga.customer_id AND g.assistant_id=ga.assistant_id
+ JOIN growth_contacts ct ON ct.customer_id=ga.customer_id AND ct.assistant_id=ga.assistant_id AND ct.campaign_id=ga.campaign_id AND ct.id=?
+ WHERE ga.customer_id=? AND ga.assistant_id=? AND ga.campaign_id=? AND ga.id=? AND ga.label=? AND ga.kind=? AND ga.config_json=? AND g.verified_bot_id=?`).bind(id,updateId,at,at,contactId,row.customer_id,row.assistant_id,row.campaign_id,row.id,row.label,row.kind,row.config_json,row.verified_bot_id).run();
  return Number(result.meta.changes||0)>0?id:null;
 }
 async function finish(db:D1Database,row:any,id:string,status:string){
