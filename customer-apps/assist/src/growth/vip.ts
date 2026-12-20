@@ -1,4 +1,4 @@
-import { growthProofCommand, growthProofLink, growthTelegramPayload, normalizeGrowthVipOnboarding, isVipTemplateWelcome } from "./telegram.ts";
+import { growthProofCommand, growthProofLink, personalizeGrowthContent, growthTelegramPayload, normalizeGrowthVipOnboarding, isVipTemplateWelcome } from "./telegram.ts";
 import { ACTIVE_CAMPAIGN_SQL } from "./acquisition.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
@@ -20,7 +20,7 @@ const ACTIVE=`JOIN growth_campaigns g ON g.id=app.campaign_id AND g.customer_id=
  JOIN assistants a ON a.id=g.assistant_id AND a.customer_id=g.customer_id AND a.status='active' AND a.automation_paused=0`;
 const active=ACTIVE;
 const APP_SELECT=`SELECT app.*,m.kind,m.name AS method_name,m.instructions,m.require_photo,m.require_reference,
- ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.vip_membership,g.vip_invite_url,g.vip_chat_id
+ ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.vip_membership,g.vip_invite_url,g.vip_chat_id
  FROM growth_vip_applications app ${active}
  JOIN growth_vip_methods m ON m.id=app.method_id AND m.customer_id=app.customer_id AND m.assistant_id=app.assistant_id AND m.campaign_id=app.campaign_id
  JOIN growth_contacts ct ON ct.id=app.contact_id AND ct.customer_id=app.customer_id AND ct.assistant_id=app.assistant_id AND ct.campaign_id=app.campaign_id`;
@@ -32,7 +32,7 @@ function instructions(row:any){
  const detail=Number(row.require_photo)===1
   ? "Send a screenshot"+(Number(row.require_reference)===1?" with your account ID or transaction reference in the caption.":".")
   : "Send /verify followed by your account ID or transaction reference.";
- return String(row.instructions).slice(0,3000)+"\n\n"+detail+" Do not send passwords, PINs, card details or unnecessary personal information. Use /cancelvip to cancel before review. A human reviewer will verify the evidence.";
+ return personalizeGrowthContent({kind:"text",text:String(row.instructions).slice(0,3000)},row.first_name??null).text.slice(0,3000).replace(/[\uD800-\uDBFF]$/,'')+"\n\n"+detail+" Do not send passwords, PINs, card details or unnecessary personal information. Use /cancelvip to cancel before review. A human reviewer will verify the evidence.";
 }
 export async function beginGrowthVipApplication(db:D1Database,scope:Scope,methodId:string,conversationId:string,userId:string,chatId:string,deps:Deps,token:string,actionConfig?:unknown,template=false):Promise<boolean>{
  if(!validUser(userId)||!validUser(chatId)||!await growthEnabled(db,scope.customerId,scope.assistantId))return false;
@@ -46,7 +46,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
  WHERE m.customer_id=? AND m.assistant_id=? AND m.campaign_id=? AND m.id=? AND ct.id=? AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' LIMIT 1`)
  .bind(conversationId,scope.customerId,scope.assistantId,scope.campaignId,methodId,scope.contactId,userId,chatId).first<any>();
  if(!row)return false;
- if(Number(row.granted)===1){
+ if(row.vip_membership==="joined"||Number(row.granted)===1){
   if(row.vip_membership==="joined")await sendText(deps,token,chatId,"Your VIP access is already approved and your membership is confirmed.");
   else if(row.vip_link_verified_at!=null&&row.vip_link_bot_id===row.verified_bot_id&&invitePattern.test(String(row.vip_invite_url??"")))await sendText(deps,token,chatId,"Your VIP access is approved. Request to join with this link.",{inline_keyboard:[[{text:"Join VIP",url:row.vip_invite_url}]]});
   else await sendText(deps,token,chatId,"Your VIP access is approved. Contact the team for the invitation.");
@@ -70,7 +70,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
   if(sameMethod&&options.onboardingContentId){
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(scope.customerId,scope.assistantId,scope.campaignId,options.onboardingContentId,row.verified_bot_id).first<any>();
    if(content){
-    const payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")});
+    const payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},undefined,current.first_name??null);
     await (deps.call??growthTelegramCall)(token,payload.method,payload.body);
    }
   }

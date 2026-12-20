@@ -65,3 +65,19 @@ test("growth migration is additive, idempotent and defaults to draft",async()=>{
  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length,0);
  db.close();
 });
+
+test("personalized Growth text and captions preserve formatting and fallback safely",()=>{
+ const text="Hello {{first_name}}! Read this",token="{{first_name}}";
+ const content={kind:"text",text,entities:[{type:"bold",offset:6,length:token.length},{type:"italic",offset:text.indexOf("Read"),length:9}]};
+ for(const name of ["Fx High Priest","Daniel","😊 Name","$& <b>"]){
+  const p=growthTelegramPayload("456",content,undefined,name);
+  assert.equal(p.body.text,"Hello "+name+"! Read this");
+  assert.equal(p.body.entities[0].length,name.length);
+  assert.equal(p.body.entities[1].offset,p.body.text.indexOf("Read"));
+ }
+ assert.equal(growthTelegramPayload("456",content,undefined,null).body.text,"Hello there! Read this");
+ assert.equal(growthTelegramPayload("456",content).body.text,text);
+ const caption=growthTelegramPayload("456",{kind:"photo",fileId:"file",text:token+"x".repeat(1024-token.length)},undefined,"A".repeat(120));
+ assert.equal(caption.body.caption.length,1024);
+ assert.equal(content.text,text);
+});
