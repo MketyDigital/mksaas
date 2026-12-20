@@ -66,7 +66,7 @@ export function createWorkspaceConversationStore(database: Database, scope: Scop
         ));
         if (existing) {
           if (existing.mode !== input.mode || existing.prompt !== input.prompt ||
-            existing.options.nativeSearch !== input.options.nativeSearch ||
+            existing.options.nativeSearch !== input.options.nativeSearch || Boolean(existing.options.projectTools) !== Boolean(input.options.projectTools) ||
             JSON.stringify(existing.options.sources.map(({ name, content }) => [name, content])) !== JSON.stringify(input.options.sources.map(({ name, content }) => [name, content]))) throw new Error('Conversation operation conflict.');
           return { created: false, turn: existing };
         }

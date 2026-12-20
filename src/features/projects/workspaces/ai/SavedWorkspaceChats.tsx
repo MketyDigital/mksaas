@@ -8,16 +8,18 @@ import { readMeteredChatStream } from './read-metered-chat-stream';
 
 type Conversation = { id: string; title: string };
 type Source = { name: string; content: string };
-type Turn = { sourceNames: string[]; nativeSearch: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
+type Turn = { sourceNames: string[]; nativeSearch: boolean; projectTools?: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
   const [draft, setDraft] = useState('');
   const [sources, setSources] = useState<Source[]>([]);
   const [nativeSearch, setNativeSearch] = useState(false);
+  const [projectTools, setProjectTools] = useState(false);
+  const [projectRead, setProjectRead] = useState(false);
   const [searching, setSearching] = useState(false);
   const [preview, setPreview] = useState('');
   const [error, setError] = useState('');
@@ -63,7 +65,7 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
     if (!history || !prompt || history.turns.some((turn) => turn.status === 'pending')) return;
     const conversationId = history.conversation.id;
     await exclusively(async () => {
-      const options = { nativeSearch: nativeSearchAvailable && nativeSearch, sources };
+      const options = { nativeSearch: nativeSearchAvailable && nativeSearch, projectTools: projectToolsAvailable && projectTools, sources };
       const optionsKey = JSON.stringify(options);
       const previous = retry.current;
       const operationKey = previous?.conversationId === conversationId && previous.prompt === prompt && previous.optionsKey === optionsKey ? previous.operationKey : crypto.randomUUID();
@@ -75,13 +77,14 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
       try {
         const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
           body: JSON.stringify({ action: 'send', conversationId, operationKey, prompt, options }) });
-        await readMeteredChatStream(response, (delta) => setPreview((current) => current + delta), setSearching);
+        await readMeteredChatStream(response, (delta) => setPreview((current) => current + delta), setSearching, () => { setPreview(''); setProjectRead(true); });
         setDraft('');
         setSources([]);
         retry.current = null;
       } finally {
         setStreaming(false);
         setSearching(false);
+        setProjectRead(false);
         stop.current = null;
         setPreview('');
         await read(conversationId);
@@ -93,7 +96,7 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
   return (
     <section className="space-y-4 rounded-2xl border p-4" aria-label="Private saved chats">
       <h2 className="text-lg font-semibold">Private saved chats</h2>
-      <p className="text-sm text-muted-foreground">Saved chats use metered AI. Text attachments are stored privately with the current turn. Earlier attachment contents are not resent automatically. Prototypes and project tools use the separate builder.</p>
+      <p className="text-sm text-muted-foreground">Saved chats use metered AI. Text attachments are stored privately with the current turn. Earlier attachment contents are not resent automatically. Prototypes use the separate builder. Project tools, if enabled, are read-only.</p>
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void exclusively(async () => {
           await list(); if (history) await read(history.conversation.id);
@@ -120,7 +123,7 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
         })}>Load older messages</button> : null}
         <div role="log" className="max-h-[50vh] space-y-4 overflow-auto">
           {history.turns.map((turn) => <article key={turn.id} className="space-y-2 rounded border p-3">
-            <p className="text-xs font-semibold">You{turn.nativeSearch ? ' · web search' : ''}</p>
+            <p className="text-xs font-semibold">You{turn.nativeSearch ? ' · web search' : turn.projectTools ? ' · project tools' : ''}</p>
             {turn.sourceNames?.length ? <p className="text-xs text-muted-foreground">Attached: {turn.sourceNames.join(', ')}</p> : null}
             <ChatMessageRenderer content={turn.prompt} tenantSlug={tenantSlug} isUserMessage />
             {turn.answer ? <>
@@ -129,6 +132,7 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
               {turn.citations.map(({ url, title }) => <a key={url} className="block break-words text-sm underline" href={url} target="_blank" rel="noreferrer">{title || url}</a>)}
             </> : <p className="text-sm text-muted-foreground">{turn.status === 'pending' ? 'Pending · refresh to check recovery status' : 'Interrupted · no final answer saved'}</p>}
           </article>)}
+          {projectRead ? <p className="text-sm" role="status">Project information checked.</p> : null}
           {searching ? <p className="text-sm" role="status">Searching the web…</p> : null}
           {preview ? <p className="whitespace-pre-wrap text-sm" aria-live="polite">{preview}</p> : null}
         </div>
@@ -142,7 +146,9 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
             <input type="file" multiple accept=".txt,.md,.csv,.json,.xml,.yaml,.html,.css,.js,.ts" disabled={busy} onChange={(event) => void attach(event)} />
           </label>
           {sources.length ? <p className="text-sm">{sources.map(({ name }) => name).join(', ')} <button type="button" disabled={busy} onClick={() => setSources([])}>Remove</button></p> : null}
-          {nativeSearchAvailable ? <label className="block text-sm"><input type="checkbox" checked={nativeSearch} disabled={busy} onChange={(event) => setNativeSearch(event.target.checked)} /> Metered web search</label> : null}
+          {nativeSearchAvailable ? <label className="block text-sm"><input type="checkbox" checked={nativeSearch} disabled={busy} onChange={(event) => { setNativeSearch(event.target.checked); if (event.target.checked) setProjectTools(false); }} /> Metered web search</label> : null}
+          {projectToolsAvailable ? <label className="block text-sm"><input type="checkbox" checked={projectTools} disabled={busy}
+            onChange={(event) => { setProjectTools(event.target.checked); if (event.target.checked) setNativeSearch(false); }} /> Metered read-only project tools</label> : null}
           <textarea aria-label="Saved chat message" maxLength={4000} value={draft} onChange={(event) => setDraft(event.target.value)}
             disabled={busy} className="w-full rounded border bg-background p-3" />
           <button type="submit" disabled={busy || !draft.trim() || history.turns.some((turn) => turn.status === 'pending')}

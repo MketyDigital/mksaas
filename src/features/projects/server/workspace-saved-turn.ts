@@ -42,7 +42,10 @@ export async function runSavedWorkspaceTurn(input: {
   if (!begun) throw new Error('Conversation unavailable.');
   const { turn } = begun;
   if (!begun.created) {
-    if (turn.status === 'completed' && turn.answer) return { answer: turn.answer, citations: turn.citations };
+    if (turn.status === 'completed' && turn.answer) {
+      await input.authorize();
+      return { answer: turn.answer, citations: turn.citations };
+    }
     throw new Error('Conversation turn is already recorded.');
   }
   let result: Result;
