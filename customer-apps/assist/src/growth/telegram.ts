@@ -78,15 +78,16 @@ export function growthDeliveryEligible(input: {
   campaignActive: boolean;
   paused: boolean;
   consent: "unknown" | "granted" | "withdrawn";
+  upstreamQualified?: boolean;
   reachability: GrowthReachability;
   privateChatId: string | null;
   vipMembership: "unknown" | "requested" | "joined" | "left" | "not_member";
   verification: "none" | "pending" | "granted" | "rejected";
   audience: GrowthAudience;
 }): boolean {
-  if (!input.campaignActive || input.paused || input.consent !== "granted" ||
+  if (!input.campaignActive || input.paused || (input.consent === "withdrawn" || (input.consent !== "granted" && !input.upstreamQualified)) ||
       input.reachability !== "eligible" || !input.privateChatId) return false;
-  if (input.verification === "pending") return false;
+  if (input.audience !== "all" && input.verification === "pending") return false;
   if (input.audience === "vip") return input.vipMembership === "joined";
   if (input.audience === "non_vip") return input.verification !== "granted" &&
     ["not_member","left","requested"].includes(input.vipMembership);
