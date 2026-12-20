@@ -26,7 +26,8 @@ async function fixture(){
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
  INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('content','c','a','g','text','Welcome',1);
  INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,welcome_content_id,updated_at) VALUES ('g','c','a','123','ExampleBot',1,'content',1);`);
- const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ function stmt(sql,args=[]){return {bind(...values){return stmt(sql,values)},async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
+ const adapter={prepare:stmt,async batch(stmts){db.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
  return {db,adapter};
 }
 const event=(chat=-100111,date=1000)=>({update_id:50,chat_join_request:{chat:{id:chat,type:"channel"},from:{id:456,first_name:"Test"},user_chat_id:999,date}});
@@ -126,8 +127,10 @@ test("activation is owner-only, explicit, current-identity checked and pause sur
  assert.equal(calls,0);
  assert.equal((await invoke("activate",owner,body,{...deps,verify:async()=>({botId:"999",username:"WrongBot"})})).status,409);
  assert.equal(get().status,"draft");
- assert.equal((await invoke("activate")).status,200);
+ assert.equal((await invoke("activate",owner,{...body,websiteOnlyAcquisition:true})).status,200);
  assert.equal(get().status,"active");
+ assert.equal(db.prepare("SELECT external_consent_enabled FROM growth_campaign_settings").get().external_consent_enabled,1);
+ assert.ok(get().consent_source);
  assert.equal(db.prepare("SELECT activated_by_user_id FROM growth_campaign_settings").get().activated_by_user_id,"owner");
  assert.equal((await invoke("pause",admin)).status,200);
  assert.equal(get().status,"paused");
@@ -200,51 +203,58 @@ test("ad consent plus genuine interaction establishes delivery eligibility witho
  db.close();
 });
 
- test("welcome update action is scoped and absent for already subscribed contacts",async()=>{
- const {growthWelcomeUpdatesMarkup}=await import("../src/growth/acquisition.ts");
+test("welcome navigation is a free-channel link, not a second subscription request",async()=>{
+ const {growthWelcomeChannelMarkup}=await import("../src/growth/acquisition.ts");
  const row={campaign_id:"campaign",verified_bot_username:"ExampleBot",consent_state:"unknown"};
- const markup=growthWelcomeUpdatesMarkup(row,undefined);
- assert.equal(markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=gu_campaign");
- assert.equal(growthWelcomeUpdatesMarkup({...row,consent_state:"granted"},undefined),undefined);
- assert.equal(growthWelcomeUpdatesMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Join Free Channel + updates");
+ for(const consent_state of ["unknown","granted","withdrawn"]){
+  const markup=growthWelcomeChannelMarkup({...row,consent_state},undefined);
+  assert.equal(markup.inline_keyboard[0][0].text,"Join Free Channel");
+  assert.equal(markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=gf_campaign");
+ }
+ assert.equal(growthWelcomeChannelMarkup(row,{keyboard:[[{text:"Join VIP"}]]}).keyboard[1][0].text,"Join Free Channel");
 });
 
-test("new channel contacts receive Start links for reply-mode actions and can enable the automatic sequence",async()=>{
+test("website-qualified channel contacts automatically receive their sequence after a normal private message",async()=>{
  const {db,adapter}=await fixture(),calls=[];
  const at=Math.floor(Date.now()/1000)-10;
- db.exec(`UPDATE growth_campaigns SET general_invite_url='https://t.me/+freeChannel';
+ db.exec(`UPDATE growth_campaigns SET general_invite_url='https://t.me/+freeChannel',consent_source='Website opt-in';
  INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('action','c','a','g','info','How it works','content','{"contentId":"content"}',1);
  INSERT INTO growth_sequences(id,customer_id,assistant_id,campaign_id,sequence_key,version,name,created_at) VALUES ('seq','c','a','g','test',1,'Test',1);
- INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('step','c','a','g','test',1,0,120,'content','all');
- UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["info"]',auto_sequence_key='test',auto_sequence_version=1;`);
- const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="sendMessage"?{message_id:5}:true}}};
- await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ INSERT INTO growth_steps(id,customer_id,assistant_id,campaign_id,sequence_key,version,step_number,delay_seconds,content_id,audience) VALUES ('step','c','a','g','test',1,0,120,'content','non_vip');
+ UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["info"]',auto_sequence_key='test',auto_sequence_version=1,general_link_bot_id='123',general_link_verified_at=1,external_consent_enabled=1,consent_attested_at=1;`);
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:m==="sendMessage"?{message_id:5}:true}}};
+ const evt=event(-100111,at);evt.chat_join_request.invite_link={creator:{id:123},creates_join_request:true,invite_link:"https://t.me/+freeChannel"};
+ await ingestGrowthJoin(adapter,"c","a",evt,deps);
  assert.equal(calls[0][1].reply_markup.inline_keyboard[0][0].url,"https://t.me/ExampleBot?start=g_info");
- assert.equal(calls[0][1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel + updates");
- const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
- const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/start g_info"};
- assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps),true);
- assert.equal(calls.at(-1)[1].text,"Welcome");
- assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].text,"Main Menu");
- assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel + updates");
- assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"unknown");
+ assert.equal(calls[0][1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel");
+ assert.equal(calls[0][1].text,"Welcome");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,0);
- assert.equal(await handleGrowthSubscription(adapter,"c","a",{...msg,date:at+2,text:"/start gu_g"},"52",deps),true);
- assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].url,"https://t.me/+freeChannel");
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"Hello"};
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps),false);
  assert.equal(db.prepare("SELECT reachability FROM growth_contacts").get().reachability,"eligible");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_enrollments").get().n,1);
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+2,text:"/start g_info"},"52",deps),true);
+ assert.equal(calls.at(-1)[1].text,"Welcome");
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].text,"Main Menu");
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[1][0].text,"Join Free Channel");
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+3,text:"/start gf_g"},"53",deps),true);
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].url,"https://t.me/+freeChannel");
  const {processGrowthDeliveries}=await import("../src/growth/delivery.ts");
  const due=db.prepare("SELECT next_due_at FROM growth_enrollments").get().next_due_at;
  let clock=due-1;const scheduledCalls=[];
- const delivery={now:()=>clock,getToken:async()=>"test",canDeliver:async()=>true,call:async(_t,m,b)=>{scheduledCalls.push([m,b]);return {ok:true,result:{message_id:77}}}};
+ const delivery={now:()=>clock,getToken:async()=>"test",canDeliver:async()=>true,call:async(_t,m,b)=>{scheduledCalls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"left"}:{message_id:77}}}};
  await processGrowthDeliveries(adapter,delivery);
  assert.equal(scheduledCalls.length,0);
  clock=due;await processGrowthDeliveries(adapter,delivery);
- assert.equal(scheduledCalls.length,1);
- assert.equal(scheduledCalls[0][1].chat_id,"456");
+ assert.equal(scheduledCalls.filter(x=>x[0]==="sendMessage").length,1);
+ assert.equal(scheduledCalls.at(-1)[1].chat_id,"456");
  assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"sent");
  await processGrowthDeliveries(adapter,delivery);
- assert.equal(scheduledCalls.length,1);
+ assert.equal(scheduledCalls.filter(x=>x[0]==="sendMessage").length,1);
+ await withdrawGrowthConsent(adapter,"c","a",{...msg,date:at+4,text:"stop promotions"});
+ await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+5,text:"Hello again"},"54",deps);
+ assert.equal(db.prepare("SELECT consent_state FROM growth_contacts").get().consent_state,"withdrawn");
  db.close();
 });
 test("owner exception is read-only and limited to actual campaign actions or explicit campaign links",async()=>{
