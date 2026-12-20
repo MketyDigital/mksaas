@@ -97,7 +97,22 @@ export function growthDeliveryEligible(input: {
 export type GrowthContent = { kind:"text"|"photo"|"video"; text:string; fileId?:string; entities?:unknown[] };
 
 /** Builds a payload for the selected bot; no getFile, R2 or inference. */
-export function growthTelegramPayload(chatId: string, content: GrowthContent, markup?: Record<string, unknown>) {
+/** Recipient-local plain text substitution. Telegram entity offsets are UTF-16. */
+export function personalizeGrowthContent(content:GrowthContent,firstName:unknown):GrowthContent{
+ const matches=[...content.text.matchAll(/\{\{first_name\}\}/g)];
+ if(!matches.length)return content;
+ const max=content.kind==="text"?4096:1024,tokenLength=14;
+ const raw=typeof firstName==="string"?firstName.replace(/[\x00-\x1f\x7f]/g," ").replace(/\s+/g," ").trim():"";
+ const budget=Math.max(1,Math.floor((max-content.text.length+matches.length*tokenLength)/matches.length));
+ let name=(raw||"there").slice(0,Math.min(120,budget)).replace(/[\uD800-\uDBFF]$/,"")||"there";
+ const spans=matches.map(m=>({start:m.index!,end:m.index!+m[0].length}));
+ const delta=name.length-tokenLength;
+ const boundary=(n:number)=>{let shift=0;for(const s of spans){if(n>s.start&&n<s.end)return null;if(n>=s.end)shift+=delta;}return n+shift};
+ const entities=content.entities?.flatMap((value:any)=>{if(!value||!Number.isSafeInteger(value.offset)||!Number.isSafeInteger(value.length)||value.offset<0||value.length<1||value.offset+value.length>content.text.length)return [];const start=boundary(value.offset),end=boundary(value.offset+value.length);return start===null||end===null||end<=start?[]:[{...value,offset:start,length:end-start}]});
+ return {...content,text:content.text.replace(/\{\{first_name\}\}/g,()=>name),...(entities?{entities}:{})};
+}
+export function growthTelegramPayload(chatId: string, content: GrowthContent, markup?: Record<string, unknown>,firstName?:unknown) {
+  if(firstName!==undefined)content=personalizeGrowthContent(content,firstName);
   if (!/^-?\d{1,20}$/.test(chatId)) throw new Error("invalid_growth_chat");
   const base = {chat_id:chatId,...(markup ? {reply_markup:markup} : {})};
   if (content.kind === "text") {
