@@ -6,7 +6,7 @@ import { handleGrowthActivationApi } from "./activation.ts";
 import { handleGrowthVipApi } from "./vip-config.ts";
 import { handleGrowthScheduleApi } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
-import { normalizeGrowthResourceLink, normalizeGrowthAdminUrl, growthTelegramPayload, growthActionMarkup, type GrowthMode } from "./telegram.ts";
+import { normalizeGrowthVipOnboarding, normalizeGrowthResourceLink, normalizeGrowthAdminUrl, growthTelegramPayload, growthActionMarkup, type GrowthMode } from "./telegram.ts";
 
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
 type TelegramDeps={
@@ -354,6 +354,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   }else if(kind==="vip"){
    if(!validId(body.methodId)||!await db.prepare("SELECT id FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.methodId).first())return json({error:"growth_vip_method_not_found"},404);
    config.methodId=body.methodId;
+   try{const opts=normalizeGrowthVipOnboarding(body,/^tpl(?:yes|no)_/.test(actionKey)?30:7);if(opts.onboardingContentId&&!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,opts.onboardingContentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);Object.assign(config,opts)}catch{return json({error:"invalid_growth_vip_onboarding"},400)}
   }else if(kind==="sequence"){
    const key=str(body.sequenceKey,48),version=Number(body.sequenceVersion);
    if(!keyPattern.test(key)||!Number.isSafeInteger(version)||version<1||!await db.prepare("SELECT id FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=?").bind(...scope,key,version).first())return json({error:"growth_sequence_not_found"},404);
