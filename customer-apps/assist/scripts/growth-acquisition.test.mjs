@@ -494,3 +494,32 @@ test("template resource links stay behind the Start action and support external 
  assert.throws(()=>normalizeGrowthResourceLink("https://example.com",""));
  assert.equal(normalizeGrowthResourceLink("",""),undefined);
 });
+
+test("template child actions are consumed before AI, while normal questions fall through",async()=>{
+ const {db,adapter}=await fixture(),calls=[],vipCalls=[],at=Math.floor(Date.now()/1000)-10;
+ const suffix="a".repeat(32),keys=["tplvip_","tplinfo_","tplreviews_","tplyes_","tplno_"].map(x=>x+suffix);
+ const labels=["I Want To Join VIP","What are Deriv Indices?","Testimonials / Reviews","Yes, I have a Deriv account","No, I do not have"];
+ const kinds=["menu","content","content","vip","vip"],configs=[{actionKeys:keys.slice(3),message:"Hello {{first_name}}, do you already have an account?"},{contentId:"content"},{contentId:"content"},{methodId:"m"},{methodId:"m"}];
+ db.exec("UPDATE growth_content SET text='Welcome {{first_name}}!'");
+ for(const i of [1,2,3,4,0])db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,?,?,1)").run("action"+i,keys[i],labels[i],kinds[i],JSON.stringify(configs[i]));
+ db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify(keys.slice(0,3)));
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",onVip:async(...args)=>{vipCalls.push(args);return false},call:async(_t,m,body)=>{calls.push([m,body]);return {ok:true,result:m==="getMyCommands"?[]:m==="sendMessage"?{message_id:5}:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ assert.equal(calls[0][1].text,"Welcome Test!");
+ assert.equal(calls[0][1].reply_markup.inline_keyboard.length,3);
+ const {handleGrowthPrivateAction,handleGrowthCallback}=await import("../src/growth/actions.ts");
+ const message={chat:{type:"private",id:456},from:{id:456,first_name:"Daniel"},date:at+1,text:"How do I register?"};
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",message,"51",deps),false);
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...message,date:at+2,text:labels[0]},"52",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Hello Daniel, do you already have an account?"&&b.reply_markup.inline_keyboard.length===2));
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...message,date:at+3,text:labels[4]},"53",deps),true);
+ assert.equal(vipCalls.length,1);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="VIP verification is unavailable right now. Please try again or contact our team."));
+ assert.equal(await handleGrowthCallback(adapter,"c","a",{id:"cb",data:"gr:"+keys[4],from:message.from,message:{chat:message.chat}},"54",deps),true);
+ assert.equal(vipCalls.length,2);
+ assert.equal(await handleGrowthCallback(adapter,"c","a",{id:"cb",data:"gr:"+keys[4],from:message.from,message:{chat:message.chat}},"54",deps),true);
+ assert.equal(vipCalls.length,2);
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...message,date:at+4,text:"Can you explain the process?"},"55",deps),false);
+ assert.equal(db.prepare("SELECT first_name FROM growth_contacts").get().first_name,"Daniel");
+ db.close();
+});
