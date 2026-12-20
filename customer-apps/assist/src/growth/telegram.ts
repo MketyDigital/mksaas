@@ -125,3 +125,21 @@ export function normalizeGrowthResourceLink(url:unknown,label:unknown):{url:stri
  if(parsed.protocol!=="https:"||!parsed.hostname||parsed.username||parsed.password)throw Error("invalid_growth_resource_link");
  return {url:parsed.toString(),label:label.trim()};
 }
+
+/** Per-action VIP onboarding options. Legacy non-template methods retain their existing lifetime. */
+export function normalizeGrowthVipOnboarding(input:any,defaultDays=30){
+ const raw=input?.validityDays;
+ const validityDays=raw==null||raw===""?defaultDays:Number(raw);
+ if(!Number.isSafeInteger(validityDays)||validityDays<1||validityDays>3650)throw Error("invalid_growth_vip_validity");
+ const contentId=input?.onboardingContentId;
+ if(contentId!=null&&contentId!==""&&(typeof contentId!=="string"||contentId.length>160))throw Error("invalid_growth_vip_content");
+ const resourceLink=normalizeGrowthResourceLink(input?.resourceUrl??input?.resourceLink?.url,input?.resourceLabel??input?.resourceLink?.label);
+ return {validityDays,...(contentId?{onboardingContentId:contentId}:{}),...(resourceLink?{resourceLink}:{})};
+}
+export function growthProofCommand(text:string):boolean{
+ return /^\/proof(?:@[A-Za-z0-9_]{5,32})?$/i.test(text)||/^\/start gp_[A-Za-z0-9_-]{1,48}$/.test(text);
+}
+export function growthProofLink(botUsername:string,campaignId:string){
+ if(!BOT_USERNAME.test(botUsername)||!ACTION_KEY.test(campaignId))throw Error("invalid_growth_proof_link");
+ return "https://t.me/"+botUsername+"?start=gp_"+campaignId;
+}

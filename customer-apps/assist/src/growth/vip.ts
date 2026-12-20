@@ -1,3 +1,5 @@
+import { growthProofCommand, growthProofLink, growthTelegramPayload, normalizeGrowthVipOnboarding, isVipTemplateWelcome } from "./telegram.ts";
+import { ACTIVE_CAMPAIGN_SQL } from "./acquisition.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { approvalKind } from "./vip-config.ts";
@@ -32,9 +34,9 @@ function instructions(row:any){
   : "Send /verify followed by your account ID or transaction reference.";
  return String(row.instructions).slice(0,3000)+"\n\n"+detail+" Do not send passwords, PINs, card details or unnecessary personal information. Use /cancelvip to cancel before review. A human reviewer will verify the evidence.";
 }
-export async function beginGrowthVipApplication(db:D1Database,scope:Scope,methodId:string,conversationId:string,userId:string,chatId:string,deps:Deps,token:string):Promise<boolean>{
+export async function beginGrowthVipApplication(db:D1Database,scope:Scope,methodId:string,conversationId:string,userId:string,chatId:string,deps:Deps,token:string,actionConfig?:unknown,template=false):Promise<boolean>{
  if(!validUser(userId)||!validUser(chatId)||!await growthEnabled(db,scope.customerId,scope.assistantId))return false;
- const row=await db.prepare(`SELECT m.*,g.vip_invite_url,ct.vip_membership,ct.id AS contact_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at,
+ const row=await db.prepare(`SELECT m.*,g.vip_invite_url,s.verified_bot_username,ct.vip_membership,ct.id AS contact_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at,
  EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=ct.customer_id AND v.assistant_id=ct.assistant_id AND v.campaign_id=ct.campaign_id AND v.contact_id=ct.id AND v.status='granted') AS granted
  FROM growth_vip_methods m JOIN growth_campaigns g ON g.id=m.campaign_id AND g.customer_id=m.customer_id AND g.assistant_id=m.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
@@ -51,6 +53,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
   return true;
  }
  const at=(deps.now??seconds)(),kind=approvalKind(row.kind);
+ const options=normalizeGrowthVipOnboarding(actionConfig,template?30:7);
  const settings=await db.prepare("SELECT approvals_enabled,allowed_kinds_json FROM human_operations_settings WHERE customer_id=? AND assistant_id=?").bind(scope.customerId,scope.assistantId).first<any>();
  let allowed:string[]=[];try{allowed=JSON.parse(settings?.allowed_kinds_json||"[]")}catch{}
  if(Number(settings?.approvals_enabled)!==1||!allowed.includes(kind)){
@@ -59,10 +62,23 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
  await db.prepare("UPDATE growth_vip_applications SET status='expired',updated_at=? WHERE customer_id=? AND assistant_id=? AND conversation_id=? AND status IN ('awaiting_evidence','capturing','evidence_ready') AND expires_at<=?").bind(at,scope.customerId,scope.assistantId,conversationId,at).run();
  const appId=crypto.randomUUID();
  await db.prepare(`INSERT OR IGNORE INTO growth_vip_applications(id,customer_id,assistant_id,campaign_id,contact_id,method_id,conversation_id,created_at,updated_at,expires_at)
- VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(appId,scope.customerId,scope.assistantId,scope.campaignId,scope.contactId,methodId,conversationId,at,at,at+7*86400).run();
+ VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(appId,scope.customerId,scope.assistantId,scope.campaignId,scope.contactId,methodId,conversationId,at,at,at+options.validityDays*86400).run();
  const current=await db.prepare(APP_SELECT+" WHERE app.customer_id=? AND app.assistant_id=? AND app.conversation_id=? AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review') LIMIT 1").bind(scope.customerId,scope.assistantId,conversationId).first<any>();
  if(!current)return false;
- if(current.status==="awaiting_evidence")await sendText(deps,token,chatId,instructions(current));
+ if(current.status==="awaiting_evidence"){
+  const sameMethod=current.method_id===methodId;
+  if(sameMethod&&options.onboardingContentId){
+   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(scope.customerId,scope.assistantId,scope.campaignId,options.onboardingContentId,row.verified_bot_id).first<any>();
+   if(content){
+    const payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")});
+    await (deps.call??growthTelegramCall)(token,payload.method,payload.body);
+   }
+  }
+  const buttons:any[][]=[];
+  if(sameMethod&&options.resourceLink)buttons.push([{text:options.resourceLink.label,url:options.resourceLink.url}]);
+  if(template&&row.verified_bot_username)buttons.push([{text:"Submit Verification Proof",url:growthProofLink(row.verified_bot_username,scope.campaignId)}]);
+  await sendText(deps,token,chatId,instructions(current),buttons.length?{inline_keyboard:buttons}:undefined);
+ }
  else await sendText(deps,token,chatId,"Your existing VIP application is being processed. The team will review it.");
  return true;
 }
@@ -136,10 +152,19 @@ async function notifyReview(db:D1Database,id:string,deps:Deps){
 export async function handleGrowthVipEvidence(db:D1Database,customerId:string,assistantId:string,message:any,updateId:string,deps:Deps,token:string):Promise<boolean>{
  if(message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||!validUser(message?.from?.id)||!validUser(message.chat.id))return false;
  const text=String(message.text??"").trim(),photo=Array.isArray(message.photo)&&message.photo.length>0;
- if(!photo&&!/^\/(?:verify|cancelvip)(?:\s|$)/i.test(text))return false;
+ const proof=growthProofCommand(text),proofCampaign=/^\/start gp_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1]??null;
+ if(!photo&&!proof&&!/^\/(?:verify|cancelvip)(?:\s|$)/i.test(text))return false;
  const chatId=String(message.chat.id),userId=String(message.from.id),clock=deps.now??seconds,at=clock();
- const app=await db.prepare(APP_SELECT+" WHERE app.customer_id=? AND app.assistant_id=? AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review') AND app.expires_at>? LIMIT 1").bind(customerId,assistantId,userId,chatId,at).first<any>();
- if(!app)return false;
+ const app=await db.prepare(APP_SELECT+" WHERE app.customer_id=? AND app.assistant_id=? AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible' AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review') AND app.expires_at>? AND (? IS NULL OR app.campaign_id=?) LIMIT 1").bind(customerId,assistantId,userId,chatId,at,proofCampaign,proofCampaign).first<any>();
+ if(!app){
+  if(!proof)return false;
+  const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND (? IS NULL OR g.id=?) AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=? AND ct.private_chat_id=? AND ct.reachability='eligible') LIMIT 2").bind(customerId,assistantId,proofCampaign,proofCampaign,userId,chatId).all<any>();
+  if(rows.results?.length!==1||!isVipTemplateWelcome(rows.results[0]))return false;
+  await sendText(deps,token,chatId,"There is no open VIP application. Select I want to join VIP to begin or renew your application.");return true;
+ }
+ if(proof){
+  await sendText(deps,token,chatId,app.status==="awaiting_evidence"?instructions(app):app.status==="capturing"?"Your screenshot is being received. Please wait for confirmation.":"Your proof has already been received. The team is reviewing it.");return true;
+ }
  if(/^\/cancelvip$/i.test(text)){
   const result=await db.prepare("UPDATE growth_vip_applications SET status='cancelled',updated_at=? WHERE id=? AND status='awaiting_evidence'").bind(at,app.id).run();
   await sendText(deps,token,chatId,Number(result.meta.changes||0)?"VIP application cancelled.":"Your application is already being processed. Contact the team to cancel.");return true;

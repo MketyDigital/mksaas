@@ -3,7 +3,7 @@ import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
 import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery";
 import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription, isExplicitOwnerGrowthInteraction } from "./growth/actions";
-import { growthCallbackAction } from "./growth/telegram";
+import { growthCallbackAction, isVipTemplateWelcome } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
 import { handleGrowthCampaignApi } from "./growth/config";
 import { ingestGrowthStudioPost } from "./growth/studio";
@@ -2257,7 +2257,7 @@ function growthActionDeps(env:AssistEnv,assistant:any,token:string){
     onVip:async(row:any,methodId:string,chatId:string,userId:string)=>{
       const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
       await env.DB.prepare("UPDATE conversations SET last_sender_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND business_connection_id IS NULL").bind(userId,unix(),conversation.id,customerId,assistantId).run();
-      return beginGrowthVipApplication(env.DB,{customerId,assistantId,campaignId:row.campaign_id,contactId:row.contact_id},methodId,conversation.id,userId,chatId,growthVipDeps(env),token);
+      return beginGrowthVipApplication(env.DB,{customerId,assistantId,campaignId:row.campaign_id,contactId:row.contact_id},methodId,conversation.id,userId,chatId,growthVipDeps(env),token,JSON.parse(row.config_json||"{}"),isVipTemplateWelcome(row));
     },
     onHuman:async(chatId:string,userId:string)=>{
       if(!assistant.human_handoff_enabled)return false;

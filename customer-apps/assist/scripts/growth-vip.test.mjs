@@ -24,7 +24,7 @@ async function fixture(){
  const migration=async name=>db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  await migration("0037_human_approvals.sql");
  db.exec("ALTER TABLE human_approval_requests ADD COLUMN proposed_response TEXT; ALTER TABLE human_approval_audit ADD COLUMN actor_telegram_user_id TEXT; ALTER TABLE human_approval_audit ADD COLUMN destination_id TEXT;");
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0075_growth_evidence_purge.sql","0077_growth_evidence_retention.sql"])await migration(name);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0075_growth_evidence_purge.sql","0077_growth_evidence_retention.sql"])await migration(name);
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,vip_invite_url,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222','https://t.me/+example',1,1);
@@ -199,4 +199,44 @@ test("VIP delivery never uses old token after replacement and re-verification",a
   assert.deepEqual(calls,[]);
   db.close();
  }
+});
+
+test("template onboarding supports delayed screenshot-only proof via command or direct upload",async()=>{
+ for(const validityDays of [undefined,90]){
+  const {db,adapter}=await fixture(),calls=[],stored=[];
+  db.exec("UPDATE growth_vip_methods SET require_photo=1,require_reference=0; INSERT INTO growth_content(id,customer_id,assistant_id,campaign_id,kind,text,created_at) VALUES ('onboard','c','a','g','text','Complete the setup first.',1)");
+  let at=1000;
+  const deps={now:()=>at,getToken:async()=>"token",media:{put:async(key)=>stored.push(key)},downloadPhoto:async()=>new Uint8Array([255,216,255,0]).buffer,notify:async input=>calls.push(["notice",input.approvalId]),call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:1}}}};
+  assert.equal(await beginGrowthVipApplication(adapter,scope,"m","conv","456","456",deps,"token",{validityDays,onboardingContentId:"onboard",resourceLink:{url:"https://example.com/guide",label:"Open guide"}},true),true);
+  const first=db.prepare("SELECT * FROM growth_vip_applications").get();
+  assert.equal(first.expires_at,1000+(validityDays??30)*86400);
+  assert.equal(calls[0][1].text,"Complete the setup first.");
+  assert.equal(calls[1][1].reply_markup.inline_keyboard[0][0].url,"https://example.com/guide");
+  assert.equal(calls[1][1].reply_markup.inline_keyboard[1][0].url,"https://t.me/ExampleBot?start=gp_g");
+  at+=10*86400;
+  assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"/start gp_g"},"100",deps,"token"),true);
+  assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"/proof"},"101",deps,"token"),true);
+  assert.equal(db.prepare("SELECT expires_at FROM growth_vip_applications").get().expires_at,first.expires_at);
+  assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"What is a synthetic index?"},"102",deps,"token"),false);
+  assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"/start gp_wrong"},"103",deps,"token"),false);
+  assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"",photo:[{file_id:"photo",file_size:4}]},"104",deps,"token"),true);
+  const reviewed=db.prepare("SELECT * FROM growth_vip_applications").get();
+  assert.equal(reviewed.status,"review");assert.equal(reviewed.evidence_text,null);
+  assert.equal(stored.length,1);assert.equal(calls.filter(x=>x[0]==="notice").length,1);
+  assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"/proof"},"105",deps,"token"),true);
+  assert.match(calls.at(-1)[1].text,/already been received/);
+  db.close();
+ }
+});
+test("VIP template defaults to 30 days and validates configurable lifetime and proof links",async()=>{
+ const {normalizeGrowthVipOnboarding,growthProofCommand,growthProofLink}=await import("../src/growth/telegram.ts");
+ assert.equal(normalizeGrowthVipOnboarding({}).validityDays,30);
+ assert.equal(normalizeGrowthVipOnboarding({},7).validityDays,7);
+ assert.equal(normalizeGrowthVipOnboarding({validityDays:"180"}).validityDays,180);
+ for(const value of [0,-1,1.5,3651,"oops"])assert.throws(()=>normalizeGrowthVipOnboarding({validityDays:value}));
+ assert.equal(growthProofCommand("/proof"),true);
+ assert.equal(growthProofCommand("/start gp_g"),true);
+ assert.equal(growthProofCommand("How can I submit proof?"),false);
+ assert.equal(growthProofLink("ExampleBot","g"),"https://t.me/ExampleBot?start=gp_g");
+ assert.equal(parseVipEvidence({photo:[{file_id:"photo"}]},{require_photo:1,require_reference:0}).valid,true);
 });
