@@ -25,6 +25,27 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
   const rows=await db.prepare("SELECT * FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 30").bind(...scope).all();
   return json({methods:rows.results??[]});
  }
+ if(path[4]==="vip-methods"&&path.length===6&&["PATCH","DELETE"].includes(request.method)){
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
+  if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
+  const body=await request.json<any>().catch(()=>null);
+  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
+  const guard=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=?
+   AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_vip_methods.campaign_id AND g.customer_id=growth_vip_methods.customer_id AND g.assistant_id=growth_vip_methods.assistant_id AND g.status IN ('draft','paused'))
+   AND NOT EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=growth_vip_methods.customer_id AND app.assistant_id=growth_vip_methods.assistant_id AND app.campaign_id=growth_vip_methods.campaign_id AND app.method_id=growth_vip_methods.id AND (app.status IN ('awaiting_evidence','capturing','evidence_ready','review') OR app.invite_status='processing' OR app.notice_status='processing'))`;
+  let stmt:D1PreparedStatement;
+  if(request.method==="PATCH"){
+   let m;try{m=normalizeVipMethod(body)}catch{return json({error:"invalid_growth_vip_method"},400)}
+   const old=body.expected;
+   if(!old||typeof old.name!=="string"||typeof old.instructions!=="string")return json({error:"growth_configuration_changed_reload"},409);
+   stmt=db.prepare(`UPDATE growth_vip_methods SET kind=?,name=?,instructions=?,require_photo=?,require_reference=? WHERE ${guard} AND kind=? AND name=? AND instructions=? AND require_photo=? AND require_reference=? AND (kind=? OR NOT EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=growth_vip_methods.customer_id AND app.assistant_id=growth_vip_methods.assistant_id AND app.campaign_id=growth_vip_methods.campaign_id AND app.method_id=growth_vip_methods.id))`).bind(m.kind,m.name,m.instructions,m.requirePhoto,m.requireReference,...scope,path[5],old.kind,old.name,old.instructions,old.require_photo,old.require_reference,m.kind);
+  }else{
+   stmt=db.prepare(`DELETE FROM growth_vip_methods WHERE ${guard} AND NOT EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=growth_vip_methods.customer_id AND a.assistant_id=growth_vip_methods.assistant_id AND a.campaign_id=growth_vip_methods.campaign_id AND a.kind='vip' AND json_extract(a.config_json,'$.methodId')=growth_vip_methods.id) AND NOT EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=growth_vip_methods.customer_id AND app.assistant_id=growth_vip_methods.assistant_id AND app.campaign_id=growth_vip_methods.campaign_id AND app.method_id=growth_vip_methods.id AND (app.evidence_r2_key IS NOT NULL OR app.evidence_hold=1 OR ?<>1))`).bind(...scope,path[5],body.deleteHistory===true?1:0);
+  }
+  const result=await db.batch([stmt,db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],"growth.vip_method."+request.method.toLowerCase(),scope[2],now())]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_item_in_use_or_changed"},409);
+ }
  if(path[4]==="vip-methods"&&path.length===5&&request.method==="POST"){
   if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
   if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
@@ -53,12 +74,12 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
   if(evidence.evidence_purged_at!=null)return json({ok:true,status:"purged"});
   // Only reviewed terminal applications; do not race capture or destroy pending review evidence.
   if(Number(evidence.evidence_hold)===1)return json({error:"growth_evidence_on_hold"},409);
-  if(!["approved","rejected"].includes(evidence.status))return json({error:"growth_evidence_review_not_final"},409);
+  if(!["approved","rejected","expired","cancelled"].includes(evidence.status))return json({error:"growth_evidence_review_not_final"},409);
   if(evidence.evidence_r2_key&&(evidence.evidence_r2_key!==expected||!media))return json({error:"growth_evidence_storage_unavailable"},409);
   if(evidence.evidence_purge_requested_at==null){
    if(!evidence.evidence_text&&!evidence.evidence_r2_key)return json({error:"growth_evidence_not_found"},404);
    await db.batch([
-    db.prepare("UPDATE growth_vip_applications SET evidence_purge_requested_at=?,evidence_purge_actor_id=?,evidence_text=NULL,evidence_purge_retry_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('approved','rejected') AND evidence_purge_requested_at IS NULL AND evidence_purged_at IS NULL AND evidence_hold=0").bind(at,session.userId,at+3600,...scope,id),
+    db.prepare("UPDATE growth_vip_applications SET evidence_purge_requested_at=?,evidence_purge_actor_id=?,evidence_text=NULL,evidence_purge_retry_at=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND status IN ('approved','rejected','expired','cancelled') AND evidence_purge_requested_at IS NULL AND evidence_purged_at IS NULL AND evidence_hold=0").bind(at,session.userId,at+3600,...scope,id),
     db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at) SELECT ?,'user',?,?,'growth.evidence.purge_requested','growth_vip_application',?,?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],id,JSON.stringify({reason}),at)
    ]);
   }
@@ -71,7 +92,7 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
    try{await media.delete(expected)}catch{return json({error:"growth_evidence_purge_pending",retryable:true},503)}
   }
   await db.batch([
-   db.prepare("UPDATE growth_vip_applications SET evidence_text=NULL,evidence_r2_key=NULL,evidence_purged_at=?,evidence_purge_retry_at=NULL WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND status IN ('approved','rejected')").bind(now(),...scope,id),
+   db.prepare("UPDATE growth_vip_applications SET evidence_text=NULL,evidence_r2_key=NULL,evidence_purged_at=?,evidence_purge_retry_at=NULL WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND evidence_purge_requested_at IS NOT NULL AND evidence_purged_at IS NULL AND status IN ('approved','rejected','expired','cancelled')").bind(now(),...scope,id),
    db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,'growth.evidence.purged','growth_vip_application',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],id,now())
   ]);
   return json({ok:true,status:"purged"});

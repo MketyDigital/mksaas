@@ -30,7 +30,7 @@ export function growthActionMarkup(mode: GrowthMode, botUsername: string, action
     keys.add(action.key);
   }
   if (mode === "reply") {
-    return { keyboard: actions.map(({label}) => [{text:label}]), resize_keyboard:true, one_time_keyboard:true };
+    return { keyboard: actions.map(({label}) => [{text:label}]), resize_keyboard:true, one_time_keyboard:false };
   }
   if (mode === "callback") {
     return { inline_keyboard: actions.map(({key,label,url}) => [url?{text:label,url:normalizeGrowthAdminUrl(url)}:{text:label,callback_data:`gr:${key}`}]) };
