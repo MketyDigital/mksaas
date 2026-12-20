@@ -12,12 +12,13 @@ type Source = { name: string; content: string };
 type Turn = { sourceNames: string[]; nativeSearch: boolean; projectTools?: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
   const [draft, setDraft] = useState('');
   const [sources, setSources] = useState<Source[]>([]);
+  const [referenceUrl, setReferenceUrl] = useState('');
   const [nativeSearch, setNativeSearch] = useState(false);
   const [projectTools, setProjectTools] = useState(false);
   const [projectRead, setProjectRead] = useState(false);
@@ -59,6 +60,17 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
       const next = await Promise.all(files.map(async (file) => ({ name: file.name.slice(0, 200), content: await file.text() })));
       if (next.some(({ content }) => !content.trim() || content.includes('\0')) || new TextEncoder().encode(JSON.stringify(next)).byteLength > 24000) throw new Error('File size');
       setSources(next);
+    });
+  }
+  async function reference(kind: 'document' | 'url', body: File | string) {
+    await exclusively(async () => {
+      if (sources.length >= 3) throw new Error('Source limit');
+      const response = await request<{ source: Source }>(endpoint.replace(/conversations$/, 'research'), { method: 'POST',
+        headers: { 'x-workspace-reference-kind': kind, ...(typeof body === 'string' ? {} : { 'x-workspace-filename': encodeURIComponent(body.name) }) }, body });
+      const next = [...sources, { name: response.source.name, content: response.source.content }];
+      if (new TextEncoder().encode(JSON.stringify(next)).byteLength > 24000) throw new Error('Source limit');
+      setSources(next);
+      if (kind === 'url') setReferenceUrl('');
     });
   }
   async function send() {
@@ -146,6 +158,12 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
           <label className="block text-sm">Attach text files (up to 3)
             <input type="file" multiple accept=".txt,.md,.csv,.json,.xml,.yaml,.html,.css,.js,.ts" disabled={busy} onChange={(event) => void attach(event)} />
           </label>
+          {researchAvailable ? <div className="space-y-2 rounded border p-2 text-sm">
+            <label className="block">Extract a document (2 MB maximum, up to 16 KB extracted text)<input type="file" accept=".docx,.xlsx,.zip,.csv,.txt,.md" disabled={busy || sources.length >= 3} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void reference('document', file); }} /></label>
+            <label className="block">Direct documentation URL<input className="w-full rounded border bg-background p-2" type="url" maxLength={1800} value={referenceUrl} disabled={busy} onChange={(event) => setReferenceUrl(event.target.value)} /></label>
+            <button type="button" disabled={busy || !referenceUrl.trim() || sources.length >= 3} onClick={() => void reference('url', referenceUrl.trim())}>Retrieve reference</button>
+            <p className="text-xs">Approved public documentation origins only. No remote execution. Extracted references are reviewed before sending to the metered chat.</p>
+          </div> : null}
           {sources.length ? <p className="text-sm">{sources.map(({ name }) => name).join(', ')} <button type="button" disabled={busy} onClick={() => setSources([])}>Remove</button></p> : null}
           {nativeSearchAvailable ? <label className="block text-sm"><input type="checkbox" checked={nativeSearch} disabled={busy} onChange={(event) => { setNativeSearch(event.target.checked); if (event.target.checked) setProjectTools(false); }} /> Metered web search</label> : null}
           {projectToolsAvailable ? <label className="block text-sm"><input type="checkbox" checked={projectTools} disabled={busy}

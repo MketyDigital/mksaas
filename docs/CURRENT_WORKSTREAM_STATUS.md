@@ -84,3 +84,5 @@ P2.02: Reviewed contract-bound job status (migration 0071) and private productio
 Combined Phase 2 regression 9cf966f1: 1751 tests passed, one skipped; lint and actual PostgreSQL passed. Optional sales email type-check corrected; final exact-head CI/portable/candidate acceptance pending.
 
 Phase 2 offline gates CLOSED at exact 01bd4748; full CI, portable, SDK, isolated candidate and other required checks all passed. 15/27 verified. P3.01 active; live activation remains gated.
+
+P3.01 bounded research and document preparation added pending CI; larger files/PDF, scoped GitHub and LTX remain open.
