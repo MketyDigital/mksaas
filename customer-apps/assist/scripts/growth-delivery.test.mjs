@@ -355,9 +355,8 @@ test("broadcast edits are compare-and-set before expansion and preserve history 
  assert.equal((await request([id],"DELETE",{confirmed:true})).status,409);
  const fresh=await (await request([],"POST",{contentId:"content",audience:"all",dueAt:now+1200})).json();
  assert.equal((await request([fresh.id],"PATCH",{action:"cancel"})).status,200);
- assert.equal((await request([fresh.id],"DELETE",{confirmed:true})).status,409);
- db.exec("UPDATE growth_campaigns SET status='paused'");
  assert.equal((await request([fresh.id],"DELETE",{confirmed:true})).status,200);
+ db.exec("UPDATE growth_campaigns SET status='paused'");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,1);
  assert.equal((await request([id],"DELETE",{confirmed:true})).status,200);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_deliveries").get().n,0);
@@ -420,3 +419,42 @@ test("paused sequence edits replace steps atomically without allocating another 
  assert.equal(db.prepare("SELECT consent_state FROM growth_contacts WHERE id='ct'").get().consent_state,'unknown');
  db.close();
  });
+
+test("active schedules allow unused edits and duplication without resetting existing enrollments",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000);
+ const session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active",verified_bot_id:"123",verified_bot_username:"ExampleBot"};
+ const request=(kind,suffix,method,body,actor=session)=>handleGrowthScheduleApi(new Request("https://example.test/",{method,...(body?{body:JSON.stringify(body)}:{})}),adapter,actor,row,["api","growth","campaigns","g",kind,...suffix]);
+ const steps=[{contentId:"content",audience:"non_vip",delaySeconds:60}];
+ const edit={action:"edit",confirmed:true,expectedToken:null,restart:false,key:"welcome",name:"Revised welcome",steps,automatic:false};
+ assert.equal((await request("sequences",["sq"],"PATCH",edit)).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_steps").get().n,1);
+ assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,at),true);
+ const previous=db.prepare("SELECT * FROM growth_enrollments").get();
+ const token=db.prepare("SELECT edit_token FROM growth_sequences WHERE id='sq'").get().edit_token;
+ assert.equal((await request("sequences",["sq"],"PATCH",{...edit,expectedToken:token,restart:true})).status,409);
+ assert.equal((await request("sequences",["sq"],"DELETE",{confirmed:true,deleteHistory:true})).status,409);
+ const next=await request("sequences",[],"POST",{key:"welcome",name:"Version 2",steps,createVersion:true,automatic:true});
+ assert.equal(next.status,201);assert.equal((await next.json()).version,2);
+ assert.deepEqual(db.prepare("SELECT * FROM growth_enrollments WHERE id=?").get(previous.id),previous);
+ assert.equal(db.prepare("SELECT auto_sequence_version FROM growth_campaign_settings").get().auto_sequence_version,2);
+ const copy=await request("sequences",[],"POST",{key:"welcome_copy",name:"Copy",steps,automatic:false});assert.equal(copy.status,201);
+ const copied=await copy.json();assert.equal(db.prepare("SELECT auto_sequence_key FROM growth_campaign_settings").get().auto_sequence_key,"welcome");
+ assert.equal((await request("sequences",[copied.id],"DELETE",{confirmed:true}, {...session,role:"admin"})).status,403);
+ assert.equal((await request("sequences",[copied.id],"DELETE",{confirmed:true})).status,200);
+ db.close();
+});
+test("broadcast reuse creates a new schedule; active deletion is limited to safe states",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000);
+ const session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",status:"active",verified_bot_id:"123",verified_bot_username:"ExampleBot"};
+ const request=(suffix,method,body)=>handleGrowthScheduleApi(new Request("https://example.test/",{method,...(body?{body:JSON.stringify(body)}:{})}),adapter,session,row,["api","growth","campaigns","g","broadcasts",...suffix]);
+ const original=await (await request([],"POST",{contentId:"content",audience:"all",dueAt:at+600})).json();
+ const copy=await (await request([],"POST",{contentId:"content",audience:"all",dueAt:at+1200})).json();
+ assert.notEqual(original.id,copy.id);
+ assert.equal(db.prepare("SELECT due_at FROM growth_broadcasts WHERE id=?").get(original.id).due_at,at+600);
+ assert.equal((await request([copy.id],"DELETE",{confirmed:true})).status,200);
+ db.prepare("UPDATE growth_broadcasts SET status='processing',audience_cutoff_at=? WHERE id=?").run(at,original.id);
+ assert.equal((await request([original.id],"DELETE",{confirmed:true})).status,409);
+ db.prepare("UPDATE growth_broadcasts SET status='completed',expanded_at=? WHERE id=?").run(at,original.id);
+ assert.equal((await request([original.id],"DELETE",{confirmed:true})).status,200);
+ db.close();
+});
