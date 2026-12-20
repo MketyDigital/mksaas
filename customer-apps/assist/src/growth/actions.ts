@@ -2,7 +2,7 @@ import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -57,6 +57,7 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
 }
 
 function mainMenuButton(row:any){
+ if(isVipTemplateWelcome(row))return null;
  const username=String(row.verified_bot_username||""),id=String(row.campaign_id||row.id||"");
  if(!/^[A-Za-z0-9_]{5,32}$/.test(username)||!/^[A-Za-z0-9_-]{1,48}$/.test(id))return null;
  return {text:"Main Menu",url:"https://t.me/"+username+"?start=gc_"+id};
@@ -137,6 +138,12 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    await finish(db,row,claimed,"handled");return true;
   }
   let payload;
+  if(isVipTemplateWelcome(row)&&String(row.action_key).startsWith("tpl")){
+   const keys=JSON.parse(row.welcome_action_keys_json) as string[];
+   const list=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
+   const options=keys.map(key=>({key,label:String(list.results?.find(x=>x.action_key===key)?.label||"")}));
+   if(options.every(x=>x.label))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:growthActionMarkup("reply",row.verified_bot_username,options)});
+  }
   if(row.kind==="menu"){
    const keys=config.actionKeys;
    if(!Array.isArray(keys)||keys.length<1||keys.length>8)throw Error("invalid_menu");
