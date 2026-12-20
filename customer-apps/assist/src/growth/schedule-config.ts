@@ -37,7 +37,7 @@ export async function enrollGrowthContact(db:D1Database,scope:{customerId:string
  JOIN growth_campaigns g ON g.id=ct.campaign_id AND g.customer_id=ct.customer_id AND g.assistant_id=ct.assistant_id AND g.status='active'
  JOIN growth_assistant_policies p ON p.customer_id=ct.customer_id AND p.assistant_id=ct.assistant_id AND p.enabled=1
  JOIN feature_policy fp ON fp.customer_id=ct.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
- WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id=? AND ct.reachability='eligible' AND ct.consent_state='granted'`)
+ WHERE ct.customer_id=? AND ct.assistant_id=? AND ct.campaign_id=? AND ct.id=? AND ct.reachability='eligible' AND ct.private_chat_id IS NOT NULL AND (ct.consent_state='granted' OR (ct.consent_state='unknown' AND EXISTS(SELECT 1 FROM growth_campaign_settings s WHERE s.customer_id=ct.customer_id AND s.assistant_id=ct.assistant_id AND s.campaign_id=ct.campaign_id AND s.external_consent_enabled=1 AND s.consent_attested_at IS NOT NULL)))`)
  .bind(crypto.randomUUID(),timestamp,key,version,scope.customerId,scope.assistantId,scope.campaignId,scope.contactId).run();
  return Number(result.meta.changes||0)>0;
 }
