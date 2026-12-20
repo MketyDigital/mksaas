@@ -41,7 +41,7 @@ async function advanceSequences(db:D1Database,now:number){
  if(rows.results?.length)await db.batch(rows.results.map(r=>db.prepare("UPDATE growth_enrollments SET next_step=next_step+1,next_due_at=?,status=? WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND next_step=? AND status='active'").bind(now+Number(r.next_delay??0),r.next_delay==null?"completed":"active",r.id,r.customer_id,r.assistant_id,r.campaign_id,r.next_step)));
 }
 async function materializeSequences(db:D1Database,now:number){
- const rows=await db.prepare(`SELECT e.*,st.content_id,st.audience,st.action_mode,st.action_keys_json FROM growth_enrollments e ${active("e")}
+ const rows=await db.prepare(`SELECT e.*,st.content_id,CASE WHEN e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version THEN 'non_vip' ELSE st.audience END AS audience,st.action_mode,st.action_keys_json FROM growth_enrollments e ${active("e")}
  JOIN growth_steps st ON st.customer_id=e.customer_id AND st.assistant_id=e.assistant_id AND st.campaign_id=e.campaign_id AND st.sequence_key=e.sequence_key AND st.version=e.version AND st.step_number=e.next_step
  WHERE e.status='active' AND e.next_due_at<=?
  AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.enrollment_id=e.id AND d.step_number=e.next_step)
@@ -76,6 +76,7 @@ async function expandBroadcasts(db:D1Database,now:number){
 async function loadDelivery(db:D1Database,id:string){
  return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,
  g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
+ CASE WHEN EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version) THEN 1 ELSE 0 END AS automatic_conversion,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
  WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
  FROM growth_deliveries d ${active("d")}
@@ -88,8 +89,16 @@ async function finish(db:D1Database,row:any,at:number,status:string,error:string
  await db.prepare("UPDATE growth_deliveries SET status=?,last_error=?,telegram_message_id=?,due_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing' AND claimed_at=?")
  .bind(status,error,messageId,dueAt,at,row.id,row.customer_id,row.assistant_id,row.claimed_at).run();
 }
+function audienceOf(row:any):GrowthAudience{return Number(row.automatic_conversion)===1?"non_vip":row.audience as GrowthAudience}
 function eligible(row:any){
- return growthDeliveryEligible({campaignActive:true,paused:false,consent:row.consent_state,reachability:row.reachability,privateChatId:row.private_chat_id,vipMembership:row.vip_membership,verification:row.verification,audience:row.audience as GrowthAudience});
+ return growthDeliveryEligible({campaignActive:true,paused:false,consent:row.consent_state,reachability:row.reachability,privateChatId:row.private_chat_id,vipMembership:row.vip_membership,verification:row.verification,audience:audienceOf(row)});
+}
+// Keep separate broadcasts independent of automatic conversion sequences.
+async function finishIfConverted(db:D1Database,row:any,at:number){
+ if(Number(row.automatic_conversion)!==1||!row.enrollment_id||!(row.vip_membership==="joined"||row.verification==="granted"))return false;
+ await finish(db,row,at,"suppressed","vip_converted");
+ await db.prepare("UPDATE growth_enrollments SET status='converted' WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND contact_id=? AND status='active' AND next_step=?").bind(row.enrollment_id,row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,row.step_number).run();
+ return true;
 }
 type DeliveryTickBudget={reserved:number;exhausted:boolean;limit:number};
 async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTickBudget):Promise<boolean>{
@@ -97,13 +106,14 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  let row=await loadDelivery(db,id);if(!row||row.status!=="scheduled"||row.due_at>at)return false;
  const claimed=await db.prepare("UPDATE growth_deliveries SET status='processing',claimed_at=?,updated_at=? WHERE id=? AND status='scheduled' AND due_at<=? RETURNING claimed_at").bind(at,at,id,at).first<any>();
  if(!claimed)return false;row={...row,...claimed};
+ if(await finishIfConverted(db,row,clock()))return true;
  if(row.kind!=="text"&&row.source_bot_id!==row.verified_bot_id){await finish(db,row,clock(),"failed","media_bot_changed");return true}
- if(row.consent_state!=="granted"||row.reachability!=="eligible"||!row.private_chat_id||row.verification==="pending"||row.audience==="non_vip"&&row.verification==="granted"){
+ if(row.consent_state!=="granted"||row.reachability!=="eligible"||!row.private_chat_id||row.verification==="pending"||audienceOf(row)==="non_vip"&&row.verification==="granted"){
   await finish(db,row,clock(),"suppressed","recipient_not_eligible");return true;
  }
  const token=await deps.getToken(row.assistant_id);
  if(!token){await finish(db,row,clock(),"failed","bot_token_unavailable");return true}
- if(row.audience!=="all"&&(row.vip_membership==="unknown"||Number(row.vip_membership_at||0)<at-MEMBERSHIP_MAX_AGE)){
+ if(audienceOf(row)!=="all"&&(row.vip_membership==="unknown"||Number(row.vip_membership_at||0)<at-MEMBERSHIP_MAX_AGE)){
   const result=await call(token,"getChatMember",{chat_id:row.vip_chat_id,user_id:row.telegram_user_id});
   const membership=result.ok?telegramMembership(result.result):"unknown";
   if(membership==="unknown"){await finish(db,row,clock(),"suppressed","vip_membership_unconfirmed");return true}
@@ -113,6 +123,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  const fresh=await loadDelivery(db,id);
  if(!fresh||fresh.status!=="processing"||fresh.claimed_at!==claimed.claimed_at||fresh.verified_bot_id!==row.verified_bot_id||fresh.private_chat_id!==row.private_chat_id){await finish(db,row,clock(),"suppressed","campaign_or_delivery_changed");return true}
  row=fresh;
+ if(await finishIfConverted(db,row,clock()))return true;
  if(!eligible(row)||!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){
   await finish(db,row,clock(),"suppressed","recipient_or_automation_ineligible");return true;
  }
@@ -129,6 +140,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  // Last read after asynchronous payload preparation and budget reservation. A concurrent pause,
  // opt-out, VIP conversion or transport change must not proceed on the earlier snapshot.
  const final=await loadDelivery(db,id);
+ if(final&&final.status==="processing"&&final.claimed_at===row.claimed_at&&await finishIfConverted(db,final,clock()))return true;
  if(!final||final.status!=="processing"||final.claimed_at!==row.claimed_at||final.verified_bot_id!==row.verified_bot_id||final.private_chat_id!==row.private_chat_id||!eligible(final)){
   await finish(db,row,clock(),"suppressed","recipient_or_campaign_changed");return true;
  }
