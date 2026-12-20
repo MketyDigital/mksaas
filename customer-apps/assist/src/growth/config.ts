@@ -207,7 +207,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(editing&&(row.status!=="draft"||row.activated_at))return json({error:"growth_action_locked_after_activation"},409);
   const body=await request.json<any>().catch(()=>null),actionKey=str(body?.key,48),label=str(body?.label,120),kind=str(body?.kind,20);
   if(!keyPattern.test(actionKey)||!label||!["content","menu","sequence","vip","ai","human","url"].includes(kind))return json({error:"invalid_growth_action"},400);
-  if(["Get campaign updates","Join Free Channel + updates"].includes(label))return json({error:"growth_reserved_action_label"},400);
+  if(["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(label))return json({error:"growth_reserved_action_label"},400);
   const config:Record<string,unknown>={};
   if(kind==="content"){
    if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
