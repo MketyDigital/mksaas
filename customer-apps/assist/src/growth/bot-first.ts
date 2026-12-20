@@ -1,5 +1,5 @@
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeUpdatesMarkup } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup, growthWelcomeText, GROWTH_ONBOARDING_NOTICE, markGrowthOnboardingNotice, activateGrowthOnboarding } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
 type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;now?:()=>number};
@@ -17,10 +17,15 @@ function status(response:Awaited<ReturnType<typeof growthTelegramCall>>){
  return outcome==="sent"?"sent":outcome==="unknown"?"unknown":"failed";
 }
 export async function handleGrowthCampaignStart(db:D1Database,customerId:string,assistantId:string,message:any,updateId:string,deps:Deps):Promise<boolean>{
- const id=campaignStartKey(String(message?.text??""));
- if(!id||message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||
+ const text=String(message?.text??"").trim(),key=campaignStartKey(text);
+ if((!key&&text!=="/start")||message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||
  !/^\d{1,20}$/.test(String(message?.from?.id??""))||!/^\d{1,20}$/.test(String(message?.chat?.id??""))||
  !Number.isSafeInteger(message.date)||!/^\d{1,16}$/.test(updateId)||!Number.isSafeInteger(Number(updateId)))return false;
+ let id=key;
+ if(!id){
+  const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? LIMIT 2").bind(customerId,assistantId).all<any>();
+  if(rows.results?.length!==1)return false;id=String(rows.results[0].id);
+ }
  const row=await load(db,customerId,assistantId,id);if(!row)return false;
  const clock=deps.now??seconds,at=clock(),call=deps.call??growthTelegramCall,userId=String(message.from.id),chatId=String(message.chat.id),event=Number(updateId);
  if(message.date>at+60)return true;
@@ -32,7 +37,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
   const m=await call(deps.token,"getChatMember",{chat_id:row.general_chat_id,user_id:userId});
   if(m.ok)general=telegramMembership(m.result);
  }
- if(row.acquisition_mode==="channel_first"&&!contact&&general!=="joined")return true;
+ if(row.acquisition_mode==="channel_first"&&!contact&&general!=="joined")return Boolean(key);
  await db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,first_name,general_membership,reachability,last_private_inbound_at,reachability_at,reachability_event_id,general_membership_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'eligible',?,?,?,?,?,?) ON CONFLICT(customer_id,assistant_id,campaign_id,telegram_user_id) DO UPDATE SET private_chat_id=excluded.private_chat_id,reachability='eligible',last_private_inbound_at=excluded.last_private_inbound_at,reachability_at=excluded.reachability_at,reachability_event_id=excluded.reachability_event_id,updated_at=excluded.updated_at WHERE growth_contacts.reachability_at<excluded.reachability_at OR (growth_contacts.reachability_at=excluded.reachability_at AND growth_contacts.reachability_event_id<excluded.reachability_event_id)")
  .bind(crypto.randomUUID(),customerId,assistantId,id,userId,chatId,String(message.from.first_name??"").slice(0,120),general,Number(message.date),Number(message.date),event,at,at,at).run();
  const current=await db.prepare("SELECT id,private_chat_id,reachability,consent_state FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=?").bind(customerId,assistantId,id,userId).first<any>();
@@ -46,9 +51,13 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  let payload;
  try{
   if(!content)throw Error("missing_content");
-  payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeUpdatesMarkup({...fresh,campaign_id:id,consent_state:current.consent_state},await actionMarkup(db,{...fresh,campaign_id:id})));
+  payload=growthTelegramPayload(chatId,{kind:content.kind,text:growthWelcomeText(content.kind,content.text??"",current.consent_state),fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id})));
  }catch{payload=growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)})}
  const response=await call(deps.token,payload.method,payload.body);
+ if(response.ok){
+  if(String((payload.body as any).text??(payload.body as any).caption??"").includes(GROWTH_ONBOARDING_NOTICE))await markGrowthOnboardingNotice(db,{customer_id:customerId,assistant_id:assistantId,campaign_id:id,contact_id:current.id});
+  await activateGrowthOnboarding(db,customerId,assistantId,userId,chatId,updateId,deps.token,call,id);
+ }
  await db.prepare("UPDATE growth_start_events SET welcome_status=?,updated_at=? WHERE id=? AND welcome_status='processing'").bind(status(response),clock(),claimId).run();
  const active=await load(db,customerId,assistantId,id);
  if(active&&active.acquisition_mode==="bot_first"&&general!=="joined"&&invitePattern.test(String(active.general_invite_url??""))){
