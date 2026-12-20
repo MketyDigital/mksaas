@@ -76,3 +76,5 @@ PR #478 merged as `faa1b7c61a1979e03d9ba07a9597586620bbfc88`; the apex response 
 - Keep Enterprise customer inference OFF until its explicit acceptance gate passes.
 - Do not change existing `mkety.app` customer, Media, Pages, or Assist hostnames while provisioning the apex or a specific customer hostname.
 - Do not change Mail sender DNS, external-client access, passwords, or credentials until the corresponding readiness and operator handoff gates pass.
+
+P2.01: Saved-chat metered project tools, independently gated Azure Speech read-aloud/dictation, versioned route registry, microphone/file preparation, Ops controls and receipt recovery pushed; exact-head acceptance pending. P2.02: upload and portal batch 3adfbb90 passed full CI and portable/candidate workflows; Content DB cancelled. Agreement-bound job projection and intake remain open.

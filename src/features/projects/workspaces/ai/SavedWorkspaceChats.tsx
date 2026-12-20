@@ -4,6 +4,7 @@ import { type ChangeEvent, useRef, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 
+import { WorkspaceVoiceControls } from './WorkspaceVoiceControls';
 import { readMeteredChatStream } from './read-metered-chat-stream';
 
 type Conversation = { id: string; title: string };
@@ -11,7 +12,7 @@ type Source = { name: string; content: string };
 type Turn = { sourceNames: string[]; nativeSearch: boolean; projectTools?: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
@@ -155,6 +156,8 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
             className="rounded border px-3 py-2 text-sm">Send metered message</button>
           {streaming ? <button type="button" className="ml-2 rounded border px-3 py-2 text-sm" onClick={() => stop.current?.abort()}>Stop response</button> : null}
         </form>
+        {voiceAvailable ? <WorkspaceVoiceControls key={history.conversation.id} endpoint={endpoint.replace(/conversations$/, 'voice')} latestAnswer={history.turns.filter((turn) => turn.status === 'completed').at(-1)?.answer ?? ''}
+          disabled={busy} onTranscript={(text) => setDraft((current) => (current + (current ? ' ' : '') + text).slice(0, 4000))} /> : null}
       </> : null}
     </section>
   );

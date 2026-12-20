@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
+import { WorkspaceSpeechOpsPanel } from '@/features/ai-runtime/components/WorkspaceSpeechOpsPanel';
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
 import { reviewSharedRuntimeAlert, saveSharedRuntimeControl } from '@/features/ai-runtime/server/shared-runtime-control-operator';
@@ -423,6 +424,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
           </CardContent>
         </Card>
       ) : null}
+
+      {isAiOperations && process.env.MKETY_WORKSPACE_VOICE_ADMIN_ENABLED === 'true' ? <WorkspaceSpeechOpsPanel tenant={tenant}/> : null}
 
       {isAiOperations && process.env.MKETY_STUDIO_CONTRACT_ADMIN_ENABLED === 'true' ? <StudioAgreementOpsPanel tenant={tenant}/> : null}
 
