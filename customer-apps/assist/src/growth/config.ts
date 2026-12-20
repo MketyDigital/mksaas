@@ -258,7 +258,11 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(!["draft","paused"].includes(row.status))return json({error:"campaign_must_be_paused"},409);
   const body=await request.json<any>().catch(()=>null);
   if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
-  const draftGuard=(table:string)=>`EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=${table}.campaign_id AND g.customer_id=${table}.customer_id AND g.assistant_id=${table}.assistant_id AND g.status IN ('draft','paused'))`;
+  const draftGuard=(table:string)=>`EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=${table}.campaign_id AND g.customer_id=${table}.customer_id AND g.assistant_id=${table}.assistant_id AND g.status IN ('draft','paused'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.welcome_status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.welcome_status='processing')`;
   let statement:D1PreparedStatement;
   if(path[4]==="content"){
    const co="growth_content",where=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND ${draftGuard(co)}`;
@@ -328,7 +332,11 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    const old=body.expected;
    if(!old||typeof old.label!=="string"||typeof old.kind!=="string"||typeof old.config_json!=="string")return json({error:"growth_configuration_changed_reload"},409);
    let result;try{result=await db.prepare(`UPDATE growth_actions SET label=?,kind=?,config_json=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=? AND label=? AND kind=? AND config_json=?
-    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_actions.campaign_id AND g.customer_id=growth_actions.customer_id AND g.assistant_id=growth_actions.assistant_id AND g.status IN ('draft','paused'))`)
+    AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id WHERE g.id=growth_actions.campaign_id AND g.customer_id=growth_actions.customer_id AND g.assistant_id=growth_actions.assistant_id AND g.status IN ('draft','paused'))
+    AND NOT EXISTS(SELECT 1 FROM growth_action_events busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_deliveries busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_join_requests busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.welcome_status='processing')
+    AND NOT EXISTS(SELECT 1 FROM growth_start_events busy WHERE busy.customer_id=growth_actions.customer_id AND busy.assistant_id=growth_actions.assistant_id AND busy.campaign_id=growth_actions.campaign_id AND busy.welcome_status='processing')`)
     .bind(label,kind,JSON.stringify(config),...scope,actionKey,old.label,old.kind,old.config_json).run()}catch(error){return json({error:String(error).includes("growth_menu_cycle")?"growth_menu_cycle":"growth_action_dependency_changed"},409)}
    if(!Number(result.meta.changes||0))return json({error:"growth_configuration_changed_reload"},409);
    await audit(db,session,"growth.action.updated",row.id);
