@@ -63,3 +63,4 @@ export * from './workflow-runs';
 export * from './workflow-webhook-deliveries';
 export * from './workflow-webhook-endpoints';
 export * from './workflows';
+export * from './workspace-conversations';

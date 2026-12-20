@@ -470,6 +470,13 @@
       "when": 1797667200004,
       "tag": "0066_shared_runtime_alert_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797667200005,
+      "tag": "0067_workspace_conversations",
+      "breakpoints": true
     }
   ]
 }
