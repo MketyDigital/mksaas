@@ -618,3 +618,7 @@ Prior d7ff696 migration baseline 50845925067, Workspace/Core/Vinext/host/provide
 
 ### P4.01 static handoff and CI repair — 2026-12-21
 Prior d7ff696 SDK probe 50845925241 failed lint (two sort-imports errors); correct imports. 2d34f96 migration, Workspace/Core/Vinext/provider/host passed, main CI and SDK still running, Content DB cancelled. Add verified static-only artifact conversion, CSS/JS/JSON MIME handling, platform-owned headers and server-resolved revision-ID/digest publishing through existing Deploy action with manager and dual entitlement checks, separately disabled by default MKETY_WORKSPACE_BUILDER_PUBLISH_ENABLED. Publish confirmation and digest release reference; no provider invoked. Compilation, Monaco, isolated preview, provider mixed-content hash/MIME verification, policy/limits regression and exact-head CI remain open. No phase closure or production changes; 17/27.
+
+
+### P4.01 isolated layout preview — 2026-12-21
+Add saved-manifest verification and script-free DOM allowlist layout preview with local CSS and sandboxed opaque-origin iframe, restrictive CSP, no navigation links or active elements. Regression fixture added but not run locally. This is intentionally not arbitrary JavaScript execution; interactive multi-file preview, Monaco integration and browser security tests remain open. No external provider call or production change. P4.01 remains IN_PROGRESS, 17/27.

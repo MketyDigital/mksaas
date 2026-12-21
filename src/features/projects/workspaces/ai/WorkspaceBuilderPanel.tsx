@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { publishStaticSite } from '@/features/deploy/static-site-actions';
+import { buildSafeBuilderPreview } from './builder-preview';
 import type { BuilderFile, BuilderRevision } from './builder-revision';
 
 type Revision = { id: string; ordinal: number; sha256: string; manifest: BuilderRevision };
@@ -18,6 +19,7 @@ export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = fa
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [preview, setPreview] = useState('');
   const lock = useRef(false);
   const dirty = JSON.stringify(files) !== JSON.stringify(head?.manifest.files ?? initialFiles);
   async function request(query = '', body?: unknown) {
@@ -35,7 +37,7 @@ export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = fa
     finally { lock.current = false; setBusy(false); }
   }
   function replace(next: readonly BuilderFile[]) {
-    setFiles(next); setSelected(next.find((file) => file.path === selected)?.path ?? next[0]?.path ?? '');
+    setPreview(''); setFiles(next); setSelected(next.find((file) => file.path === selected)?.path ?? next[0]?.path ?? '');
   }
   async function load() {
     if (dirty && !window.confirm('Discard unsaved changes?')) return;
@@ -78,6 +80,10 @@ export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = fa
         <span className="text-sm">{dirty ? 'Unsaved changes' : head ? `Saved revision ${head.ordinal}` : 'Not saved'}</span>
         {head ? <a className="text-sm underline" href={url + '?id=' + encodeURIComponent(head.id) + '&download=zip'}>Download saved ZIP</a> : null}
       </div>
+      {head && !dirty ? <div className="space-y-2">
+        <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={() => void run(async () => setPreview(await buildSafeBuilderPreview(head.manifest, head.sha256)))}>Preview saved layout</button>
+        {preview && !dirty ? <><p className="text-sm text-muted-foreground">Isolated layout preview; scripts, network and interactive navigation are disabled.</p><iframe title="Builder layout preview" sandbox="" referrerPolicy="no-referrer" srcDoc={preview} className="h-96 w-full rounded border bg-white" /></> : null}
+      </div> : null}
       {head && !dirty && canPublish ? <form action={publishStaticSite} onSubmit={(event) => { if (!window.confirm('Publish this saved revision to the project production site?')) event.preventDefault(); }}>
         <input type="hidden" name="tenantSlug" value={tenantSlug} />
         <input type="hidden" name="projectSlug" value={projectSlug} />
