@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import threading
 from contextlib import closing
@@ -60,6 +61,41 @@ def atomic_json(path, value):
         output.flush()
         os.fsync(output.fileno())
     temporary.replace(path)
+
+
+def read_work_file(work, name, maximum):
+    """Read one bounded regular file without following GPU-writable symlinks.
+
+    The configured work root is a dedicated mount. Open the attempt directory
+    and file relative to pinned directory descriptors to avoid check/open races.
+    Never use GPU files as trusted control evidence.
+    """
+    require(HASH.fullmatch(work.name) and name in {"result.json", "output.mp4"}, "Invalid work file")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root_fd = os.open(work.parent, flags)
+    try:
+        attempt_fd = os.open(work.name, flags, dir_fd=root_fd)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=attempt_fd)
+            with os.fdopen(fd, "rb") as stream:
+                before = os.fstat(stream.fileno())
+                require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and 0 < before.st_size <= maximum, "Invalid work file")
+                data = stream.read(maximum + 1)
+                after = os.fstat(stream.fileno())
+                require(len(data) == before.st_size == after.st_size and
+                        before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns,
+                        "Work file changed")
+                return data
+        finally:
+            os.close(attempt_fd)
+    finally:
+        os.close(root_fd)
+
+
+def read_work_output(work):
+    content = read_work_file(work, "output.mp4", MAX_BYTES)
+    require(len(content) >= 12 and content[4:8] == b"ftyp", "Invalid output")
+    return content
 
 
 class Journal:
@@ -144,10 +180,8 @@ class Journal:
         # The controller writes actual allocation and termination evidence.
         # It is separately trusted and must not be the GPU runner itself.
         measured = json_file(control / "controller-receipt.json", 8000)
-        result = json_file(work / "result.json", 8000)
-        output = work / "output.mp4"
-        require(output.is_file() and not output.is_symlink() and 12 <= output.stat().st_size <= MAX_BYTES, "Output unavailable")
-        output_hash = digest(output)
+        result = json.loads(read_work_file(work, "result.json", 8000))
+        output_hash = sha(read_work_output(work))
         require(result["attemptKey"] == key and result["codeRevision"] == request["codeRevision"] and
                 result["weightsManifestSha256"] == request["weightsManifestSha256"] and result["outputSha256"] == output_hash, "Runner identity mismatch")
         require(type(result["durationMs"]) is int and abs(result["durationMs"] - request["durationMs"]) <= 50, "Output duration mismatch")
@@ -157,8 +191,6 @@ class Journal:
                 type(measured["allocatedSeconds"]) is int and 1 <= measured["allocatedSeconds"] <= allocation["maxAllocatedSeconds"], "Allocation evidence unavailable")
         for field in ("providerRequestId", "provenanceRef"):
             require(isinstance(measured[field], str) and 0 < len(measured[field]) <= 200, "Invalid receipt evidence")
-        with output.open("rb") as file:
-            require(file.read(12)[4:8] == b"ftyp", "Invalid output")
         evidence = {field: measured[field] for field in ("imageDigest", "providerRequestId", "allocatedSeconds", "provenanceRef", "outputSha256")}
         evidence.update(codeRevision=result["codeRevision"], weightsManifestSha256=result["weightsManifestSha256"],
                     pipelineVersion=allocation["pipelineVersion"], durationMs=result["durationMs"])
@@ -208,9 +240,7 @@ class Journal:
     def output(self, key):
         state = self.status(key)
         require(state is not None and state["status"] == "completed", "Output unavailable")
-        path = self.root / key.split(":")[1] / "output.mp4"
-        require(path.is_file() and not path.is_symlink() and 12 <= path.stat().st_size <= MAX_BYTES, "Output unavailable")
-        content = path.read_bytes()
+        content = read_work_output(self.root / key.split(":")[1])
         require(sha(content) == state["evidence"]["outputSha256"], "Output changed")
         return content
 

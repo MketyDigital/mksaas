@@ -13,7 +13,7 @@ import sys
 import time
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
-from launcher import atomic_json
+from launcher import atomic_json, read_work_file, read_work_output, sha
 from runner import CODE_REVISION, digest, json_file, require
 
 API = "2026-07-01"
@@ -122,7 +122,7 @@ def discover(arm, job_id, config, attempt, prior, started, limit, sleep, clock):
 
 
 def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
-    work, control = Path(work).resolve(), Path(control).resolve()
+    work, control = Path(work).absolute(), Path(control).resolve()
     require(work.name == control.name and work.parent != control.parent and not control.is_relative_to(work.parent) and not work.is_relative_to(control.parent), "Separate trusted control directory required")
     request = json_file(control / "request.json", 24000)
     allocation = json_file(control / "allocation.json", 4000)
@@ -181,10 +181,9 @@ def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monot
     require(clock() - started <= limit, "Allocation deadline exceeded")
     # Separate approved evidence reader (not the GPU job or runner) verifies
     # actual allocated seconds including startup/cooldown and termination.
-    output = work / "output.mp4"
-    result = json_file(work / "result.json", 8000)
-    require(output.is_file() and not output.is_symlink() and result["attemptKey"] == attempt and
-            result["outputSha256"] == digest(output), "Output evidence unavailable")
+    result = json.loads(read_work_file(work, "result.json", 8000))
+    require(result["attemptKey"] == attempt and
+            result["outputSha256"] == sha(read_work_output(work)), "Output evidence unavailable")
     receipt = measured(execution_path, attempt, result["outputSha256"])
     expected = {"attemptKey", "imageDigest", "providerRequestId", "allocatedSeconds", "allocationTerminated", "provenanceRef", "outputSha256"}
     require(isinstance(receipt, dict) and set(receipt) == expected and receipt["attemptKey"] == attempt and
@@ -206,7 +205,7 @@ def main():
             HASH.fullmatch(config["jobSpecSha256"]) and HASH.fullmatch(config["weightsManifestSha256"]) and
             type(config["maxAllocatedSeconds"]) is int and 1 <= config["maxAllocatedSeconds"] <= 480 and
             re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", config["identityClientId"], re.I), "Invalid controller approval")
-    work = Path(sys.argv[1]).resolve()
+    work = Path(sys.argv[1]).absolute()
     control = Path(sys.argv[2]).resolve()
     require(work.parent == Path("/attempts") and control.parent == Path("/control") and work.name == control.name and HASH.fullmatch(work.name), "Invalid attempt path")
     # Dedicated launcher managed identity only, no DefaultAzureCredential or

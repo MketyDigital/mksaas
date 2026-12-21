@@ -1,9 +1,10 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
-from launcher import Journal, sha
+from launcher import Journal, read_work_file, read_work_output, sha
 from runner import CODE_REVISION
 
 APPROVED = {"imageDigest": "sha256:" + "a"*64, "weightsManifestSha256": "b"*64, "codeRevision": CODE_REVISION,
@@ -92,6 +93,35 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(restarted.status(key)["status"], "completed")
             self.assertEqual(restarted.output(key), b"0000ftypmock")
             self.assertFalse(restarted.recover_completed(key))
+
+    def test_gpu_work_reads_reject_links_special_and_oversize_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / ("a" * 64)
+            work.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "output.mp4").write_bytes(b"0000ftypmock")
+            output = work / "output.mp4"
+            output.symlink_to(outside / "output.mp4")
+            with self.assertRaises((OSError, ValueError)):
+                read_work_output(work)
+            output.unlink()
+            os.link(outside / "output.mp4", output)
+            with self.assertRaises(ValueError):
+                read_work_output(work)
+            output.unlink()
+            os.mkfifo(output)
+            with self.assertRaises(ValueError):
+                read_work_output(work)
+            output.unlink()
+            (work / "result.json").write_bytes(b"x" * 8001)
+            with self.assertRaises(ValueError):
+                read_work_file(work, "result.json", 8000)
+            work.rename(root / "old")
+            work.symlink_to(outside, target_is_directory=True)
+            with self.assertRaises((OSError, ValueError)):
+                read_work_output(work)
 
     def test_restart_does_not_dispatch_accepted(self):
         with tempfile.TemporaryDirectory() as directory:

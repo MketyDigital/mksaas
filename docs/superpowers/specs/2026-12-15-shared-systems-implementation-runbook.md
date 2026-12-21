@@ -594,3 +594,7 @@ Azure documents execution list/get template env, image and name. Resolve 202 acc
 ### P3.02 isolate trusted control records from GPU work — 2026-12-21
 
 Separate launcher-only control volume from GPU work directory; SQLite journal, exact request/dispatch and independently measured receipt never trusted from GPU-writable files. Legacy journal blocks startup pending reviewed migration. Receipt-only restart recovery cannot redispatch; incomplete evidence remains unknown. Stop validates exact attempt identity again. CPU fixture covers forged GPU-side receipt, trusted recorded recovery and mismatched execution. Actual volume isolation and telemetry require P6.00. No production change.
+
+### P3.02 bounded GPU work reads — 2026-12-21
+
+Exact 3326977 passed all seven main CI jobs and portable application workflow; candidate cancelled, SDK/content DB still running at inspection. Harden the launcher and ARM controller against GPU-writable directory/file symlinks, hard links, FIFOs and unbounded reads using pinned Linux directory descriptors, bounded regular-file snapshots and digest checks on returned bytes. Add negative CPU fixtures for file types, oversize and attempt directory symlinks and rejection before metering. New exact-head CI required; no live mount, image, meter, deployment or provider calls performed. P3.02 remains IN_PROGRESS.

@@ -106,6 +106,16 @@ class ControllerTests(unittest.TestCase):
                 self.assertTrue((control/"dispatch.json").exists())
                 self.assertFalse((control/"controller-receipt.json").exists())
 
+    def test_gpu_output_symlink_does_not_reach_meter(self):
+        with tempfile.TemporaryDirectory() as root:
+            work,control,config,arm,_,_=fixture(root)
+            outside=Path(root)/"outside.mp4"
+            (work/"output.mp4").rename(outside)
+            (work/"output.mp4").symlink_to(outside)
+            with self.assertRaises((OSError, ValueError)):
+                run(work,control,config,arm,lambda *_:self.fail("Untrusted output reached meter"))
+            self.assertFalse((control/"controller-receipt.json").exists())
+
     def test_mismatched_execution_is_never_stopped(self):
         with tempfile.TemporaryDirectory() as root:
             work,control,config,arm,measured,_=fixture(root)
