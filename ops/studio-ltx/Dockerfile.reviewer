@@ -1,0 +1,10 @@
+# Independently reviewed CPU dependency image must include Python and ffprobe.
+ARG APPROVED_REVIEW_DEPENDENCY_IMAGE
+FROM ${APPROVED_REVIEW_DEPENDENCY_IMAGE}
+WORKDIR /app
+COPY runner.py reviewer.py ./
+ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+RUN python -m py_compile reviewer.py && ffprobe -version >/dev/null
+USER 10001:10001
+EXPOSE 8080
+CMD ["python","reviewer.py"]

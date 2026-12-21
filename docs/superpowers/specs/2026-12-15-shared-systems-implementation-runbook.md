@@ -574,3 +574,7 @@ Persist independent reviewer ID, exact review request/output digest, pinned code
 ### P3.02 customer quote and private preview — 2026-12-21
 
 Add read-only customer reservation estimate from current enabled exact agreement/project/rate/mode/duration policies; show only customer currency/minor units and rate version, no internal supplier price or route. Estimates do not reserve or promise funding or execution. Existing private authorized checksum-verified media delivery supports local in-browser MP4 playback with explicit close and Blob URL cleanup, no public links; original caption track may be unavailable until P4.02. PostgreSQL quote checks and exact-head acceptance pending. No production activation.
+
+### P3.02 independent reviewer gateway — 2026-12-21
+
+Exact e566469 passed main CI (all seven jobs), all four portable jobs, migration, SDK/foundation/core/Vinext/provider/host; candidate still running and Content DB cancelled at inspection. Implement distinct disabled CPU reviewer gateway with exact packet/output/source identity, independent ffprobe structural checks and mandatory separately approved evaluator verdict; no default safety/provenance or fidelity pass. Add offline negative/tampering tests. Actual approved evaluator and its evidence, GPU resource controller, approved images/weights/license, live allocation and review receipts remain acceptance obligations. No deployment or provider work initiated manually.
