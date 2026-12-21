@@ -2,7 +2,7 @@ import { and, desc, eq, isNotNull, like, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions as revisions, sharedJobs, workspaceOriginalFiles as files } from '@/shared/db/schema';
+import { workspaceOriginalFiles as files, privateArtifactRevisions as revisions, sharedJobs } from '@/shared/db/schema';
 import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
 
 import { lockWorkspaceResearchQuota } from './workspace-research-quota';

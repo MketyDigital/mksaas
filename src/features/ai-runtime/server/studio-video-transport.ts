@@ -1,0 +1,144 @@
+import { z } from 'zod';
+import { createHash } from 'node:crypto';
+
+import { MAX_PRIVATE_MEDIA_BYTES } from '@/shared/infrastructure/private-artifact-content';
+import { type PrivateArtifact, verifyArtifactBytes } from '@/shared/infrastructure/private-artifacts';
+import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
+import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
+
+import type { StudioVideoPlan } from './studio-video-plan';
+
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const attempt=z.string().regex(/^capability:[a-f0-9]{64}$/);
+const accepted=z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.enum(['accepted','running','completed'])});
+export const studioVideoExecutionEvidence=z.strictObject({imageDigest:z.string().regex(/^sha256:[a-f0-9]{64}$/),weightsManifestSha256:digest,
+  codeRevision:z.string().regex(/^[a-f0-9]{40}$/),pipelineVersion:z.string().min(1).max(160),providerRequestId:z.string().min(1).max(200),
+  allocatedSeconds:z.number().int().positive().max(480),durationMs:z.number().int().positive().max(30050),
+  outputSha256:digest,provenanceRef:z.string().min(1).max(200)});
+const status=z.discriminatedUnion('status',[
+  z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.enum(['accepted','running','failed','unknown'])}),
+  z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.literal('completed'),evidence:studioVideoExecutionEvidence}),
+]);
+const reviewResponse=z.strictObject({requestSha256:digest,outputSha256:digest,reviewId:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
+  safety:z.literal('passed'),provenance:z.literal('passed'),fidelity:z.unknown().optional()});
+const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+const unavailable=()=>new Error('Video transport unavailable; reconcile the existing attempt.');
+type Endpoint={origin:string;secret:string};
+type ReadSource=(artifact:PrivateArtifact,signal:AbortSignal)=>Promise<ArrayBuffer>;
+function endpoint(raw:Endpoint){
+  const url=assertPublicHttpsUrl(raw.origin,{allowedSuffixes:['.azurecontainerapps.io']});
+  if(url.pathname!=='/'||url.search||url.hash||!(/^[A-Za-z0-9_-]{32,256}$/.test(raw.secret)))throw unavailable();
+  return {origin:url.origin,secret:raw.secret};
+}
+function wait(ms:number,signal:AbortSignal){
+  return new Promise<void>((resolve,reject)=>{
+    if(signal.aborted){reject(unavailable());return;}
+    const stop=()=>{clearTimeout(timer);reject(unavailable());};
+    const timer=setTimeout(()=>{signal.removeEventListener('abort',stop);resolve();},ms);
+    signal.addEventListener('abort',stop,{once:true});
+  });
+}
+async function json(response:Response,signal:AbortSignal){
+  if(!response.body||response.headers.get('content-type')?.split(';')[0]!=='application/json')throw unavailable();
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await readPrivateObject(response.body,undefined,64000,signal)));
+}
+function packet(plan:StudioVideoPlan){
+  return {model:plan.policy.model,codeRevision:plan.policy.codeRevision,weightsManifestSha256:plan.policy.weightsManifestSha256,
+    imageDigest:plan.policy.imageDigest,pipelineVersion:plan.policy.pipelineVersion,mode:plan.request.mode,prompt:plan.request.prompt,
+    durationMs:plan.request.mode==='video'?plan.request.sourceDurationMs:plan.request.durationMs,aspectRatio:plan.request.aspectRatio,
+    maxAllocatedSeconds:plan.policy.maxAllocatedSeconds};
+}
+function exactSource(plan:StudioVideoPlan,source:PrivateArtifact|undefined){
+  if(plan.request.mode==='text'){if(source)throw unavailable();return null;}
+  if(!source||source.revision.product!=='studio'||source.revision.tenantId!==plan.request.scope.tenantId||
+    source.revision.projectId!==plan.request.scope.projectId||source.revision.artifactId!==plan.request.source.artifactId||
+    source.revision.revisionId!==plan.request.source.revisionId||source.sha256!==plan.request.source.sha256||
+    source.byteLength<1||source.byteLength>MAX_PRIVATE_MEDIA_BYTES)throw unavailable();
+  return {sha256:source.sha256,contentType:source.contentType};
+}
+/** Trusted first-party launcher protocol. Submit once, poll the exact attempt,
+ * never follow caller/provider URLs or automatically retry a paid dispatch.
+ * A missing terminal receipt is uncertain, not a failure or zero charge. */
+export function createStudioVideoTransport(config:{
+  launcher:Endpoint;reviewer:Endpoint;readSource:ReadSource;fetcher?:typeof fetch;
+  pollMs?:number;waitFor?:(ms:number,signal:AbortSignal)=>Promise<void>;
+}){
+  const launcher=endpoint(config.launcher),reviewer=endpoint(config.reviewer);
+  if(launcher.origin===reviewer.origin||launcher.secret===reviewer.secret)throw unavailable();
+  const fetcher=config.fetcher??fetch;
+  const pollMs=config.pollMs??3000;
+  if(!Number.isInteger(pollMs)||pollMs<1000||pollMs>10000)throw unavailable();
+  const waitFor=config.waitFor??wait;
+  const call=(service:Endpoint,path:string,init:RequestInit,signal:AbortSignal)=>{
+    signal.throwIfAborted();
+    return fetcher(service.origin+path,{...init,redirect:'error',credentials:'omit',cache:'no-store',signal,
+      headers:{Authorization:'Bearer '+service.secret,...init.headers}});
+  };
+  const appendSource=async(form:FormData,source:PrivateArtifact|undefined,signal:AbortSignal)=>{
+    if(source){
+      const bytes=await config.readSource(source,signal);
+      await verifyArtifactBytes(source,bytes);
+      form.append('source',new Blob([bytes],{type:'application/octet-stream'}),'source');
+    }
+  };
+  return {
+    async generate(plan:StudioVideoPlan,source:PrivateArtifact|undefined,key:string,signal:AbortSignal){
+      attempt.parse(key);
+      const deadline=AbortSignal.any([signal,AbortSignal.timeout((plan.policy.maxAllocatedSeconds+30)*1000)]);
+      const sourceIdentity=exactSource(plan,source);
+      const payload=JSON.stringify({...packet(plan),attemptKey:key,source:sourceIdentity});
+      const requestSha256=sha(payload);
+      const form=new FormData();
+      form.append('request',new Blob([payload],{type:'application/json'}),'request.json');
+      await appendSource(form,source,deadline);
+      const submitted=await call(launcher,'/v1/attempts',{method:'POST',headers:{'x-mkety-request-sha256':requestSha256},body:form},deadline);
+      if(submitted.status!==202)throw unavailable();
+      const ack=accepted.parse(await json(submitted,deadline));
+      const matches=(value:{attemptKey:string;requestSha256:string})=>value.attemptKey===key&&value.requestSha256===requestSha256;
+      if(!matches(ack))throw unavailable();
+      const path='/v1/attempts/'+encodeURIComponent(key);
+      const maxPolls=Math.ceil((plan.policy.maxAllocatedSeconds+30)*1000/pollMs);
+      for(let i=0;i<maxPolls;i++){
+        await waitFor(pollMs,deadline);
+        const response=await call(launcher,path,{method:'GET'},deadline);
+        if(response.status!==200)throw unavailable();
+        const result=status.parse(await json(response,deadline));
+        if(!matches(result))throw unavailable();
+        if(result.status==='failed'||result.status==='unknown')throw unavailable();
+        if(result.status==='completed'){
+          const evidence=result.evidence;
+          if(evidence.imageDigest!==plan.policy.imageDigest||evidence.codeRevision!==plan.policy.codeRevision||
+            evidence.weightsManifestSha256!==plan.policy.weightsManifestSha256||evidence.pipelineVersion!==plan.policy.pipelineVersion||
+            evidence.allocatedSeconds>plan.policy.maxAllocatedSeconds)throw unavailable();
+          const output=await call(launcher,path+'/output',{method:'GET'},deadline);
+          if(output.status!==200||!output.body||output.headers.get('content-type')!=='video/mp4')throw unavailable();
+          const bytes=await readPrivateObject(output.body,undefined,MAX_PRIVATE_MEDIA_BYTES,deadline);
+          if(bytes.byteLength<12||new TextDecoder().decode(bytes.slice(4,8))!=='ftyp')throw unavailable();
+          await verifyArtifactBytes({byteLength:bytes.byteLength,sha256:evidence.outputSha256},bytes);
+          return {bytes:new Uint8Array(bytes),evidence};
+        }
+      }
+      throw unavailable();
+    },
+    async review(plan:StudioVideoPlan,result:{bytes:Uint8Array;evidence:unknown},source:PrivateArtifact|undefined,signal:AbortSignal){
+      const evidence=studioVideoExecutionEvidence.parse(result.evidence);
+      const sourceIdentity=exactSource(plan,source);
+      const bytes=new Uint8Array(result.bytes);
+      if(bytes.byteLength<12||bytes.byteLength>MAX_PRIVATE_MEDIA_BYTES)throw unavailable();
+      await verifyArtifactBytes({sha256:evidence.outputSha256,byteLength:bytes.byteLength},bytes.buffer);
+      const deadline=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
+      const payload=JSON.stringify({...packet(plan),source:sourceIdentity,evidence});
+      const requestSha256=sha(payload);
+      const form=new FormData();
+      form.append('review',new Blob([payload],{type:'application/json'}),'review.json');
+      form.append('output',new Blob([bytes],{type:'video/mp4'}),'output.mp4');
+      await appendSource(form,source,deadline);
+      const response=await call(reviewer,'/v1/reviews',{method:'POST',headers:{'x-mkety-request-sha256':requestSha256},body:form},deadline);
+      if(response.status!==200)throw unavailable();
+      const resultReview=reviewResponse.parse(await json(response,deadline));
+      if(resultReview.requestSha256!==requestSha256||resultReview.outputSha256!==evidence.outputSha256||
+        (plan.request.mode==='video'&&!resultReview.fidelity))throw unavailable();
+      return {safety:resultReview.safety,provenance:resultReview.provenance,fidelity:resultReview.fidelity};
+    },
+  };
+}

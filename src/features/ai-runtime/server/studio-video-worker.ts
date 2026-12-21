@@ -25,7 +25,7 @@ export function createStudioVideoWorker(config:{
   authorize(plan:StudioVideoPlan,signal:AbortSignal):Promise<void>;
   currentLease(jobId:string,token:string):Promise<boolean>;
   runner:{generate(plan:StudioVideoPlan,source:PrivateArtifact|undefined,attemptKey:string,signal:AbortSignal):Promise<RunnerResult>};
-  review(plan:StudioVideoPlan,result:{bytes:Uint8Array;evidence:z.infer<typeof evidence>},signal:AbortSignal):Promise<Review>;
+  review(plan:StudioVideoPlan,result:{bytes:Uint8Array;evidence:z.infer<typeof evidence>},signal:AbortSignal,source?:PrivateArtifact):Promise<Review>;
   store(scope:StudioVideoPlan['request']['scope']&{idempotencyKey:string},output:{bytes:Uint8Array;mimeType:string},signal:AbortSignal):Promise<string>;
   ledger:Ledger;
 }):JobHandlerRegistration {
@@ -55,7 +55,7 @@ export function createStudioVideoWorker(config:{
         proof.codeRevision!==plan.policy.codeRevision||proof.pipelineVersion!==plan.policy.pipelineVersion||
         proof.allocatedSeconds>plan.policy.maxAllocatedSeconds||proof.durationMs>plan.policy.maxDurationMs+50)throw new Error('Video receipt unavailable.');
       await verify();
-      const review=await config.review(plan,{bytes:result.bytes,evidence:proof},signal);
+      const review=await config.review(plan,{bytes:result.bytes,evidence:proof},signal,source);
       if(review.safety!=='passed'||review.provenance!=='passed')throw new Error('Video review failed.');
       if(plan.request.mode==='video'){
         assertSourceFidelity(plan.request,{artifact:{artifactId:'pending',revisionId:'pending',sha256:actualHash},durationMs:proof.durationMs,
