@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { WorkspaceSpeechOpsPanel } from '@/features/ai-runtime/components/WorkspaceSpeechOpsPanel';
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
-import { reviewSharedRuntimeAlert, saveSharedRuntimeControl } from '@/features/ai-runtime/server/shared-runtime-control-operator';
+import { reviewSharedRuntimeAlert, saveSharedRuntimeControl, saveWorkspaceResearchQuota } from '@/features/ai-runtime/server/shared-runtime-control-operator';
 import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
 import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
 import { createStudioSpeechConnections } from '@/features/ai-runtime/server/studio-speech-connections';
@@ -48,6 +48,7 @@ import { formatProviderUsdMicros, readScopedCostAlerts, readSharedCapabilityCost
 import { readSharedJobTelemetry } from '@/shared/infrastructure/shared-job-telemetry';
 import { createSharedRuntimeAlertReviews } from '@/shared/infrastructure/shared-runtime-alert-reviews';
 import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
+import { createWorkspaceResearchQuotas } from '@/features/projects/server/workspace-research-quota';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
 
@@ -157,6 +158,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let speechRoutes = null;
   let speechConnections = null;
   let runtimeControls = null;
+  let researchQuotas = null;
+  let researchQuotaHistory = null;
   let runtimeControlHistory = null;
   let scopedCostAlerts = null;
   let alertReviews = null;
@@ -199,7 +202,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections, runtimeControls, runtimeControlHistory] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections, runtimeControls, runtimeControlHistory, researchQuotas, researchQuotaHistory] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
@@ -211,6 +214,8 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       withAdminTimeout(createStudioSpeechConnections(db).list(), null),
       withAdminTimeout(createSharedRuntimeControls(db).list(), null),
       withAdminTimeout(createSharedRuntimeControls(db).history(), null),
+      withAdminTimeout(createWorkspaceResearchQuotas(db).list(), null),
+      withAdminTimeout(createWorkspaceResearchQuotas(db).history(), null),
     ]);
     sharedJobTelemetry = await withAdminTimeout(readSharedJobTelemetry(db), null);
     if (runtimeControls !== null) scopedCostAlerts = await withAdminTimeout(readScopedCostAlerts(db, runtimeControls), null);
@@ -404,6 +409,16 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
                   <pre className="overflow-auto">{JSON.stringify(review.evidence, null, 2)}</pre>
                 </div>
               ))}
+            </div>
+            <div className="space-y-2 rounded-xl border p-4">
+              <p className="font-medium">Workspace research allowances (UTC day)</p>
+              <p className="text-xs text-muted-foreground">Default 60 attempts and 32 MB input allowance per tenant/day. URL retrieval reserves 256 KB. Failed attempts count. Zero pauses research only; existing metered chat and provider cost monitoring are unchanged.</p>
+              {researchQuotas === null ? <p>Research quotas unavailable.</p> : researchQuotas.map(row=><p key={row.tenantId} className="text-xs">{row.tenantId} · v{row.version} · {row.windowDay}: {row.usedRequests}/{row.maxRequests} attempts · {row.usedBytes}/{row.maxBytes} bytes</p>)}
+              <form action={saveWorkspaceResearchQuota.bind(null,tenant)} className="space-y-2">
+                <label className="block text-sm">Exact research quota JSON<textarea name="policy" required maxLength={4000} rows={4} className="w-full rounded border bg-background p-2 font-mono text-xs" placeholder={'{"tenantId":"<UUID>","expectedVersion":0,"maxRequests":60,"maxBytes":32000000,"reason":"Approved allowance"}'}/></label>
+                <ConfirmSubmitButton confirmMessage="Change this tenant's research allowance? Usage is not reset.">Save audited research quota</ConfirmSubmitButton>
+              </form>
+              {researchQuotaHistory?.map(event=><p key={event.id} className="text-xs">{event.tenantId} · v{event.version} · {event.actor} · {event.reason}</p>)}
             </div>
             <form action={saveSharedRuntimeControl.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">
               <label className="block text-sm font-medium">Exact scoped policy JSON

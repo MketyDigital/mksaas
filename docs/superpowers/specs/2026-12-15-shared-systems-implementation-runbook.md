@@ -518,3 +518,7 @@ Migration 0074 immutable job plan bound to scoped contract, reviewed source and 
 ### P3.01 isolated PDF processing and lint correction — 2026-12-20
 
 Reuse lockfile pdf-parse 2.4.5 in a separate Node parser process/container, no application/Worker parser fallback. Bounded 2 MB input, 20 text pages, 16 KB output, one concurrent parser, subprocess timeout and restricted environment; first-party HTTPS adapter requires explicit enablement and scoped service secret. No OCR or remote PDF URLs. Offline PDF fixture and independent portable CI job added. Production ingress/egress deny, memory/cpu limits, base digest and actual parser service deployment remain P6.00. Correct GitHub validator and Studio video import lint; no production mutation.
+
+### P3.01 tenant research resource admission — 2026-12-21
+
+Exact 7e5d02d passed full CI, migration, SDK, content DB and node rollback; PDF container failed only at root Husky hook, corrected in 046b92b7 along with exact ten Assist-only main files. Migration 0075 introduces database-serialized daily tenant research allowances for all entitled users (default 60 attempts / 32 MB; URL allowance 256 KB per retrieval), audited versioned Ops overrides and no global spend stop. Attempts counted before parsing/fetching and no reset on policy edit. Existing chat, storage and customer quotas unchanged. Regression and exact-head candidate/portable acceptance pending.
