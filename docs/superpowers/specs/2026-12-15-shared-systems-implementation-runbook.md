@@ -570,3 +570,7 @@ Exact bde1917 passed all seven CI jobs, all four portable jobs, SDK/migration/co
 ### P3.02 durable independent video review evidence — 2026-12-21
 
 Persist independent reviewer ID, exact review request/output digest, pinned code/weights, provenance reference, actual duration and (for source video) reviewed fidelity in the existing immutable capability receipt. Require evidence before new video receipt recording and settlement, cross-check local artifact digest; recovery rechecks exact policy and source fidelity. Other capability receipt shapes unchanged. No live video receipt existed in this draft workstream; any incomplete legacy video receipt stays held for review. Mock and real PostgreSQL regressions updated. No dispatch or activation.
+
+### P3.02 customer quote and private preview — 2026-12-21
+
+Add read-only customer reservation estimate from current enabled exact agreement/project/rate/mode/duration policies; show only customer currency/minor units and rate version, no internal supplier price or route. Estimates do not reserve or promise funding or execution. Existing private authorized checksum-verified media delivery supports local in-browser MP4 playback with explicit close and Blob URL cleanup, no public links; original caption track may be unavailable until P4.02. PostgreSQL quote checks and exact-head acceptance pending. No production activation.

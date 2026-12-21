@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { StudioBriefIntake } from './StudioBriefIntake';
 import { StudioVideoRequestPanel } from './StudioVideoRequestPanel';
@@ -24,6 +24,8 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
   const [reviewed, setReviewed] = useState(false);
   const [uploadProject, setUploadProject] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [preview,setPreview]=useState<{artifactId:string;url:string;contractId:string}|null>(null);
+  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview.url);},[preview]);
   const uploadRetry = useRef<{ file: File; projectId: string; contractId: string; key: string } | null>(null);
   const lock = useRef(false);
 
@@ -37,7 +39,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
   async function loadAgreements() {
     const response = await fetch('/api/studio/portal', { cache: 'no-store' });
     if (response.status === 401) {
-      setSignedIn(false); setAgreements([]); setDetail(null); setContract(null); return;
+      setPreview(null); setSignedIn(false); setAgreements([]); setDetail(null); setContract(null); return;
     }
     if (!response.ok) throw new Error('Portal unavailable');
     const result = await response.json() as { agreements: Agreement[]; truncated: boolean };
@@ -47,7 +49,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
     return { engagementId: agreement.engagementId, contractId: agreement.contractId };
   }
   async function open(agreement: Agreement) {
-    setDetail(null); setContract(null); setFunding(''); setReviewed(false); setUploadProject(''); setFile(null); uploadRetry.current = null;
+    setPreview(null); setDetail(null); setContract(null); setFunding(''); setReviewed(false); setUploadProject(''); setFile(null); uploadRetry.current = null;
     const response = await fetch('/api/studio/portal?contractId=' + encodeURIComponent(agreement.contractId), { cache: 'no-store' });
     if (!response.ok) throw new Error('Agreement unavailable');
     const result = await response.json() as Detail;
@@ -93,6 +95,20 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
   }
+  async function previewVideo(item:Media){
+    if(!detail?.tenantId||!item.canDownload||item.contentType!=='video/mp4')return;
+    const agreement=detail.agreement;
+    const tenantId=detail.tenantId;
+    await exclusive(async()=>{
+      setPreview(null);
+      const response=await fetch('/api/studio/media',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...target(agreement),tenantId,projectId:item.projectId,artifactId:item.artifactId})});
+      if(!response.ok||response.headers.get('content-type')!=='video/mp4')throw new Error('Preview unavailable');
+      const blob=await response.blob();
+      if(blob.size!==item.byteLength||blob.size>24000000)throw new Error('Preview unavailable');
+      setPreview({artifactId:item.artifactId,contractId:agreement.contractId,url:URL.createObjectURL(blob)});
+    });
+  }
   async function upload() {
     if (!detail?.uploadsEnabled || !detail.uploadAllowance || !file || !uploadProject) return;
     const agreement = detail.agreement;
@@ -122,7 +138,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
         <div className="flex flex-wrap gap-3">
           <a className="rounded-lg bg-primary px-4 py-2 text-primary-foreground" href="/api/studio/auth/start">Sign in to Studio</a>
           <a className="rounded-lg border px-4 py-2" href="https://mkety.com/contact">Request a production consultation</a>
-          <button className="rounded-lg border px-4 py-2" disabled={busy} onClick={() => void exclusive(async () => { setDetail(null); setContract(null); await loadAgreements(); })}>Load my agreements</button>
+          <button className="rounded-lg border px-4 py-2" disabled={busy} onClick={() => void exclusive(async () => { setPreview(null); setDetail(null); setContract(null); await loadAgreements(); })}>Load my agreements</button>
         </div>
       </header>
       {message ? <p role="status" className="rounded-lg border p-3 text-sm">{message}</p> : null}
@@ -177,9 +193,18 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
             </div> : <p className="text-sm">New uploads are unavailable for this agreement.</p>}
             {detail.media.map((item) => <div key={item.artifactId} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
               <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
+              {item.contentType==='video/mp4'&&item.canDownload?<button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={()=>void previewVideo(item)}>Preview</button>:null}
               <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
             </div>)}
           </div>
+          {preview?.contractId===detail.agreement.contractId&&detail.media.some(item=>item.artifactId===preview.artifactId&&item.canDownload)?<section className="space-y-2 rounded border p-3">
+            <h3 className="font-semibold">Private video preview</h3>
+            <p className="text-sm">The original approved clip may not yet contain captions. No public link is created.</p>
+            {/* This is a preview of the approved original, not a generated caption track. Caption production belongs to the media processing phase. */}
+            {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+            <video key={preview.artifactId} src={preview.url} controls preload="metadata" className="max-h-96 w-full rounded" />
+            <button type="button" className="rounded border px-3 py-1" onClick={()=>setPreview(null)}>Close preview</button>
+          </section>:null}
           {detail.videoRequestsEnabled&&detail.capabilities?.includes('video-generation')?<StudioVideoRequestPanel key={detail.agreement.contractId} contractId={detail.agreement.contractId} projects={detail.projects} media={detail.media} disabled={busy}/>:null}
           <div className="space-y-2"><h3 className="font-semibold">Production job status</h3>
             <p className="text-sm text-muted-foreground">Only jobs linked to this agreement and with current reviewed source rights are shown. Refresh to retrieve the latest state.</p>

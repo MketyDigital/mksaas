@@ -37,9 +37,13 @@ export async function prepareStudioVideoPlan(raw:unknown,now=new Date()) {
   const artifacts:JobInputs['artifacts']=request.mode==='text'?[]:[{role:'source',artifactId:z.uuid().parse(request.source.artifactId),
     revisionId:z.uuid().parse(request.source.revisionId),sha256:request.source.sha256}];
   const inputs:JobInputs={version:1,artifacts};
-  const pricing=normalizeCapabilityPrice({routeId:policy.routeId,provider:'ltx-self-hosted',deployment:policy.imageDigest,
-    version:policy.pipelineVersion,projectId:request.scope.projectId,rateVersion:policy.rateVersion,arithmetic:'decimal-v1',
-    meters:[{meter:'allocated-gpu-seconds',maxQuantity:String(policy.maxAllocatedSeconds),minorPerUnit:policy.minorPerGpuSecond,providerUsdMicrosPerUnit:policy.usdMicrosPerGpuSecond}]});
+  const pricing=studioVideoPricing(policy,request.scope.projectId);
   return {plan,planSha256:hash(plan),inputs,pricing,admission:{scope:request.scope,operation:'studio-video-v1',
     idempotencyKey:'video-'+hash([plan.contractId,plan.requestedBy,plan.operationKey]),requestSha256:await jobInputsDigest(inputs)}};
+}
+
+export function studioVideoPricing(policy:z.infer<typeof studioVideoPolicy>,projectId:string){
+  return normalizeCapabilityPrice({routeId:policy.routeId,provider:'ltx-self-hosted',deployment:policy.imageDigest,
+    version:policy.pipelineVersion,projectId:projectId,rateVersion:policy.rateVersion,arithmetic:'decimal-v1',
+    meters:[{meter:'allocated-gpu-seconds',maxQuantity:String(policy.maxAllocatedSeconds),minorPerUnit:policy.minorPerGpuSecond,providerUsdMicrosPerUnit:policy.usdMicrosPerGpuSecond}]});
 }

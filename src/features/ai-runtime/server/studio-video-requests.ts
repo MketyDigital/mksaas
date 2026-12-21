@@ -8,7 +8,7 @@ import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-
 import { videoRequestSchema } from '@/shared/media/contracts';
 
 import { createStudioVideoApprovals } from './studio-video-approvals';
-import { prepareStudioVideoPlan } from './studio-video-plan';
+import { prepareStudioVideoPlan, studioVideoPolicy, studioVideoPricing } from './studio-video-plan';
 import { persistStudioVideoPlan } from './studio-video-plan-store';
 
 const id=z.uuid();
@@ -39,6 +39,26 @@ async function eligible(database:ReadDb,contractId:string,userId:string,now:Date
 }
 export function createStudioVideoRequests(database:Database){
   return {
+    async estimate(raw:unknown,userId:string,now=new Date()){
+      const input=z.strictObject({contractId:id,projectId:id,mode:z.enum(['text','image','audio','video']),durationMs:z.number().int().min(1000).max(30000)}).parse(raw);
+      const {contract,engagement,terms}=await eligible(database,input.contractId,userId,now);
+      if(!terms.studioProjectIds?.includes(input.projectId))throw unavailable();
+      const [project]=await database.select({id:projects.id}).from(projects).where(and(eq(projects.id,input.projectId),eq(projects.tenantId,engagement.tenantId)));
+      if(!project)throw unavailable();
+      const rows=await database.select({policy:studioVideoApprovals.policy}).from(studioVideoApprovals)
+        .where(and(eq(studioVideoApprovals.contractId,contract.id),eq(studioVideoApprovals.projectId,input.projectId),
+          eq(studioVideoApprovals.termsSha256,contract.termsSha256),eq(studioVideoApprovals.enabled,true))).limit(101);
+      if(rows.length>100)throw unavailable();
+      const caps=rows.flatMap(row=>{
+        const policy=studioVideoPolicy.safeParse(row.policy);
+        if(!policy.success||policy.data.rateVersion!==terms.rateVersion||Date.parse(policy.data.licenseExpiresAt)<=now.getTime()||
+          !policy.data.modes.includes(input.mode)||policy.data.maxDurationMs<input.durationMs)return [];
+        return [studioVideoPricing(policy.data,input.projectId).reserved];
+      });
+      if(!caps.length)return null;
+      // Quote only customer minor units, not the GPU supplier's rate or route.
+      return {currency:terms.currency,maxReservedMinor:caps.reduce((a,b)=>a>b?a:b).toString(),rateVersion:terms.rateVersion};
+    },
     async submit(raw:unknown,userId:string,now=new Date()){
       const input=videoSubmission.parse(raw);
       return database.transaction(async tx=>{

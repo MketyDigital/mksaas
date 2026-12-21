@@ -38,6 +38,9 @@ it('records private idempotent production intake, rejects cross-seat reads, and 
       eligibilityEvidenceRef:'eligibility',downstreamTermsEvidenceRef:'terms',provenanceEvidenceRef:'provenance',tradeComplianceEvidenceRef:'trade',runtimeAcceptanceEvidenceRef:'runtime'};
     const approvals=createStudioVideoApprovals(database);
     const approved=await approvals.approve({contractId:contract.id,projectId:project.id,termsSha256:contract.termsSha256,policy,license},'ops');
+    const quote={contractId:contract.id,projectId:project.id,mode:'text',durationMs:5000};
+    expect(await service.estimate(quote,'owner')).toBeNull();
+    await expect(service.estimate(quote,'outsider')).rejects.toThrow('unavailable');
     const command={action:'queue',id:second.id,approvalId:approved.id,evidenceRef:'fixture-review'};
     const signal=new AbortController().signal;
     delete process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;
@@ -46,6 +49,9 @@ it('records private idempotent production intake, rejects cross-seat reads, and 
     process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED='true';
     await expect(service.review(command,'ops',signal)).rejects.toThrow('unavailable');
     await approvals.setEnabled(approved.id,true,'ops');
+    expect(await service.estimate(quote,'owner')).toEqual({currency:'USD',maxReservedMinor:'120',rateVersion:'r1'});
+    expect(await service.estimate({...quote,mode:'image'},'owner')).toBeNull();
+    expect(await service.estimate({...quote,durationMs:11000},'owner')).toBeNull();
     const queued=await service.review(command,'ops',signal);
     expect(queued).toMatchObject({status:'queued'});
     expect((await database.select().from(sharedJobs))).toHaveLength(1);

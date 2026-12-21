@@ -18,7 +18,13 @@ export async function GET(request:NextRequest){
     const session=await getSessionByToken(token,database,'studio');
     if(!session)return unavailable();
     const contractId=z.uuid().parse(request.nextUrl.searchParams.get('contractId'));
-    return Response.json({requests:await createStudioVideoRequests(database).list(contractId,session.user.id)},{headers});
+    const service=createStudioVideoRequests(database);
+    if(request.nextUrl.searchParams.get('estimate')==='true'){
+      const estimate=await service.estimate({contractId,projectId:request.nextUrl.searchParams.get('projectId'),
+        mode:request.nextUrl.searchParams.get('mode'),durationMs:z.coerce.number().int().parse(request.nextUrl.searchParams.get('durationMs'))},session.user.id);
+      return Response.json({estimate},{headers});
+    }
+    return Response.json({requests:await service.list(contractId,session.user.id)},{headers});
   });}catch{return unavailable();}
 }
 export async function POST(request:NextRequest){
