@@ -10,6 +10,8 @@ export const workspaceResearchQuotas = appSchema.table('workspace_research_quota
   maxBytes: integer('max_bytes').notNull().default(32000000),
   maxStoredFiles: integer('max_stored_files').notNull().default(100),
   maxStoredBytes: integer('max_stored_bytes').notNull().default(2000000),
+  maxOriginalFiles: integer('max_original_files').notNull().default(20),
+  maxOriginalBytes: integer('max_original_bytes').notNull().default(64000000),
   windowDay: varchar('window_day', { length: 10 }).notNull(),
   usedRequests: integer('used_requests').notNull().default(0),
   usedBytes: integer('used_bytes').notNull().default(0),

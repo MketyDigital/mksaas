@@ -73,3 +73,4 @@ export * from './workspace-research-quotas';
 export * from './studio-video-approvals';
 export * from './workspace-research-sources';
 export * from './studio-video-requests';
+export * from './workspace-original-files';

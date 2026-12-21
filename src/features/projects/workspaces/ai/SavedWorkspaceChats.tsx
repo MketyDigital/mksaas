@@ -4,6 +4,7 @@ import { type ChangeEvent, useRef, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 
+import { WorkspaceOriginalFilesPanel } from './WorkspaceOriginalFilesPanel';
 import { WorkspaceGithubPanel } from './WorkspaceGithubPanel';
 import { WorkspaceVoiceControls } from './WorkspaceVoiceControls';
 import { readMeteredChatStream } from './read-metered-chat-stream';
@@ -13,7 +14,7 @@ type Source = { name: string; content: string };
 type Turn = { sourceNames: string[]; nativeSearch: boolean; projectTools?: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable, githubAvailable, pdfAvailable, libraryAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean; githubAvailable: boolean; pdfAvailable: boolean; libraryAvailable: boolean }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable, githubAvailable, pdfAvailable, libraryAvailable, originalsAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean; githubAvailable: boolean; pdfAvailable: boolean; libraryAvailable: boolean; originalsAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
@@ -194,6 +195,11 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
             </div>:null}
             <p className="text-xs">Approved public documentation origins only. No remote execution. Extracted references are reviewed before sending to the metered chat.</p>
           </div> : null}
+          {originalsAvailable?<WorkspaceOriginalFilesPanel endpoint={endpoint.replace(/conversations$/,'original-files')} disabled={busy} onSource={source=>{
+            const next=[...sources,source];
+            if(next.length>3||new TextEncoder().encode(JSON.stringify(next)).byteLength>24000){setError('Source limit exceeded. Remove an attachment first.');return;}
+            setSources(next);
+          }}/>:null}
           {githubAvailable ? <WorkspaceGithubPanel endpoint={endpoint.replace(/conversations$/, 'github-app')} onSource={(source) => {
             const next = [...sources, source];
             if (next.length > 3 || new TextEncoder().encode(JSON.stringify(next)).byteLength > 24000) { setError('Source limit exceeded. Remove an attachment first.'); return; }
