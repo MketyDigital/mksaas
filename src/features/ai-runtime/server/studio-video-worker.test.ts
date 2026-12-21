@@ -24,7 +24,7 @@ async function fixture(){
   const currentLease=jest.fn().mockResolvedValue(true);
   const authorize=jest.fn().mockResolvedValue(undefined);
   const store=jest.fn().mockResolvedValue(uuid);
-  const review=jest.fn().mockResolvedValue({safety:'passed',provenance:'passed'});
+  const review=jest.fn().mockResolvedValue({safety:'passed',provenance:'passed',reviewId:'fixture-review',requestSha256:'f'.repeat(64)});
   const registration=createStudioVideoWorker({load:async()=>prepared,authorize,currentLease,runner:{generate},review,store,ledger});
   const job={id:uuid,...scope,operation:prepared.admission.operation,idempotencyKey:prepared.admission.idempotencyKey,requestSha256:prepared.admission.requestSha256,
     transitionTimeMs:Date.now(),state:{status:'leased',attempts:1,token:'lease',expiresAt:Date.now()+60000}};
@@ -77,7 +77,7 @@ it('requires independent review before storage and settles a verified fixture re
   expect(verified.ledger.reserve.mock.invocationCallOrder[0]).toBeLessThan(verified.generate.mock.invocationCallOrder[0]);
   expect(verified.review.mock.invocationCallOrder[0]).toBeLessThan(verified.store.mock.invocationCallOrder[0]);
   expect(verified.ledger.recordCapabilityReceipt).toHaveBeenCalledWith(expect.anything(),uuid,expect.any(String),
-    expect.objectContaining({usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:'30'}]}}),[uuid]);
+    expect.objectContaining({videoReview:expect.objectContaining({reviewId:'fixture-review',provenanceRef:'fixture-proof',safety:'passed'}),usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:'30'}]}}),[uuid]);
   expect(verified.ledger.settleRecordedCapability.mock.invocationCallOrder[0]).toBeLessThan(verified.settle.mock.invocationCallOrder[0]);
   expect(verified.settle).toHaveBeenCalledWith(uuid,'lease','completed');
 });

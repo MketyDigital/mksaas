@@ -566,3 +566,7 @@ Add disabled authenticated HTTP launcher with persistent attempt journal, single
 ### P3.02 disabled worker registration — 2026-12-21
 
 Exact bde1917 passed all seven CI jobs, all four portable jobs, SDK/migration/content/core/foundation/Vinext/provider/host checks; candidate cancelled. Compose actual queue handler behind independent runtime worker flag and explicitly accepted image/evidence configuration, exact current database-clock lease plus A100 slot, repeated agreement authorization and private Blob preflight, dedicated Studio managed identity, transport and independent review. No environment values changed and no worker deployed. PostgreSQL lease fixture and fail-closed flag fixture added. P3.01 remains open for candidate acceptance; P3.02 IN_PROGRESS. Actual controller, independent reviewer, license/weight/image approval and P6 live receipts remain mandatory.
+
+### P3.02 durable independent video review evidence — 2026-12-21
+
+Persist independent reviewer ID, exact review request/output digest, pinned code/weights, provenance reference, actual duration and (for source video) reviewed fidelity in the existing immutable capability receipt. Require evidence before new video receipt recording and settlement, cross-check local artifact digest; recovery rechecks exact policy and source fidelity. Other capability receipt shapes unchanged. No live video receipt existed in this draft workstream; any incomplete legacy video receipt stays held for review. Mock and real PostgreSQL regressions updated. No dispatch or activation.

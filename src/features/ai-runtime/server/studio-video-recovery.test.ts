@@ -39,8 +39,14 @@ it('finalizes exactly the receipt-bound video attempt without redispatch; unknow
     const [artifact]=await database.insert(privateArtifactRevisions).values({tenantId,projectId,product:'studio',idempotencyKey:studioGeneratedOutputKey(agreement.id,key),storage:'azure-blob',
       sha256:'e'.repeat(64),byteLength:100,contentType:'video/mp4',readyAt:now}).returning();
     const {routeId,provider,deployment,version}=prepared.pricing.price;
-    await createProductContractService(database).recordCapabilityReceipt(contract,agreement.id,key,{routeId,provider,deployment,version,providerRequestId:'fixture-terminal',
-      usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:'30'}]}},[artifact.artifactId]);
+    const receipt={routeId,provider,deployment,version,providerRequestId:'fixture-terminal',
+      usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:'30'}]}};
+    const ledger=createProductContractService(database);
+    await expect(ledger.recordCapabilityReceipt(contract,agreement.id,key,receipt,[artifact.artifactId])).rejects.toThrow('review evidence');
+    const videoReview={reviewId:'fixture-review',requestSha256:'d'.repeat(64),outputSha256:artifact.sha256,codeRevision:prepared.plan.policy.codeRevision,
+      weightsManifestSha256:prepared.plan.policy.weightsManifestSha256,provenanceRef:'fixture-proof',durationMs:5000,safety:'passed',provenance:'passed'};
+    await expect(ledger.recordCapabilityReceipt(contract,agreement.id,key,{...receipt,videoReview:{...videoReview,outputSha256:'f'.repeat(64)}},[artifact.artifactId])).rejects.toThrow('review evidence mismatch');
+    await ledger.recordCapabilityReceipt(contract,agreement.id,key,{...receipt,videoReview},[artifact.artifactId]);
     await database.update(privateArtifactRevisions).set({sha256:'f'.repeat(64)}).where(eq(privateArtifactRevisions.artifactId,artifact.artifactId));
     expect(await recoverStudioVideoJobs(database)).toEqual({videoFinalized:0,videoHeld:1});
     expect(await database.select().from(sharedGpuSlots)).toHaveLength(1);

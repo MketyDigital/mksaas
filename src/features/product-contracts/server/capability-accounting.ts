@@ -41,10 +41,29 @@ export const generatedArtifactEvidence = z.strictObject({
   byteLength: z.number().int().min(1).max(24_000_000),
   contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'video/mp4']),
 });
+export const videoReviewEvidence = z.strictObject({
+  reviewId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
+  requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  outputSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  codeRevision: z.string().regex(/^[a-f0-9]{40}$/),
+  weightsManifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  provenanceRef: identifier,
+  durationMs: z.number().int().min(1).max(30050),
+  safety: z.literal('passed'),
+  provenance: z.literal('passed'),
+  fidelity: z.strictObject({
+    sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    outputSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    outputDurationMs: z.number().int().min(1).max(30050),
+    reviewId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
+    motion: z.literal('passed'), facts: z.literal('passed'), timing: z.literal('passed'),
+  }).optional(),
+});
 export const capabilityReceiptSnapshot = z.strictObject({
   ...identity,
   providerRequestId: identifier.optional(),
   outputArtifact: generatedArtifactEvidence.optional(),
+  videoReview: videoReviewEvidence.optional(),
   usage: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('unknown') }),
     z.strictObject({ status: z.literal('reported'), units: z.array(z.strictObject({ meter, quantity })).max(32) }),

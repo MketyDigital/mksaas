@@ -138,7 +138,7 @@ export function createStudioVideoTransport(config:{
       const resultReview=reviewResponse.parse(await json(response,deadline));
       if(resultReview.requestSha256!==requestSha256||resultReview.outputSha256!==evidence.outputSha256||
         (plan.request.mode==='video'&&!resultReview.fidelity))throw unavailable();
-      return {safety:resultReview.safety,provenance:resultReview.provenance,fidelity:resultReview.fidelity};
+      return {safety:resultReview.safety,provenance:resultReview.provenance,reviewId:resultReview.reviewId,requestSha256,fidelity:resultReview.fidelity};
     },
   };
 }

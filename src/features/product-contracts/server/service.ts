@@ -330,6 +330,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
         assertCapabilityReceiptIdentity(price, receipt);
         // Never trust a transport-supplied revision descriptor. Bind the
         // server-recorded ready artifact to the exact contract and operation.
+        if ((hold.capability === 'video-generation') !== Boolean(receipt.videoReview)) throw new Error('Video review evidence unavailable.');
         if (receipt.outputArtifact) throw new Error('Capability output evidence must be resolved locally.');
         if (isStudioGeneratedCapability(hold.capability)) {
           if (scope.productKey !== 'studio' || artifactIds?.length !== 1) throw new Error('Generated capability output unavailable.');
@@ -341,6 +342,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
           )).for('update');
           if (!artifact || (hold.capability === 'image' ? artifact.contentType !== 'image/png' :
             hold.capability === 'video-generation' ? artifact.contentType !== 'video/mp4' : !['audio/wav', 'audio/mpeg'].includes(artifact.contentType))) throw new Error('Generated capability output unavailable.');
+          if (receipt.videoReview && (receipt.videoReview.outputSha256 !== artifact.sha256 ||
+            (receipt.videoReview.fidelity && (receipt.videoReview.fidelity.outputSha256 !== artifact.sha256 || receipt.videoReview.fidelity.outputDurationMs !== receipt.videoReview.durationMs || receipt.videoReview.fidelity.reviewId !== receipt.videoReview.reviewId)))) throw new Error('Video review evidence mismatch.');
           receipt.outputArtifact = generatedArtifactEvidence.parse({
             artifactId: artifact.artifactId, revisionId: artifact.revisionId, sha256: artifact.sha256,
             byteLength: artifact.byteLength, contentType: artifact.contentType,
@@ -366,7 +369,9 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const where = and(eq(productContractUsage.contractId, row.id), eq(productContractUsage.requestKey, requestKey));
         const [hold] = await tx.select().from(productContractUsage).where(where);
         if (!hold || !hold.pricingSnapshot || !hold.providerReceipt) throw new Error('Capability evidence unavailable.');
-        const { actual, reserved, providerReserved, providerActual } = calculateCapabilityCharge(hold.pricingSnapshot, hold.providerReceipt);
+        const recorded = normalizeCapabilityReceipt(hold.providerReceipt);
+        if (hold.capability === 'video-generation' && (!recorded.videoReview || !recorded.outputArtifact || recorded.videoReview.outputSha256 !== recorded.outputArtifact.sha256)) throw new Error('Video review evidence unavailable.');
+        const { actual, reserved, providerReserved, providerActual } = calculateCapabilityCharge(hold.pricingSnapshot, recorded);
         if (reserved !== hold.reservedMinor || providerReserved !== hold.reservedProviderCostUsdMicros) throw new Error('Capability reservation mismatch.');
         if (hold.status === 'settled' && hold.actualMinor === actual && hold.actualProviderCostUsdMicros === providerActual) return;
         if (hold.status !== 'held') throw new Error('Capability hold requires review.');
