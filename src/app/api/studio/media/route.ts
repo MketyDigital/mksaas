@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(24_000)]);
       const { bytes, contentType } = await deliverStudioMedia({ scope, artifactId, signal, authorize,
         content: createStudioPrivateMedia(database).content });
-      const extension = contentType === 'image/png' ? 'png' : contentType === 'audio/wav' ? 'wav' : 'mp3';
+      const extension = contentType === 'image/png' ? 'png' : contentType === 'audio/wav' ? 'wav' : contentType === 'video/mp4' ? 'mp4' : 'mp3';
       return new Response(bytes, { headers: { ...headers, 'Content-Type': contentType,
         'Content-Length': String(bytes.byteLength), 'Content-Disposition': 'attachment; filename="studio-media.' + extension + '"' } });
     });

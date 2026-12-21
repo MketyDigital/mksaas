@@ -7,7 +7,7 @@ import { StudioBriefIntake } from './StudioBriefIntake';
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
-type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; videoMediaEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
@@ -87,7 +87,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
       if (!response.ok) throw new Error('Media unavailable');
       const url = URL.createObjectURL(await response.blob());
       const anchor = document.createElement('a');
-      anchor.href = url; anchor.download = 'studio-' + item.artifactId + (item.contentType === 'image/png' ? '.png' : item.contentType === 'audio/wav' ? '.wav' : '.mp3');
+      anchor.href = url; anchor.download = 'studio-' + item.artifactId + (item.contentType === 'image/png' ? '.png' : item.contentType === 'audio/wav' ? '.wav' : item.contentType === 'video/mp4' ? '.mp4' : '.mp3');
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
@@ -169,8 +169,8 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
               <label className="block">Project <select className="rounded border bg-background p-2" disabled={busy} value={uploadProject} onChange={(event) => setUploadProject(event.target.value)}>
                 {detail.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
               </select></label>
-              <label className="block">Private media (PNG, WAV, MP3, FLAC; max {detail.uploadAllowance.maxFileBytes} bytes)
-                <input key={detail.agreement.contractId + ':' + detail.uploadAllowance.used.files} type="file" accept="image/png,audio/wav,audio/mpeg,audio/flac" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+              <label className="block">Private media (PNG, WAV, MP3, FLAC{detail.videoMediaEnabled ? ', MP4' : ''}; max {detail.uploadAllowance.maxFileBytes} bytes)
+                <input key={detail.agreement.contractId + ':' + detail.uploadAllowance.used.files} type="file" accept={"image/png,audio/wav,audio/mpeg,audio/flac" + (detail.videoMediaEnabled ? ",video/mp4" : "")} disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
               </label>
               <button className="rounded border px-3 py-2" disabled={busy || !file || !uploadProject} onClick={() => void upload()}>Upload privately</button>
             </div> : <p className="text-sm">New uploads are unavailable for this agreement.</p>}

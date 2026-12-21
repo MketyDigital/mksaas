@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import { recoverSharedJobAccounting } from '@/features/ai-runtime/server/shared-job-admission';
+import { recoverStudioVideoJobs } from '@/features/ai-runtime/server/studio-video-recovery';
 import { recoverWorkspaceCapabilityAccounting } from '@/features/ai-runtime/server/workspace-capability-recovery';
 import { recoverStudioCapabilityAccounting } from '@/features/product-contracts/server/studio-capability-recovery';
 import { withRequestDatabase } from '@/shared/db/request';
@@ -28,7 +29,9 @@ export async function POST(request: Request) {
     const counts = await recoverSharedJobAccounting(leasePolicy, batchSize);
     const workspace = await recoverWorkspaceCapabilityAccounting(batchSize);
     const studio = await withRequestDatabase((database) => recoverStudioCapabilityAccounting(database, batchSize));
-    return Response.json({ ok: true, ...counts, ...workspace, ...studio }, { headers });
+    const video = process.env.MKETY_STUDIO_VIDEO_RECOVERY_ENABLED === 'true'
+      ? await withRequestDatabase(database => recoverStudioVideoJobs(database,batchSize)) : {};
+    return Response.json({ ok: true, ...counts, ...workspace, ...studio, ...video }, { headers });
   } catch {
     return Response.json({ ok: false }, { status: 503, headers });
   }

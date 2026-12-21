@@ -522,3 +522,7 @@ Reuse lockfile pdf-parse 2.4.5 in a separate Node parser process/container, no a
 ### P3.01 tenant research resource admission — 2026-12-21
 
 Exact 7e5d02d passed full CI, migration, SDK, content DB and node rollback; PDF container failed only at root Husky hook, corrected in 046b92b7 along with exact ten Assist-only main files. Migration 0075 introduces database-serialized daily tenant research allowances for all entitled users (default 60 attempts / 32 MB; URL allowance 256 KB per retrieval), audited versioned Ops overrides and no global spend stop. Attempts counted before parsing/fetching and no reset on policy edit. Existing chat, storage and customer quotas unchanged. Regression and exact-head candidate/portable acceptance pending.
+
+### P3.02 receipt-only recovery and private MP4 media — 2026-12-21
+
+Separate disabled flags for MP4 upload/download and video receipt recovery. MP4 input remains subject to existing per-agreement upload size/volume and Ops rights grant; basic container signature is not codec/safety certification. Delivery verifies immutable bytes and current explicit rights, with no public URL. Recovery matches exact plan, agreement, attempt, lease, pricing and locally bound terminal output receipt, settles recorded usage and releases only that GPU slot. Unknown work retains its hold, never redelivers. Real runner, policy approval registry, independent media decode/safety review, client generation and live acceptance remain open. New actual PostgreSQL regression queued; no production change.

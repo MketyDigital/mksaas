@@ -86,6 +86,6 @@ export async function readStudioPortal(database: Database, userId: string, contr
   return { agreement, jobs, uploadAllowance, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
-      ['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType),
+      (['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType) || (item.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true')),
   })), activity, tenantId: row.tenantId, capabilities: row.terms.capabilities };
 }

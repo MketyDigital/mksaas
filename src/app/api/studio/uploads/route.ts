@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
   const body = request.body;
   if (!token || !body) return unavailable();
   const contentType = request.headers.get('content-type');
-  if (!contentType || !['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac'].includes(contentType)) return unavailable();
+  if (!contentType || (!['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac'].includes(contentType) && !(contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true'))) return unavailable();
   const size = request.headers.get('content-length');
   if (size !== null && (!/^\d{1,7}$/.test(size) || Number(size) < 1 || Number(size) > 8_000_000)) return unavailable();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(24_000)]);
@@ -31,6 +31,7 @@ export async function POST(request: NextRequest) {
       if (!session) return unavailable();
       const bytes = await readPrivateObject(body, size === null ? undefined : Number(size), 8_000_000, signal);
       if (!bytes.byteLength || (size !== null && bytes.byteLength !== Number(size))) return unavailable();
+      if(contentType==='video/mp4' && (bytes.byteLength<12 || new TextDecoder().decode(bytes.slice(4,8))!=='ftyp'))return unavailable();
       const target = await reserveStudioUpload(database, session.user.id, {
         contractId: request.headers.get('x-studio-contract'), engagementId: request.headers.get('x-studio-engagement'),
         projectId: request.headers.get('x-studio-project'), operationKey: request.headers.get('x-studio-upload-key'),

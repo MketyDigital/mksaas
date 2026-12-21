@@ -1,0 +1,54 @@
+/** @jest-environment node */
+import { eq } from 'drizzle-orm';
+
+import { createProductContractService } from '@/features/product-contracts/server/service';
+import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioVideoPlans } from '@/shared/db/schema';
+import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
+
+import { prepareStudioVideoPlan } from './studio-video-plan';
+import { recoverStudioVideoJobs } from './studio-video-recovery';
+
+it('finalizes exactly the receipt-bound video attempt without redispatch; unknown work keeps its GPU hold',async()=>{
+  const fixture=await enterprisePostgres([privateArtifactRevisions,productContracts,productContractUsage,productEngagements,sharedGpuSlots,sharedJobs,studioVideoPlans]);
+  try{
+    const {database}=fixture;
+    const tenantId=crypto.randomUUID(),projectId=crypto.randomUUID(),token=crypto.randomUUID();
+    const now=new Date();
+    const [engagement]=await database.insert(productEngagements).values({tenantId,productKey:'studio',engagementKey:'video-fixture'}).returning();
+    const terms={legalVersion:'v1',parties:'Fixture',signatorySubject:'signer',studioProjectIds:[projectId],startsAt:'2026-01-01T00:00:00Z',endsAt:'2099-01-01T00:00:00Z',currency:'USD',
+      commitmentMinor:'1000',minimumFundingMinor:'1000',serviceFeeMinor:'0',spendingLimitMinor:'1000',fundingMode:'full_period',engagementType:'fixed_project',
+      capabilities:['video-generation'],rateVersion:'r1',rightsAndData:'Reviewed',serviceAndCancellation:'Fixture'};
+    const [agreement]=await database.insert(productContracts).values({engagementId:engagement.id,version:1,planVersionId:crypto.randomUUID(),terms,termsSha256:'a'.repeat(64),
+      status:'active',createdBy:'ops',acceptedAt:now,provisionedAt:now,startsAt:new Date(terms.startsAt),endsAt:new Date(terms.endsAt)}).returning();
+    const contract={tenantId,productKey:'studio' as const,engagementId:engagement.id};
+    const prepared=await prepareStudioVideoPlan({contract,contractId:agreement.id,termsSha256:agreement.termsSha256,requestedBy:'fixture',operationKey:crypto.randomUUID(),reviewEvidenceRef:'review',
+      request:{scope:{product:'studio',tenantId,projectId},mode:'text',prompt:'Fixture',aspectRatio:'16:9',durationMs:5000},
+      policy:{routeId:crypto.randomUUID(),model:'LTX-2.5',codeRevision:'a'.repeat(40),imageDigest:'sha256:'+'b'.repeat(64),weightsManifestSha256:'c'.repeat(64),licenseEvidenceRef:'fixture-license',
+        licenseExpiresAt:'2099-01-01T00:00:00Z',approvedBy:'ops',pipelineVersion:'v1',rateVersion:'r1',modes:['text'],maxDurationMs:10000,maxAllocatedSeconds:120,
+        minorPerGpuSecond:'1',usdMicrosPerGpuSecond:'1000',minReplicas:0,maxReplicas:1,accelerator:'a100'}});
+    const [job]=await database.insert(sharedJobs).values({...prepared.admission.scope,operation:prepared.admission.operation,idempotencyKey:prepared.admission.idempotencyKey,
+      requestSha256:prepared.admission.requestSha256,inputs:prepared.inputs,state:{status:'reconcile',attempts:1,token}}).returning();
+    await database.insert(studioVideoPlans).values({jobId:job.id,contractId:agreement.id,planSha256:prepared.planSha256,plan:prepared.plan});
+    await database.insert(sharedGpuSlots).values({accelerator:'a100',jobId:job.id,leaseToken:token});
+    const key=studioCapabilityRequestKey(projectId,'video:'+job.id+':1');
+    await database.insert(productContractUsage).values({contractId:agreement.id,requestKey:key,capability:'video-generation',reservedMinor:prepared.pricing.reserved,
+      reservedProviderCostUsdMicros:prepared.pricing.providerReserved,pricingSnapshot:prepared.pricing.price});
+    expect(await recoverStudioVideoJobs(database)).toEqual({videoFinalized:0,videoHeld:0});
+    expect(await database.select().from(sharedGpuSlots)).toHaveLength(1);
+    const [artifact]=await database.insert(privateArtifactRevisions).values({tenantId,projectId,product:'studio',idempotencyKey:studioGeneratedOutputKey(agreement.id,key),storage:'azure-blob',
+      sha256:'e'.repeat(64),byteLength:100,contentType:'video/mp4',readyAt:now}).returning();
+    const {routeId,provider,deployment,version}=prepared.pricing.price;
+    await createProductContractService(database).recordCapabilityReceipt(contract,agreement.id,key,{routeId,provider,deployment,version,providerRequestId:'fixture-terminal',
+      usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:'30'}]}},[artifact.artifactId]);
+    await database.update(privateArtifactRevisions).set({sha256:'f'.repeat(64)}).where(eq(privateArtifactRevisions.artifactId,artifact.artifactId));
+    expect(await recoverStudioVideoJobs(database)).toEqual({videoFinalized:0,videoHeld:1});
+    expect(await database.select().from(sharedGpuSlots)).toHaveLength(1);
+    await database.update(privateArtifactRevisions).set({sha256:artifact.sha256}).where(eq(privateArtifactRevisions.artifactId,artifact.artifactId));
+    expect(await recoverStudioVideoJobs(database)).toEqual({videoFinalized:1,videoHeld:0});
+    expect(await database.select().from(sharedGpuSlots)).toHaveLength(0);
+    expect((await database.select().from(sharedJobs))[0].state.status).toBe('completed');
+    expect((await database.select().from(productContractUsage))[0]).toMatchObject({status:'settled',actualMinor:30n,actualProviderCostUsdMicros:30000n});
+    expect(await recoverStudioVideoJobs(database)).toEqual({videoFinalized:0,videoHeld:0});
+  }finally{await fixture.client.close();}
+});

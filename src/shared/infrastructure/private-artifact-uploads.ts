@@ -33,11 +33,11 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 type UploadMetadata = Pick<PrivateArtifact, 'sha256' | 'byteLength' | 'contentType'>;
 
-function validUpload(key: string, metadata: UploadMetadata, maxBytes: number): boolean {
+function validUpload(scope: ArtifactScope, key: string, metadata: UploadMetadata, maxBytes: number): boolean {
   return (
     /^[a-zA-Z0-9_-]{1,128}$/.test(key) &&
     /^[a-f0-9]{64}$/.test(metadata.sha256) &&
-    allowedTypes.has(metadata.contentType) &&
+    (allowedTypes.has(metadata.contentType) || (scope.product === 'studio' && metadata.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true')) &&
     Number.isSafeInteger(metadata.byteLength) &&
     metadata.byteLength > 0 &&
     metadata.byteLength <= maxBytes
@@ -60,7 +60,7 @@ export function createPrivateArtifactUploads(input: {
   ) {
     signal.throwIfAborted();
     if (
-      !validUpload(scope.idempotencyKey, metadata, MAX_PRIVATE_MEDIA_BYTES) ||
+      !validUpload(scope, scope.idempotencyKey, metadata, MAX_PRIVATE_MEDIA_BYTES) ||
       !Number.isInteger(expiresInSeconds) ||
       expiresInSeconds < 1 ||
       expiresInSeconds > 900
@@ -99,7 +99,7 @@ export function createPrivateArtifactUploads(input: {
       signal: AbortSignal,
     ) {
       // This path buffers within a smaller ceiling than direct object uploads.
-      if (!validUpload(scope.idempotencyKey, metadata, 8_000_000)) {
+      if (!validUpload(scope, scope.idempotencyKey, metadata, 8_000_000)) {
         await body.cancel().catch(() => {});
         throw new Error('Invalid bounded private upload.');
       }

@@ -13,7 +13,7 @@ const id = z.uuid();
 const uploadInput = z.strictObject({
   contractId: id, engagementId: id, projectId: id, operationKey: id,
   byteLength: z.number().int().min(1).max(8000000), sha256: z.string().regex(/^[a-f0-9]{64}$/),
-  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac']),
+  contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac', 'video/mp4']),
 });
 export const studioUploadPrefix = (contractId: string) => CLIENT_UPLOAD_KEY_PREFIX + 'studio-' + id.parse(contractId) + '-';
 
@@ -34,6 +34,7 @@ export async function readStudioUploadUsage(database: DbRead, tenantId: string, 
 export function reserveStudioUpload(database: Database, userId: string, raw: unknown, signal: AbortSignal, now = new Date()) {
   const input = uploadInput.parse(raw);
   signal.throwIfAborted();
+  if(input.contentType==='video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED!=='true')throw new Error('Video upload unavailable.');
   return database.transaction(async (tx) => {
     const [engagement] = await tx.select().from(productEngagements)
       .where(and(eq(productEngagements.id, input.engagementId), eq(productEngagements.productKey, 'studio'))).for('update');

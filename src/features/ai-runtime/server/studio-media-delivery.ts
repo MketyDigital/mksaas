@@ -17,7 +17,7 @@ export async function deliverStudioMedia(input: {
   const artifact = await input.content.resolve(input.scope, input.artifactId, input.signal);
   if (artifact.revision.product !== 'studio' || artifact.revision.tenantId !== input.scope.tenantId ||
     artifact.revision.projectId !== input.scope.projectId || artifact.revision.artifactId !== input.artifactId ||
-    !['image/png', 'audio/wav', 'audio/mpeg'].includes(artifact.contentType)) throw new Error('Studio media unavailable.');
+    (!['image/png', 'audio/wav', 'audio/mpeg'].includes(artifact.contentType) && !(artifact.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true'))) throw new Error('Studio media unavailable.');
   const bytes = await input.content.read(artifact, MAX_PRIVATE_MEDIA_BYTES, input.signal);
   await input.authorize();
   input.signal.throwIfAborted();

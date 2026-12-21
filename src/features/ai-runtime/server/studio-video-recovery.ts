@@ -1,0 +1,60 @@
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+
+import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from '@/features/product-contracts/server/capability-accounting';
+import { createProductContractService } from '@/features/product-contracts/server/service';
+import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
+import type { Database } from '@/shared/db';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioVideoPlans } from '@/shared/db/schema';
+import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
+import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
+
+import { prepareStudioVideoPlan } from './studio-video-plan';
+
+/** A reported, locally bound output receipt is written only after the runner
+ * returned and independent review passed. Expiry or missing evidence alone
+ * cannot prove non-dispatch. Never call a provider or retry generation here. */
+export async function recoverStudioVideoJobs(database:Database,batchSize=20){
+  if(!Number.isInteger(batchSize)||batchSize<1||batchSize>100)throw new Error('Invalid Studio recovery batch.');
+  // PostgreSQL SHA256 over exactly the same JSON string as studioCapabilityRequestKey.
+  // UUIDs and integer attempt numbers cannot introduce JSON escaping.
+  const attemptKey=sql<string>`'capability:' || encode(sha256(convert_to(concat('["', ${sharedJobs.projectId}, '","video:', ${sharedJobs.id}, ':', ${sharedJobs.state}->>'attempts', '"]'), 'UTF8')), 'hex')`;
+  const rows=await database.select({job:sharedJobs,stored:studioVideoPlans,usage:productContractUsage,agreement:productContracts,engagement:productEngagements})
+    .from(studioVideoPlans).innerJoin(sharedJobs,eq(sharedJobs.id,studioVideoPlans.jobId))
+    .innerJoin(productContracts,eq(productContracts.id,studioVideoPlans.contractId))
+    .innerJoin(productEngagements,and(eq(productEngagements.id,productContracts.engagementId),eq(productEngagements.tenantId,sharedJobs.tenantId)))
+    .innerJoin(productContractUsage,and(eq(productContractUsage.contractId,productContracts.id),eq(productContractUsage.requestKey,attemptKey)))
+    .where(and(eq(sharedJobs.product,'studio'),eq(sharedJobs.operation,'studio-video-v1'),eq(productEngagements.productKey,'studio'),
+      sql`${sharedJobs.state}->>'status' = 'reconcile'`,eq(productContractUsage.capability,'video-generation'),
+      sql`${productContractUsage.status} IN ('held','settled')`,isNotNull(productContractUsage.providerReceipt),isNotNull(productContractUsage.pricingSnapshot)))
+    .orderBy(sql`${productContractUsage.recoveryAttemptedAt} NULLS FIRST`,sharedJobs.id).limit(batchSize);
+  const ledger=createProductContractService(database);
+  const jobs=createPostgresJobDelivery(database,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000});
+  let videoFinalized=0,videoHeld=0;
+  for(const {job,stored,usage,agreement,engagement} of rows){
+    await database.update(productContractUsage).set({recoveryAttemptedAt:new Date()}).where(eq(productContractUsage.id,usage.id));
+    try{
+      if(job.state.status!=='reconcile'||!job.state.token)throw new Error('No matching lease.');
+      const prepared=await prepareStudioVideoPlan(stored.plan,stored.createdAt);
+      const {plan,pricing}=prepared;
+      const key=studioCapabilityRequestKey(job.projectId,'video:'+job.id+':'+job.state.attempts);
+      if(stored.planSha256!==prepared.planSha256||job.idempotencyKey!==prepared.admission.idempotencyKey||
+        job.requestSha256!==prepared.admission.requestSha256||!job.inputs||await jobInputsDigest(jobInputsSchema.parse(job.inputs))!==job.requestSha256||
+        plan.request.scope.product!=='studio'||plan.request.scope.tenantId!==job.tenantId||plan.request.scope.projectId!==job.projectId||
+        plan.contractId!==agreement.id||plan.contract.engagementId!==engagement.id||plan.termsSha256!==agreement.termsSha256||
+        usage.requestKey!==key||JSON.stringify(normalizeCapabilityPrice(usage.pricingSnapshot).price)!==JSON.stringify(pricing.price))throw new Error('Video receipt identity mismatch.');
+      const receipt=normalizeCapabilityReceipt(usage.providerReceipt);
+      const measured=calculateCapabilityCharge(pricing.price,receipt);
+      const output=receipt.outputArtifact;
+      if(!receipt.providerRequestId||!output||output.contentType!=='video/mp4'||measured.reserved!==usage.reservedMinor||
+        measured.providerReserved!==usage.reservedProviderCostUsdMicros||measured.actual<=0n||measured.providerActual===null||measured.providerActual<=0n)throw new Error('Incomplete video receipt.');
+      const [artifact]=await database.select().from(privateArtifactRevisions).where(and(eq(privateArtifactRevisions.artifactId,output.artifactId),
+        eq(privateArtifactRevisions.tenantId,job.tenantId),eq(privateArtifactRevisions.projectId,job.projectId),eq(privateArtifactRevisions.product,'studio'),
+        eq(privateArtifactRevisions.idempotencyKey,studioGeneratedOutputKey(agreement.id,key)),isNotNull(privateArtifactRevisions.readyAt),isNull(privateArtifactRevisions.retiredAt)));
+      if(!artifact||artifact.revisionId!==output.revisionId||artifact.sha256!==output.sha256||artifact.byteLength!==output.byteLength||artifact.contentType!==output.contentType)throw new Error('Video output evidence unavailable.');
+      await ledger.settleRecordedCapability(plan.contract,agreement.id,key);
+      const finalized=await jobs.finalizeReconciledJob({product:'studio',tenantId:job.tenantId,projectId:job.projectId},job.id,job.state.token,'completed');
+      if(finalized)videoFinalized++;
+    }catch{videoHeld++;}
+  }
+  return {videoFinalized,videoHeld};
+}
