@@ -5,6 +5,8 @@ import { WorkspaceSpeechOpsPanel } from '@/features/ai-runtime/components/Worksp
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
 import { reviewSharedRuntimeAlert, saveSharedRuntimeControl, saveWorkspaceResearchQuota } from '@/features/ai-runtime/server/shared-runtime-control-operator';
+import { createStudioVideoApprovals } from '@/features/ai-runtime/server/studio-video-approvals';
+import { approveStudioVideoPolicy, setStudioVideoPolicyEnabled } from '@/features/ai-runtime/server/studio-video-operator';
 import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
 import { approveStudioLanguageRoute, setStudioLanguageRouteEnabled } from '@/features/ai-runtime/server/studio-language-operator';
 import { createStudioSpeechConnections } from '@/features/ai-runtime/server/studio-speech-connections';
@@ -155,6 +157,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
   let studioRetention = null;
   let studioRoutes = null;
   let imageRoutes = null;
+  let videoApprovals = null;
   let speechRoutes = null;
   let speechConnections = null;
   let runtimeControls = null;
@@ -202,7 +205,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
   if (isAiOperations) {
     await requirePermission(tenant, 'platform:plans');
-    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections, runtimeControls, runtimeControlHistory, researchQuotas, researchQuotaHistory] = await Promise.all([
+    [aiCommercialOverview, enterpriseAiContracts, enterpriseAiCustomerWorkspaces, sharedCapabilityCosts, studioRetention, studioRoutes, imageRoutes, speechRoutes, speechConnections, runtimeControls, runtimeControlHistory, researchQuotas, researchQuotaHistory, videoApprovals] = await Promise.all([
       withAdminTimeout(getAiCommercialControlOverview(), null),
       withAdminTimeout(listEnterpriseAiContracts(), []),
       withAdminTimeout(listEnterpriseAiCustomerWorkspaces(tenant), []),
@@ -216,6 +219,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
       withAdminTimeout(createSharedRuntimeControls(db).history(), null),
       withAdminTimeout(createWorkspaceResearchQuotas(db).list(), null),
       withAdminTimeout(createWorkspaceResearchQuotas(db).history(), null),
+      withAdminTimeout(createStudioVideoApprovals(db).list(), null),
     ]);
     sharedJobTelemetry = await withAdminTimeout(readSharedJobTelemetry(db), null);
     if (runtimeControls !== null) scopedCostAlerts = await withAdminTimeout(readScopedCostAlerts(db, runtimeControls), null);
@@ -538,6 +542,26 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
               </label>
               <p className="text-sm text-muted-foreground">Each meter requires approved minorPerUnit and providerUsdMicrosPerUnit decimal strings. Output bounds must be verified for the selected deployment and size. Do not paste credentials. No platform-wide spending stop.</p>
               <ConfirmSubmitButton confirmMessage="Approve this immutable image policy in paused state?">Approve paused image route</ConfirmSubmitButton>
+            </form>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isAiOperations ? (
+        <Card>
+          <CardHeader><CardTitle>Studio LTX agreement approvals</CardTitle><CardDescription>Paused by default. No GPU provisioning or inference action. Review exact model and image digests, license eligibility, downstream terms, acceptable-use policy, provenance, trade compliance and runtime evidence before approval.</CardDescription></CardHeader>
+          <CardContent className="space-y-3">
+            {videoApprovals === null ? <p>Approvals unavailable.</p> : videoApprovals.map(row=><div key={row.id} className="rounded border p-3 text-sm">
+              <p>Agreement {row.contractId} · project {row.projectId} · route {row.routeId}</p>
+              <p>{row.enabled ? 'Enabled' : 'Paused'} · reviewed by {row.approvedBy}</p>
+              <form action={setStudioVideoPolicyEnabled.bind(null,tenant,row.id,!row.enabled)}>
+                <ConfirmSubmitButton confirmMessage={row.enabled?'Pause this agreement video policy?':'Enable only this reviewed agreement policy? The runtime feature gate is separate.'}>{row.enabled?'Pause':'Enable'}</ConfirmSubmitButton>
+              </form>
+            </div>)}
+            <form action={approveStudioVideoPolicy.bind(null,tenant)} className="space-y-2">
+              <label className="block text-sm font-medium">Exact reviewed approval JSON<textarea name="policy" required rows={10} maxLength={12000} className="w-full rounded border bg-background p-3 font-mono text-xs"
+                placeholder={'{"contractId":"<UUID>","projectId":"<UUID>","termsSha256":"<SHA256>","policy":{"routeId":"<UUID>","model":"LTX-2.5","codeRevision":"<SHA>","imageDigest":"sha256:<SHA256>","weightsManifestSha256":"<SHA256>","licenseEvidenceRef":"<review>","licenseExpiresAt":"<ISO date>","pipelineVersion":"<version>","rateVersion":"<rate>","modes":["text"],"maxDurationMs":5000,"maxAllocatedSeconds":120,"minorPerGpuSecond":"<approved>","usdMicrosPerGpuSecond":"<approved>","minReplicas":0,"maxReplicas":1,"accelerator":"a100"},"license":{"basis":"reviewed-community-eligibility","licenseSha256":"<SHA256>","acceptableUseSha256":"<SHA256>","eligibilityEvidenceRef":"<review>","downstreamTermsEvidenceRef":"<review>","provenanceEvidenceRef":"<review>","tradeComplianceEvidenceRef":"<review>","runtimeAcceptanceEvidenceRef":"<review>"}}'}/></label>
+              <ConfirmSubmitButton confirmMessage="Record the exact reviewed evidence in paused state? This does not itself establish license rights.">Approve paused video policy</ConfirmSubmitButton>
             </form>
           </CardContent>
         </Card>

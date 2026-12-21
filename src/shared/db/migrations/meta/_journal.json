@@ -533,6 +533,13 @@
       "when": 1797667200013,
       "tag": "0075_workspace_research_quotas",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797667200014,
+      "tag": "0076_studio_video_approvals",
+      "breakpoints": true
     }
   ]
 }
