@@ -51,6 +51,7 @@ import { formatProviderUsdMicros, readScopedCostAlerts, readSharedCapabilityCost
 import { readSharedJobTelemetry } from '@/shared/infrastructure/shared-job-telemetry';
 import { createSharedRuntimeAlertReviews } from '@/shared/infrastructure/shared-runtime-alert-reviews';
 import { createSharedRuntimeControls, sharedScopedControlsEnabled } from '@/shared/infrastructure/shared-runtime-controls';
+import { WorkspaceOriginalRetentionPanel } from '@/features/projects/workspaces/ai/WorkspaceOriginalRetentionPanel';
 import { createWorkspaceResearchQuotas } from '@/features/projects/server/workspace-research-quota';
 import { requirePermission } from '@/shared/lib/permissions';
 import { getTenantBySlug } from '@/shared/lib/tenant';
@@ -423,6 +424,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
                 <label className="block text-sm">Exact research quota JSON<textarea name="policy" required maxLength={4000} rows={4} className="w-full rounded border bg-background p-2 font-mono text-xs" placeholder={'{"tenantId":"<UUID>","expectedVersion":0,"maxRequests":60,"maxBytes":32000000,"maxStoredFiles":100,"maxStoredBytes":2000000,"maxOriginalFiles":20,"maxOriginalBytes":64000000,"reason":"Approved allowance"}'}/></label>
                 <ConfirmSubmitButton confirmMessage="Change this tenant's research allowance? Usage is not reset.">Save audited research quota</ConfirmSubmitButton>
               </form>
+              {process.env.MKETY_WORKSPACE_ORIGINAL_RETENTION_ADMIN_ENABLED==='true'?<WorkspaceOriginalRetentionPanel tenant={tenant}/>:null}
               {researchQuotaHistory?.map(event=><p key={event.id} className="text-xs">{event.tenantId} · v{event.version} · {event.actor} · {event.reason}</p>)}
             </div>
             <form action={saveSharedRuntimeControl.bind(null, tenant)} className="space-y-2 rounded-xl border p-4">

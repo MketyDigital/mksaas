@@ -49,7 +49,7 @@ export function WorkspaceOriginalFilesPanel({endpoint,disabled,onSource}:{endpoi
         if(!response.ok)throw new Error('Unavailable');
         onSource((await response.json() as {source:{name:string;content:string}}).source);
       })}>Extract and attach</button>
-      <button type="button" disabled={busy||disabled} onClick={()=>{if(window.confirm('Hide this copy? Storage remains retained and counted until verified purge.'))void run(async()=>{const response=await fetch(endpoint+'?id='+encodeURIComponent(item.id),{method:'DELETE'});if(!response.ok)throw new Error('Unavailable');await load(offset);});}}>Hide</button>
+      <button type="button" disabled={busy||disabled} onClick={()=>{if(window.confirm('Hide this copy and request retention review? Storage remains retained and counted until independently verified physical purge. Chat extracts are separate.'))void run(async()=>{const response=await fetch(endpoint+'?id='+encodeURIComponent(item.id),{method:'DELETE'});if(!response.ok)throw new Error('Unavailable');await load(offset);});}}>Hide</button>
     </div>)}
     {offset>0?<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>load(Math.max(0,offset-50)))}>Previous</button>:null}
     {next!==null?<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>load(next))}>Next</button>:null}

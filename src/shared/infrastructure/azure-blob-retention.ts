@@ -6,12 +6,12 @@ import { readPrivateObject } from './read-private-object';
  * A lost/ambiguous response or 404 is never accepted as successful deletion.
  */
 export function createAzureBlobRetention(config: {
-  account: string; container: string; getStorageToken(signal: AbortSignal): Promise<string>; fetcher?: typeof fetch;
+  account: string; container: string; product?: 'studio' | 'ai-workspace'; getStorageToken(signal: AbortSignal): Promise<string>; fetcher?: typeof fetch;
 }) {
   if (!/^[a-z0-9]{3,24}$/.test(config.account) ||
     !/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9]$/.test(config.container)) throw new Error('Invalid retention store.');
   return async (artifact: PrivateArtifact, review: { account: string; container: string }, signal: AbortSignal) => {
-    if (artifact.revision.product !== 'studio' || artifact.storage !== 'azure-blob' ||
+    if (artifact.revision.product !== (config.product ?? 'studio') || artifact.storage !== 'azure-blob' ||
       review.account !== config.account || review.container !== config.container ||
       artifact.byteLength < 1 || artifact.byteLength > MAX_PRIVATE_MEDIA_BYTES) throw new Error('Retention location or scope mismatch.');
     const url = `https://${config.account}.blob.core.windows.net/${config.container}/${privateArtifactKey(artifact.revision)}`;

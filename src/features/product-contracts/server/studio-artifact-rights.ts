@@ -10,6 +10,7 @@ import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from './capability-accounting';
 import type { ContractScope } from './service';
 import { isStudioGeneratedCapability, STUDIO_GENERATED_OUTPUT_PREFIX, studioGeneratedRequestKey } from './studio-capability-keys';
+import { studioUploadPrefix } from './studio-upload-admission';
 import { productTerms } from './terms';
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -27,7 +28,7 @@ const approval = target.extend({
 function artifactScope(scope: ArtifactScope, artifactId: string) {
   return and(eq(privateArtifactRevisions.artifactId, artifactId),
     eq(privateArtifactRevisions.tenantId, scope.tenantId), eq(privateArtifactRevisions.projectId, scope.projectId),
-    eq(privateArtifactRevisions.product, 'studio'), isNotNull(privateArtifactRevisions.readyAt));
+    eq(privateArtifactRevisions.product, 'studio'), isNotNull(privateArtifactRevisions.readyAt), isNull(privateArtifactRevisions.retiredAt));
 }
 
 type RightsUse = { scope: ArtifactScope; artifactId: string; contractId: string; capability: string; termsSha256: string };
@@ -69,6 +70,9 @@ export function createStudioArtifactRightsService(database: Database) {
           .where(artifactScope(scope, input.artifactId)).for('update');
         if (!artifact || artifact.revisionId !== input.revisionId || artifact.sha256 !== input.sha256) {
           throw new Error('Studio artifact revision unavailable.');
+        }
+        if (artifact.idempotencyKey.startsWith('client-upload:studio-') && !artifact.idempotencyKey.startsWith(studioUploadPrefix(row.contract.id))) {
+          throw new Error('Uploaded artifact agreement unavailable.');
         }
         // Generation does not itself confer rights. New generated artifacts
         // require a matching settled output receipt before any Ops grant.

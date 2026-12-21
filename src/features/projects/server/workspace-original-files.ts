@@ -36,7 +36,7 @@ export function createWorkspaceOriginalFiles(database:Database,rawScope:Scope){
             prior.artifact.sha256!==input.sha256||prior.artifact.byteLength!==input.byteLength||prior.artifact.contentType!==mimeType||prior.artifact.storage!=='azure-blob')throw new Error('Original file operation conflict.');
         }else{
           const [usage]=await tx.select({count:sql<string>`count(*)::text`,bytes:sql<string>`coalesce(sum(${revisions.byteLength}),0)::text`}).from(revisions)
-            .where(and(eq(revisions.tenantId,scope.tenantId),eq(revisions.product,'ai-workspace'),like(revisions.idempotencyKey,prefix+'%'),isNull(revisions.storageDeleteAcceptedAt)));
+            .where(and(eq(revisions.tenantId,scope.tenantId),eq(revisions.product,'ai-workspace'),like(revisions.idempotencyKey,prefix+'%'),sql`(${revisions.storageDeleteAcceptedAt} IS NULL OR ${revisions.retirementReview}->>'purgeVerifiedAt' IS NULL)`));
           if(BigInt(usage.count)+1n>BigInt(row.maxOriginalFiles)||BigInt(usage.bytes)+BigInt(input.byteLength)>BigInt(row.maxOriginalBytes))throw new Error('Original storage allowance reached.');
         }
         const artifact=await createPostgresArtifactIndex(tx).reserveOutput({...artifactScope,idempotencyKey:key},

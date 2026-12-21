@@ -1,12 +1,14 @@
 /** @jest-environment node */
-import { privateArtifactRevisions, tenants, workspaceOriginalFiles, workspaceResearchQuotaEvents, workspaceResearchQuotas } from '@/shared/db/schema';
+import { privateArtifactRevisions, sharedJobs, tenants, workspaceOriginalFiles, workspaceResearchQuotaEvents, workspaceResearchQuotas } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
+import { createWorkspaceOriginalRetention } from './workspace-original-retention';
 import { createWorkspaceOriginalFiles } from './workspace-original-files';
 import { createWorkspaceResearchQuotas } from './workspace-research-quota';
 
 it('reserves original storage once, isolates owners and counts pending and hidden storage',async()=>{
   const fixture=await enterprisePostgres([privateArtifactRevisions,tenants,workspaceOriginalFiles,workspaceResearchQuotaEvents,workspaceResearchQuotas]);
+  const prior=process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_ENABLED;
   try{
     const {database}=fixture;
     const [tenant]=await database.insert(tenants).values({name:'Fixture',slug:'fixture'}).returning();
@@ -27,6 +29,29 @@ it('reserves original storage once, isolates owners and counts pending and hidde
     expect(await library.hide(first.id)).toBe(true);
     expect(await library.find(first.id)).toBeNull();
     await expect(library.reserve({...input,operationKey:crypto.randomUUID()},signal)).rejects.toThrow('allowance');
-    expect(await database.select().from(privateArtifactRevisions)).toHaveLength(1);
-  }finally{await fixture.client.close();}
+    const [revision]=await database.select().from(privateArtifactRevisions);
+    const identity={tenantId:tenant.id,projectId:scope.projectId,artifactId:first.id,revisionId:revision.revisionId,sha256:revision.sha256};
+    const review={...identity,account:'fixtureaccount',container:'private-originals',evidenceRef:'reviewed',legalAndDependencyReviewComplete:true};
+    const retention=createWorkspaceOriginalRetention(database);
+    const later=new Date(Date.now()+901000),after=new Date(later.getTime()+901000);
+    await expect(retention.retire(review,'reviewer')).rejects.toThrow('unavailable');
+    await retention.retire(review,'reviewer',later);
+    const remove=jest.fn().mockResolvedValue(undefined);
+    delete process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_ENABLED;
+    await expect(retention.deleteExact(identity,'second',remove,after)).rejects.toThrow('unavailable');
+    process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_ENABLED='true';
+    await expect(retention.deleteExact(identity,'reviewer',remove,after)).rejects.toThrow('unavailable');
+    expect(remove).not.toHaveBeenCalled();
+    await retention.deleteExact(identity,'second',remove,after);
+    expect(remove).toHaveBeenCalledTimes(1);
+    await expect(library.reserve({...input,operationKey:crypto.randomUUID()},signal)).rejects.toThrow('allowance');
+    const confirm={...identity,purgeEvidenceRef:'independent-review',physicalPurgeAndBackupReviewComplete:true};
+    await expect(retention.confirmPurge(confirm,'second',after)).rejects.toThrow('unavailable');
+    await retention.confirmPurge(confirm,'third',after);
+    expect(await library.reserve({...input,operationKey:crypto.randomUUID()},signal)).toBeTruthy();
+    expect(await database.select().from(privateArtifactRevisions)).toHaveLength(2);
+  }finally{
+    if(prior===undefined)delete process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_ENABLED;else process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_ENABLED=prior;
+    await fixture.client.close();
+  }
 });
