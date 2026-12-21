@@ -264,7 +264,7 @@ def main():
         require(digest(controller) == approved["controllerSha256"], "Controller changed")
         # No shell, no inherited bearer secret, no controller installed by this package.
         subprocess.run([str(controller), str(work)], check=True, timeout=seconds + 20, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"})
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", **{key: os.environ[key] for key in ("IDENTITY_ENDPOINT", "IDENTITY_HEADER") if key in os.environ}})
 
     # Single instance on persistent storage. Never run overlapping revisions;
     # an unknown record blocks every new allocation until external reconciliation.

@@ -76,5 +76,5 @@ jobs:
       - name: Run CPU-only runner contract fixtures (no model dependencies or weights)
         run: |
           cd ops/studio-ltx
-          python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py
+          python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py
           sh -n build.sh

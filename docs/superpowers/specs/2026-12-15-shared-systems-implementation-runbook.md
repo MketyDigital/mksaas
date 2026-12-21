@@ -578,3 +578,7 @@ Add read-only customer reservation estimate from current enabled exact agreement
 ### P3.02 independent reviewer gateway — 2026-12-21
 
 Exact e566469 passed main CI (all seven jobs), all four portable jobs, migration, SDK/foundation/core/Vinext/provider/host; candidate still running and Content DB cancelled at inspection. Implement distinct disabled CPU reviewer gateway with exact packet/output/source identity, independent ffprobe structural checks and mandatory separately approved evaluator verdict; no default safety/provenance or fidelity pass. Add offline negative/tampering tests. Actual approved evaluator and its evidence, GPU resource controller, approved images/weights/license, live allocation and review receipts remain acceptance obligations. No deployment or provider work initiated manually.
+
+### P3.02 Azure manual Job controller candidate — 2026-12-21
+
+Verified documented ARM API 2026-07-01 start/list/get/stop. Add dedicated controller candidate: reviewed resource/spec identity, manual one-replica no-retry job, immutable dispatch marker, exact start-once execution and stop-on-deadline, no resource creation or arbitrary URL, independent actual allocation receipt and confirmed termination. 202/ambiguous start intentionally remains unknown; no automatic redispatch. CPU-only fixtures for busy, changed, timeout and missing meter. Actual meter reader, job config and async reconciliation, license, approved dependency/weight image and live P6 receipts remain open. No cloud calls or deployment performed manually.
