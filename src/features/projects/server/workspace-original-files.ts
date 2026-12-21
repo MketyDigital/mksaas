@@ -1,9 +1,9 @@
 import { and, desc, eq, isNull, like, sql } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions as revisions, workspaceOriginalFiles as files } from '@/shared/db/schema';
+import { workspaceOriginalFiles as files, privateArtifactRevisions as revisions } from '@/shared/db/schema';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 
 import { lockWorkspaceResearchQuota } from './workspace-research-quota';

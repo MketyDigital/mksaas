@@ -1,7 +1,7 @@
 import type { Database } from '@/shared/db';
 import { createAzureBlobArtifactContent } from '@/shared/infrastructure/azure-blob-artifact-content';
-import { createPrivateArtifactContent } from '@/shared/infrastructure/private-artifact-content';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
+import { createPrivateArtifactContent } from '@/shared/infrastructure/private-artifact-content';
 
 /** Separate server-owned identity; no Studio identity fallback or public URLs. */
 export function createWorkspaceOriginalStorage(database:Database,fetcher:typeof fetch=fetch){

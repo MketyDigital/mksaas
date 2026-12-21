@@ -4,10 +4,10 @@ import { type ChangeEvent, useRef, useState } from 'react';
 
 import { ChatMessageRenderer } from '@/features/assistant/components/ChatMessageRenderer';
 
-import { WorkspaceOriginalFilesPanel } from './WorkspaceOriginalFilesPanel';
-import { WorkspaceGithubPanel } from './WorkspaceGithubPanel';
-import { WorkspaceVoiceControls } from './WorkspaceVoiceControls';
 import { readMeteredChatStream } from './read-metered-chat-stream';
+import { WorkspaceGithubPanel } from './WorkspaceGithubPanel';
+import { WorkspaceOriginalFilesPanel } from './WorkspaceOriginalFilesPanel';
+import { WorkspaceVoiceControls } from './WorkspaceVoiceControls';
 
 type Conversation = { id: string; title: string };
 type Source = { name: string; content: string };

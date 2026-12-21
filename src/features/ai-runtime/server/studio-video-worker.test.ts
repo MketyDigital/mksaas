@@ -49,6 +49,12 @@ it('does not dispatch when disabled or a hold already exists',async()=>{
   expect(duplicate.settle).toHaveBeenCalledWith(uuid,'lease','unknown');
 });
 it('releases only before dispatch and retains ambiguous provider work',async()=>{
+  const revoked=await fixture();
+  revoked.authorize.mockRejectedValue(new Error('Approval revoked'));
+  await revoked.run();
+  expect(revoked.ledger.reserve).not.toHaveBeenCalled();
+  expect(revoked.generate).not.toHaveBeenCalled();
+  expect(revoked.settle).toHaveBeenCalledWith(uuid,'lease','not-dispatched');
   const expired=await fixture();
   expired.currentLease.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
   await expired.run();
