@@ -1,0 +1,276 @@
+"""Durable first-party LTX launcher boundary; no default GPU backend.
+
+The independently reviewed controller executable must launch the pinned runner,
+measure actual allocation including startup/cooldown, and prove termination.
+Never infer allocated GPU time from runner elapsed time.
+"""
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import threading
+from contextlib import closing
+from email import policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
+
+from runner import CODE_REVISION, MAX_BYTES, SOURCE_TYPES, digest, frame_count, json_file, require, validate_request
+
+ATTEMPT = re.compile(r"capability:[a-f0-9]{64}\Z")
+HASH = re.compile(r"[a-f0-9]{64}\Z")
+IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
+REF = re.compile(r"[A-Za-z0-9._:-]{1,160}\Z")
+MAX_BODY = MAX_BYTES + 65_536
+FIELDS = {"model", "codeRevision", "weightsManifestSha256", "imageDigest", "pipelineVersion", "mode", "prompt", "durationMs",
+          "aspectRatio", "maxAllocatedSeconds", "attemptKey", "source"}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def decode_packet(payload, source, approved):
+    require(0 < len(payload) <= 24_000, "Invalid request size")
+    packet = json.loads(payload)
+    require(isinstance(packet, dict) and set(packet) == FIELDS, "Invalid packet")
+    for key in ("imageDigest", "codeRevision", "weightsManifestSha256", "pipelineVersion"):
+        require(packet[key] == approved[key], "Unapproved runtime identity")
+    require(packet["mode"] in approved["modes"], "Unapproved mode")
+    require(type(packet["maxAllocatedSeconds"]) is int and 1 <= packet["maxAllocatedSeconds"] <= approved["maxAllocatedSeconds"], "Invalid allocation bound")
+    runner = {key: value for key, value in packet.items() if key not in {"imageDigest", "pipelineVersion", "maxAllocatedSeconds"}}
+    runner["maxExecutionSeconds"] = packet["maxAllocatedSeconds"]
+    validate_request(runner)
+    frame_count(packet["durationMs"])
+    if packet["source"] is None:
+        require(source is None, "Unexpected source")
+    else:
+        require(source is not None and 0 < len(source) <= MAX_BYTES and sha(source) == packet["source"]["sha256"], "Source digest mismatch")
+    return packet, runner
+
+
+def atomic_json(path, value):
+    temporary = path.with_suffix(".new")
+    with temporary.open("x", encoding="utf-8") as output:
+        json.dump(value, output, separators=(",", ":"))
+        output.flush()
+        os.fsync(output.fileno())
+    temporary.replace(path)
+
+
+class Journal:
+    def __init__(self, directory, approved, controller):
+        self.root = Path(directory).resolve()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.approved = approved
+        self.controller = controller
+        self.path = self.root / "attempts.sqlite"
+        with closing(self.connect()) as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS attempts(
+                  key TEXT PRIMARY KEY, digest TEXT NOT NULL, status TEXT NOT NULL,
+                  evidence TEXT, CHECK(status IN ('accepted','running','completed','unknown'))
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS one_active ON attempts((1))
+                  WHERE status IN ('accepted','running','unknown');
+            """)
+            # Crash recovery is conservative. Do not infer remote termination or
+            # replay a previous request from a process restart.
+            db.execute("UPDATE attempts SET status='unknown' WHERE status IN ('accepted','running')")
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def status(self, key):
+        require(ATTEMPT.fullmatch(key), "Invalid attempt key")
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT digest,status,evidence FROM attempts WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return None
+        result = {"attemptKey": key, "requestSha256": row[0], "status": row[1]}
+        if row[1] == "completed":
+            result["evidence"] = json.loads(row[2])
+        return result
+
+    def submit(self, payload, source, expected):
+        require(HASH.fullmatch(expected) and hmac.compare_digest(sha(payload), expected), "Request digest mismatch")
+        packet, runner = decode_packet(payload, source, self.approved)
+        key = packet["attemptKey"]
+        work = self.root / key.split(":")[1]
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
+            if prior:
+                db.execute("COMMIT")
+                require(prior[0] == expected and prior[1] != "unknown", "Attempt conflict or unknown")
+                return {"attemptKey": key, "requestSha256": expected, "status": prior[1]}, False
+            require(not db.execute("SELECT 1 FROM attempts WHERE status IN ('accepted','running','unknown') LIMIT 1").fetchone(), "Allocation slot unavailable")
+            # Only exact new attempts receive a private work directory. An
+            # orphan directory after a crash is never reused.
+            work.mkdir(mode=0o700)
+            atomic_json(work / "request.json", runner)
+            atomic_json(work / "allocation.json", {key: packet[key] for key in ("imageDigest", "pipelineVersion", "maxAllocatedSeconds", "attemptKey")})
+            if source is not None:
+                extension = SOURCE_TYPES[packet["mode"]][packet["source"]["contentType"]]
+                with (work / ("source." + extension)).open("xb") as file:
+                    file.write(source)
+                    file.flush()
+                    os.fsync(file.fileno())
+            db.execute("INSERT INTO attempts(key,digest,status) VALUES(?,?,'accepted')", (key, expected))
+            db.execute("COMMIT")
+        return {"attemptKey": key, "requestSha256": expected, "status": "accepted"}, True
+
+    def run(self, key):
+        work = self.root / key.split(":")[1]
+        with closing(self.connect()) as db:
+            if db.execute("UPDATE attempts SET status='running' WHERE key=? AND status='accepted'", (key,)).rowcount != 1:
+                return
+        try:
+            request = json_file(work / "request.json", 24_000)
+            allocation = json_file(work / "allocation.json", 4000)
+            self.controller(work, allocation["maxAllocatedSeconds"])
+            # The controller writes actual allocation and termination evidence.
+            # It is separately trusted and must not be the GPU runner itself.
+            measured = json_file(work / "controller-receipt.json", 8000)
+            result = json_file(work / "result.json", 8000)
+            output = work / "output.mp4"
+            require(output.is_file() and not output.is_symlink() and 12 <= output.stat().st_size <= MAX_BYTES, "Output unavailable")
+            output_hash = digest(output)
+            require(result["attemptKey"] == key and result["codeRevision"] == request["codeRevision"] and
+                    result["weightsManifestSha256"] == request["weightsManifestSha256"] and result["outputSha256"] == output_hash, "Runner identity mismatch")
+            require(type(result["durationMs"]) is int and abs(result["durationMs"] - request["durationMs"]) <= 50, "Output duration mismatch")
+            require(set(measured) == {"attemptKey", "imageDigest", "providerRequestId", "allocatedSeconds", "allocationTerminated", "provenanceRef", "outputSha256"}, "Incomplete allocation receipt")
+            require(measured["attemptKey"] == key and measured["imageDigest"] == allocation["imageDigest"] and
+                    measured["allocationTerminated"] is True and measured["outputSha256"] == output_hash and
+                    type(measured["allocatedSeconds"]) is int and 1 <= measured["allocatedSeconds"] <= allocation["maxAllocatedSeconds"], "Allocation evidence unavailable")
+            for field in ("providerRequestId", "provenanceRef"):
+                require(isinstance(measured[field], str) and 0 < len(measured[field]) <= 200, "Invalid receipt evidence")
+            with output.open("rb") as file:
+                require(file.read(12)[4:8] == b"ftyp", "Invalid output")
+            evidence = {field: measured[field] for field in ("imageDigest", "providerRequestId", "allocatedSeconds", "provenanceRef", "outputSha256")}
+            evidence.update(codeRevision=result["codeRevision"], weightsManifestSha256=result["weightsManifestSha256"],
+                            pipelineVersion=allocation["pipelineVersion"], durationMs=result["durationMs"])
+            with closing(self.connect()) as db:
+                db.execute("UPDATE attempts SET status='completed',evidence=? WHERE key=? AND status='running'", (json.dumps(evidence), key))
+        except Exception:
+            with closing(self.connect()) as db:
+                db.execute("UPDATE attempts SET status='unknown' WHERE key=? AND status='running'", (key,))
+
+    def output(self, key):
+        state = self.status(key)
+        require(state is not None and state["status"] == "completed", "Output unavailable")
+        path = self.root / key.split(":")[1] / "output.mp4"
+        require(path.is_file() and not path.is_symlink() and 12 <= path.stat().st_size <= MAX_BYTES, "Output unavailable")
+        content = path.read_bytes()
+        require(sha(content) == state["evidence"]["outputSha256"], "Output changed")
+        return content
+
+
+def multipart(content_type, body):
+    require(len(content_type) <= 200 and content_type.startswith("multipart/form-data;") and "\r" not in content_type and "\n" not in content_type, "Invalid multipart")
+    message = BytesParser(policy=policy.default).parsebytes(("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode() + body)
+    require(message.is_multipart(), "Invalid multipart")
+    parts = {}
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        require(name in {"request", "source"} and name not in parts and not part.is_multipart() and not part.get("content-transfer-encoding"), "Invalid multipart part")
+        parts[name] = part.get_payload(decode=True)
+    require("request" in parts and isinstance(parts["request"], bytes), "Missing request")
+    return parts["request"], parts.get("source")
+
+
+def handler(journal, secret):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _format, *_args):
+            pass
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(15)
+
+        def send(self, status, value, content_type="application/json"):
+            data = value if isinstance(value, bytes) else json.dumps(value, separators=(",", ":")).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def authorized(self):
+            return hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + secret).encode())
+
+        def do_POST(self):
+            if not self.authorized() or self.path != "/v1/attempts":
+                self.send(404, {"error": "Unavailable"})
+                return
+            try:
+                require(not self.headers.get("Transfer-Encoding"), "Chunked input unavailable")
+                size = int(self.headers.get("Content-Length", "0"))
+                require(0 < size <= MAX_BODY, "Invalid body size")
+                body = self.rfile.read(size)
+                require(len(body) == size, "Incomplete body")
+                payload, source = multipart(self.headers.get("Content-Type", ""), body)
+                response, created = journal.submit(payload, source, self.headers.get("x-mkety-request-sha256", ""))
+                if created:
+                    threading.Thread(target=journal.run, args=(response["attemptKey"],), daemon=True).start()
+                self.send(202, response)
+            except Exception:
+                self.send(422, {"error": "Attempt unavailable"})
+
+        def do_GET(self):
+            if not self.authorized():
+                self.send(404, {"error": "Unavailable"})
+                return
+            try:
+                path = unquote(self.path)
+                match = re.fullmatch(r"/v1/attempts/(capability:[a-f0-9]{64})(/output)?", path)
+                require(match is not None, "Invalid path")
+                key = match.group(1)
+                if match.group(2):
+                    self.send(200, journal.output(key), "video/mp4")
+                else:
+                    result = journal.status(key)
+                    require(result is not None, "Missing attempt")
+                    self.send(200, result)
+            except Exception:
+                self.send(404, {"error": "Unavailable"})
+
+    return Handler
+
+
+def main():
+    require(os.environ.get("MKETY_LTX_LAUNCHER_ENABLED") == "true", "Launcher disabled")
+    secret = os.environ["MKETY_LTX_LAUNCHER_SECRET"]
+    require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret), "Invalid secret")
+    approved = json_file(Path("/config/approved.json"), 8000)
+    require(set(approved) == {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "controllerSha256"}, "Invalid approval")
+    require(IMAGE.fullmatch(approved["imageDigest"]) and HASH.fullmatch(approved["weightsManifestSha256"]) and
+            approved["codeRevision"] == CODE_REVISION and REF.fullmatch(approved["pipelineVersion"]) and
+            type(approved["maxAllocatedSeconds"]) is int and 1 <= approved["maxAllocatedSeconds"] <= 480 and
+            isinstance(approved["modes"], list) and 0 < len(approved["modes"]) <= 4 and all(m in {"text","image","audio","video"} for m in approved["modes"]), "Invalid approval")
+    controller = Path("/config/approved-controller")
+    require(controller.is_file() and not controller.is_symlink() and digest(controller) == approved["controllerSha256"], "Controller not approved")
+
+    def execute(work, seconds):
+        require(digest(controller) == approved["controllerSha256"], "Controller changed")
+        # No shell, no inherited bearer secret, no controller installed by this package.
+        subprocess.run([str(controller), str(work)], check=True, timeout=seconds + 20, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"})
+
+    # Single instance on persistent storage. Never run overlapping revisions;
+    # an unknown record blocks every new allocation until external reconciliation.
+    journal = Journal("/attempts", approved, execute)
+    ThreadingHTTPServer(("0.0.0.0", 8080), handler(journal, secret)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

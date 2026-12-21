@@ -558,3 +558,7 @@ Exact 330b2bf passed full CI and portable package/rollback, migration, core/foun
 ### P3.02 authenticated launcher and independent review protocol — 2026-12-21
 
 First-party HTTPS submit-once/poll exact attempt transport; immutable approved image/model/rate execution identity, bounded checksum-verified source and output, actual allocated-second receipt only, separate reviewer origin/credential and exact output/request digest. No provider URLs, fallback or repeated submit on uncertainty. Mock fixtures cover lost response, mismatched receipt and tampered bytes. Worker review now receives pinned source descriptor for independent fidelity. No live registration; trusted launcher implementation, dependency/weight image and actual independent review service remain outstanding. No provider calls.
+
+### P3.02 durable launcher candidate — 2026-12-21
+
+Add disabled authenticated HTTP launcher with persistent attempt journal, single active/uncertain allocation, atomic duplicate protection, bounded source multipart and verified terminal controller/output evidence. Restart never replays; unknown blocks new allocation. No default GPU backend, no mocked production meter. Dedicated resource controller, approved executable/base/weights, separate safety/provenance service and live scale-zero/receipt acceptance still P6.00. CPU-only journal tests added. No external resources or dispatch.
