@@ -1,5 +1,12 @@
+import { createStudioVideoWorkerRegistration } from '@/features/ai-runtime/server/studio-video-registration';
+import { db } from '@/shared/db/cloudflare';
+import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
+
 import { startSharedJobFunctions } from './start';
 
 if (process.env.MKETY_SHARED_JOB_FUNCTIONS_ENABLED === 'true') {
-  startSharedJobFunctions(new Map());
+  const handlers=new Map<string,JobHandlerRegistration>();
+  const video=createStudioVideoWorkerRegistration(db);
+  if(video)handlers.set(...video);
+  startSharedJobFunctions(handlers);
 }
