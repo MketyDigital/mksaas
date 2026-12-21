@@ -458,3 +458,22 @@ test("broadcast reuse creates a new schedule; active deletion is limited to safe
  assert.equal((await request([original.id],"DELETE",{confirmed:true})).status,200);
  db.close();
 });
+
+test("awaiting proof remains eligible for conversion messages but submitted proof does not",async()=>{
+ for(const state of ["awaiting_evidence","capturing","evidence_ready","review","rejected","expired","cancelled"]){
+  const {db,adapter}=await fixture(),calls=[];
+  db.exec("INSERT INTO conversations VALUES ('conv','c','a','telegram','456',NULL); INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) VALUES ('method','c','a','g','partner_signup','New account','Send screenshot',1,0,1); UPDATE growth_contacts SET vip_membership='not_member',vip_membership_at=1000; UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1;");
+  db.prepare("INSERT INTO growth_vip_applications(id,customer_id,assistant_id,campaign_id,contact_id,method_id,conversation_id,status,created_at,updated_at,expires_at) VALUES ('app','c','a','g','ct','method','conv',?,1,1,2592000)").run(state);
+  assert.equal(await enrollGrowthContact(adapter,scope,"welcome",1,1000),true);
+  db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('nonvip','c','a','g','content','non_vip',1000,'scheduled',1),('all','c','a','g','content','all',1000,'scheduled',1)");
+  const deps={now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:9}}}};
+  await processGrowthDeliveries(adapter,deps);
+  const pending=["capturing","evidence_ready","review"].includes(state);
+  assert.equal(calls.filter(x=>x[0]==="sendMessage").length,pending?1:3,state);
+  const deliveries=db.prepare("SELECT audience,status,last_error FROM growth_deliveries ORDER BY audience").all();
+  assert.equal(deliveries.length,3,state);
+  assert.equal(deliveries.find(x=>x.audience==="all").status,"sent",state);
+  assert.ok(deliveries.filter(x=>x.audience==="non_vip").every(x=>pending?x.status==="suppressed"&&x.last_error==="vip_verification_pending":x.status==="sent"),state);
+  db.close();
+ }
+});

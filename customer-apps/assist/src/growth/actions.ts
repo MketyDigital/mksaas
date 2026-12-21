@@ -20,7 +20,7 @@ export async function withdrawGrowthConsent(db:D1Database,customerId:string,assi
  return Number(result.meta.changes||0)>0;
 }
 const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.general_invite_url,g.admin_chat_url,g.name AS campaign_name,
- s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.reachability,ct.private_chat_id,ct.consent_state
+ s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.first_name,ct.reachability,ct.private_chat_id,ct.consent_state
  FROM growth_actions ga
  JOIN growth_campaigns g ON g.id=ga.campaign_id AND g.customer_id=ga.customer_id AND g.assistant_id=ga.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
@@ -33,7 +33,7 @@ const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.general_in
  WHERE ga.customer_id=? AND ga.assistant_id=?`;
 
 async function findAction(db:D1Database,customerId:string,assistantId:string,userId:string,key:string|null,label:string|null){
- const filter=key?" AND ga.action_key=?":" AND ga.label=? AND ct.id IS NOT NULL AND s.welcome_mode='reply' AND EXISTS(SELECT 1 FROM json_each(s.welcome_action_keys_json) WHERE value=ga.action_key)";
+ const filter=key?" AND ga.action_key=?":" AND ga.label=? AND ct.id IS NOT NULL AND s.welcome_mode='reply' AND (EXISTS(SELECT 1 FROM json_each(s.welcome_action_keys_json) WHERE value=ga.action_key) OR (ga.kind='vip' AND (ga.action_key LIKE 'tplyes_%' OR ga.action_key LIKE 'tplno_%') AND EXISTS(SELECT 1 FROM growth_actions parent JOIN json_each(parent.config_json,'$.actionKeys') child ON child.value=ga.action_key WHERE parent.customer_id=ga.customer_id AND parent.assistant_id=ga.assistant_id AND parent.campaign_id=ga.campaign_id AND parent.kind='menu' AND parent.action_key LIKE 'tplvip_%' AND EXISTS(SELECT 1 FROM json_each(s.welcome_action_keys_json) WHERE value=parent.action_key))))";
  const rows=await db.prepare(FIND_ACTION+filter+" LIMIT 2").bind(userId,customerId,assistantId,key??label).all<any>();
  return rows.results?.length===1?rows.results[0]:null;
 }
@@ -67,7 +67,7 @@ export async function observeGrowthPrivateMessage(db:D1Database,customerId:strin
  if(message?.chat?.type!=="private"||message?.from?.is_bot||message.business_connection_id||
     !validId(message.from?.id)||!validId(message.chat.id)||!Number.isSafeInteger(message.date)||!Number.isSafeInteger(Number(updateId)))return false;
  const at=Number(message.date),event=Number(updateId),userId=String(message.from.id),chatId=String(message.chat.id),timestamp=now();
- const result=await db.prepare(`UPDATE growth_contacts SET private_chat_id=?,reachability='eligible',last_private_inbound_at=?,reachability_at=?,reachability_event_id=?,updated_at=?,
+ const result=await db.prepare(`UPDATE growth_contacts SET private_chat_id=?,reachability='eligible',last_private_inbound_at=?,reachability_at=?,reachability_event_id=?,updated_at=?,first_name=COALESCE(NULLIF(?,''),first_name),
  consent_state=CASE WHEN ?=1 THEN 'withdrawn' ELSE consent_state END,
  consent_at=CASE WHEN ?=1 THEN ? ELSE consent_at END,
  consent_source=CASE WHEN ?=1 THEN 'telegram_opt_out' ELSE consent_source END
@@ -76,7 +76,7 @@ export async function observeGrowthPrivateMessage(db:D1Database,customerId:strin
  AND campaign_id IN (SELECT g.id FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
  WHERE g.customer_id=? AND g.assistant_id=? AND g.status IN ('active','paused') AND s.verified_at IS NOT NULL)`)
- .bind(chatId,at,at,event,timestamp,optOut?1:0,optOut?1:0,at,optOut?1:0,customerId,assistantId,userId,at,at,event,customerId,assistantId).run();
+ .bind(chatId,at,at,event,timestamp,String(message.from.first_name??'').slice(0,120),optOut?1:0,optOut?1:0,at,optOut?1:0,customerId,assistantId,userId,at,at,event,customerId,assistantId).run();
  return Number(result.meta.changes||0)>0;
 }
 
@@ -120,17 +120,37 @@ async function finish(db:D1Database,row:any,id:string,status:string){
   .bind(status,now(),id,row.customer_id,row.assistant_id).run();
 }
 
+export async function ensureVipTemplateCommands(row:any,chatId:string,deps:Deps){
+ if(!isVipTemplateWelcome(row))return;
+ const call=deps.call??growthTelegramCall;
+    // Chat-scoped commands leave other users and other campaigns' menus untouched.
+    try{
+     const scope={type:"chat",chat_id:Number(chatId)},commands=[{command:"proof",description:"Submit Verification Proof"}];
+     if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));commands.push({command:"admin",description:"Contact Admin"})}catch{}}
+     const scoped=await call(deps.token,"getMyCommands",{scope});
+     const defaults=scoped.ok&&Array.isArray(scoped.result)&&scoped.result.length?scoped:await call(deps.token,"getMyCommands",{});
+     if(defaults.ok&&Array.isArray(defaults.result)){
+      const retained=defaults.result.filter((x:any)=>x?.command!=="proof"&&x?.command!=="admin");
+      const desired=[...commands,...retained];if(desired.length<=100&&JSON.stringify(scoped.result)!==JSON.stringify(desired))await call(deps.token,"setMyCommands",{scope,commands:desired});
+     }
+    }catch{}
+
+}
+
 async function execute(db:D1Database,row:any,chatId:string,userId:string,updateId:string,deps:Deps):Promise<boolean>{
  if(!row.contact_id||!await growthEnabled(db,row.customer_id,row.assistant_id))return false;
- if(deps.canInteract&&!await deps.canInteract(userId,chatId))return false;
+ if(deps.canInteract&&!await deps.canInteract(userId,chatId))return true;
  if(!["content","url","ai","human","sequence","vip","menu"].includes(row.kind))return false;
  const claimed=await claim(db,row,row.contact_id,updateId);if(!claimed)return true;
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
  try{
+  if(String(row.action_key).startsWith('tpl'))await ensureVipTemplateCommands(row,chatId,deps);
   if(row.kind==="vip"){
    const handled=await deps.onVip?.(row,String(config.methodId??""),chatId,userId);
-   await finish(db,row,claimed,handled?"handled":"failed");return Boolean(handled);
+   await finish(db,row,claimed,handled?"handled":"failed");
+   if(!handled)await call(deps.token,"sendMessage",{chat_id:chatId,text:"VIP verification is unavailable right now. Please try again or contact our team."});
+   return true;
   }
   if(row.kind==="human"){
    const handled=await deps.onHuman?.(chatId,userId);
@@ -143,17 +163,6 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const list=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
    const options=keys.map(key=>({key,label:String(list.results?.find(x=>x.action_key===key)?.label||"")}));
    if(options.every(x=>x.label))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:growthActionMarkup("reply",row.verified_bot_username,options)});
-    // Chat-scoped commands leave other users and other campaigns' menus untouched.
-    try{
-     const scope={type:"chat",chat_id:Number(chatId)},commands=[{command:"proof",description:"Submit Verification Proof"}];
-     if(row.admin_chat_url){try{normalizeGrowthAdminUrl(String(row.admin_chat_url));commands.push({command:"admin",description:"Contact Admin"})}catch{}}
-     const scoped=await call(deps.token,"getMyCommands",{scope});
-     const defaults=scoped.ok&&Array.isArray(scoped.result)&&scoped.result.length?scoped:await call(deps.token,"getMyCommands",{});
-     if(defaults.ok&&Array.isArray(defaults.result)){
-      const retained=defaults.result.filter((x:any)=>x?.command!=="proof"&&x?.command!=="admin");
-      if(retained.length+commands.length<=100)await call(deps.token,"setMyCommands",{scope,commands:[...commands,...retained]});
-     }
-    }catch{}
   }
   if(row.kind==="menu"){
    const keys=config.actionKeys;
@@ -162,7 +171,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const choices=keys.map((key:string)=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("menu_action_missing");let url:string|undefined;if(a.kind==="url")url=normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||""));return {key,label:String(a.label),url}});
    const markup=growthActionMarkup("callback",row.verified_bot_username,choices) as {inline_keyboard:any[][]};
    const menu=mainMenuButton(row);if(menu)markup.inline_keyboard.push([menu]);
-   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeChannelMarkup(row,markup));
+   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeChannelMarkup(row,markup),row.first_name??null);
   }else if(row.kind==="sequence"){
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
    payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You’re all set.":"This sequence is not available for your account right now."});
@@ -172,7 +181,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    if(!content)throw new Error("content_unavailable");
    const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
    const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
-   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined));
+   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
    payload=growthTelegramPayload(chatId,{kind:"text",text:"Use the link below to open the team’s Telegram conversation."},{inline_keyboard:[[{text:row.label,url}]]});
@@ -223,7 +232,7 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
  const key=growthStartAction(text);
  if(!key&&!known)return false;
  const row=await findAction(db,customerId,assistantId,userId,key,key?null:text);
- if(!row)return false;
+ if(!row){if(key&&known){await (deps.call??growthTelegramCall)(deps.token,'sendMessage',{chat_id:chatId,text:'This action is no longer available.'});return true}return false;}
  if(!row.contact_id){
   if(!key)return false;
   // Existing general members can use pinned deep links; bot-first can enroll before joining.
@@ -237,7 +246,7 @@ export async function handleGrowthPrivateAction(db:D1Database,customerId:string,
   const contact=await db.prepare("SELECT id FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=?").bind(customerId,assistantId,row.campaign_id,userId).first<any>();
   if(!contact)return false;row.contact_id=contact.id;
  }
- return execute(db,row,chatId,userId,updateId,deps);
+ return execute(db,{...row,first_name:message.from.first_name??row.first_name},chatId,userId,updateId,deps);
 }
 
 export async function handleGrowthCallback(db:D1Database,customerId:string,assistantId:string,callback:any,updateId:string,deps:Deps):Promise<boolean>{
@@ -256,6 +265,6 @@ export async function handleGrowthCallback(db:D1Database,customerId:string,assis
  }
  if(deps.canInteract&&!await deps.canInteract(userId,String(row.private_chat_id))){await answer({text:"This action is not available right now."});return true}
  await answer({});
- await execute(db,row,String(row.private_chat_id),userId,updateId,deps);
+ await execute(db,{...row,first_name:callback.from.first_name??row.first_name},String(row.private_chat_id),userId,updateId,deps);
  return true;
 }

@@ -74,11 +74,11 @@ async function expandBroadcasts(db:D1Database,now:number){
  if(complete.results?.length)await db.batch(complete.results.map(b=>db.prepare("UPDATE growth_broadcasts SET status='completed' WHERE id=? AND status='processing'").bind(b.id)));
 }
 async function loadDelivery(db:D1Database,id:string){
- return db.prepare(`SELECT d.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
+ return db.prepare(`SELECT d.*,ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
  g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,s.external_consent_enabled,s.consent_attested_at,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
  CASE WHEN EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version) THEN 1 ELSE 0 END AS automatic_conversion,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
- WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
+ WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
  FROM growth_deliveries d ${active("d")}
  JOIN growth_contacts ct ON ct.customer_id=d.customer_id AND ct.assistant_id=d.assistant_id AND ct.campaign_id=d.campaign_id AND ct.id=d.contact_id
  JOIN growth_content co ON co.customer_id=d.customer_id AND co.assistant_id=d.assistant_id AND co.campaign_id=d.campaign_id AND co.id=d.content_id
@@ -143,7 +143,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  }
  tickBudget.reserved++;
  if(tickBudget.reserved>=tickBudget.limit)tickBudget.exhausted=true;
- let payload;try{payload=growthTelegramPayload(String(row.private_chat_id),{kind:row.kind,text:row.text,fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")},await actionMarkup(db,{...row,welcome_mode:row.action_mode,welcome_action_keys_json:row.action_keys_json}))}
+ let payload;try{payload=growthTelegramPayload(String(row.private_chat_id),{kind:row.kind,text:row.text,fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")},await actionMarkup(db,{...row,welcome_mode:row.action_mode,welcome_action_keys_json:row.action_keys_json}),row.first_name??null)}
  catch{await finish(db,row,clock(),"failed","invalid_content");return true}
  const increment=await db.prepare("UPDATE growth_deliveries SET attempts=attempts+1 WHERE id=? AND status='processing' AND claimed_at=? AND attempts<? RETURNING attempts").bind(id,row.claimed_at,MAX_ATTEMPTS).first<any>();
  if(!increment){await finish(db,row,clock(),"failed","attempt_limit");return true}
