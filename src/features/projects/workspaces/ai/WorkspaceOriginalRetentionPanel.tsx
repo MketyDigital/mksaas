@@ -1,8 +1,8 @@
 import { ConfirmSubmitButton } from '@/shared/components/ConfirmSubmitButton';
 import { db } from '@/shared/db/cloudflare';
 
-import { reviewWorkspaceOriginalRetention } from '../server/workspace-original-retention-operator';
-import { createWorkspaceOriginalRetention } from '../server/workspace-original-retention';
+import { reviewWorkspaceOriginalRetention } from '../../server/workspace-original-retention-operator';
+import { createWorkspaceOriginalRetention } from '../../server/workspace-original-retention';
 
 export async function WorkspaceOriginalRetentionPanel({tenant}:{tenant:string}){
   const rows=await createWorkspaceOriginalRetention(db).list();

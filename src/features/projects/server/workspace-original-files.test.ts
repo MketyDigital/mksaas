@@ -7,7 +7,7 @@ import { createWorkspaceOriginalFiles } from './workspace-original-files';
 import { createWorkspaceResearchQuotas } from './workspace-research-quota';
 
 it('reserves original storage once, isolates owners and counts pending and hidden storage',async()=>{
-  const fixture=await enterprisePostgres([privateArtifactRevisions,tenants,workspaceOriginalFiles,workspaceResearchQuotaEvents,workspaceResearchQuotas]);
+  const fixture=await enterprisePostgres([privateArtifactRevisions,sharedJobs,tenants,workspaceOriginalFiles,workspaceResearchQuotaEvents,workspaceResearchQuotas]);
   const prior=process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_ENABLED;
   try{
     const {database}=fixture;
