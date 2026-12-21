@@ -13,13 +13,17 @@ type Source = { name: string; content: string };
 type Turn = { sourceNames: string[]; nativeSearch: boolean; projectTools?: boolean; id: string; prompt: string; answer: string | null; status: 'pending' | 'completed' | 'interrupted'; citations: Array<{ url: string; title?: string }> };
 type History = { conversation: Conversation; turns: Turn[]; nextBeforeOrdinal: number | null };
 
-export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable, githubAvailable, pdfAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean; githubAvailable: boolean; pdfAvailable: boolean }) {
+export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvailable, projectToolsAvailable, voiceAvailable, researchAvailable, githubAvailable, pdfAvailable, libraryAvailable }: { tenantSlug: string; projectSlug: string; nativeSearchAvailable: boolean; projectToolsAvailable: boolean; voiceAvailable: boolean; researchAvailable: boolean; githubAvailable: boolean; pdfAvailable: boolean; libraryAvailable: boolean }) {
   const endpoint = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/conversations`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [history, setHistory] = useState<History | null>(null);
   const [draft, setDraft] = useState('');
   const [sources, setSources] = useState<Source[]>([]);
   const [referenceUrl, setReferenceUrl] = useState('');
+  const [saveReference,setSaveReference]=useState(false);
+  const [stored,setStored]=useState<Array<{id:string;name:string;byteLength:number}>>([]);
+  const [nextOffset,setNextOffset]=useState<number|null>(null);
+  const [storedOffset,setStoredOffset]=useState(0);
   const [nativeSearch, setNativeSearch] = useState(false);
   const [projectTools, setProjectTools] = useState(false);
   const [projectRead, setProjectRead] = useState(false);
@@ -66,12 +70,26 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
   async function reference(kind: 'document' | 'url', body: File | string) {
     await exclusively(async () => {
       if (sources.length >= 3) throw new Error('Source limit');
-      const response = await request<{ source: Source }>(endpoint.replace(/conversations$/, 'research'), { method: 'POST',
-        headers: { 'x-workspace-reference-kind': kind, ...(typeof body === 'string' ? {} : { 'x-workspace-filename': encodeURIComponent(body.name) }) }, body });
+      const response = await request<{ source: Source; savedId?:string|null }>(endpoint.replace(/conversations$/, 'research'), { method: 'POST',
+        headers: { 'x-workspace-reference-kind': kind, ...(libraryAvailable&&saveReference?{'x-workspace-save-reference':'true'}:{}), ...(typeof body === 'string' ? {} : { 'x-workspace-filename': encodeURIComponent(body.name) }) }, body });
       const next = [...sources, { name: response.source.name, content: response.source.content }];
       if (new TextEncoder().encode(JSON.stringify(next)).byteLength > 24000) throw new Error('Source limit');
       setSources(next);
       if (kind === 'url') setReferenceUrl('');
+      if(libraryAvailable&&saveReference){if(response.savedId===null)setError('Extracted successfully, but the saved reference allowance is full.');else await loadLibrary(0);}
+    });
+  }
+  async function loadLibrary(offset:number){
+    const result=await request<{sources:Array<{id:string;name:string;byteLength:number}>;nextOffset:number|null}>(endpoint.replace(/conversations$/,'research')+'?offset='+offset);
+    setStored(result.sources);setNextOffset(result.nextOffset);setStoredOffset(offset);
+  }
+  async function attachStored(id:string){
+    await exclusively(async()=>{
+      if(sources.length>=3)throw new Error('Source limit');
+      const result=await request<{source:Source}>(endpoint.replace(/conversations$/,'research')+'?id='+encodeURIComponent(id));
+      const next=[...sources,{name:result.source.name,content:result.source.content}];
+      if(new TextEncoder().encode(JSON.stringify(next)).byteLength>24000)throw new Error('Source limit');
+      setSources(next);
     });
   }
   async function send() {
@@ -163,6 +181,17 @@ export function SavedWorkspaceChats({ tenantSlug, projectSlug, nativeSearchAvail
             <label className="block">Extract a document (2 MB maximum, up to 16 KB extracted text)<input type="file" accept={".docx,.xlsx,.zip,.csv,.txt,.md" + (pdfAvailable ? ",.pdf" : "")} disabled={busy || sources.length >= 3} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void reference('document', file); }} /></label>
             <label className="block">Direct documentation URL<input className="w-full rounded border bg-background p-2" type="url" maxLength={1800} value={referenceUrl} disabled={busy} onChange={(event) => setReferenceUrl(event.target.value)} /></label>
             <button type="button" disabled={busy || !referenceUrl.trim() || sources.length >= 3} onClick={() => void reference('url', referenceUrl.trim())}>Retrieve reference</button>
+            {libraryAvailable?<div className="space-y-2 rounded border p-2">
+              <label className="block"><input type="checkbox" checked={saveReference} disabled={busy} onChange={event=>setSaveReference(event.target.checked)}/> Save extracted text privately for reuse</label>
+              <p className="text-xs">Original files are not retained. Deleting a saved copy does not delete text already sent in a chat.</p>
+              <button type="button" disabled={busy} onClick={()=>void exclusively(()=>loadLibrary(0))}>Load saved references</button>
+              {stored.map(item=><div key={item.id} className="flex flex-wrap items-center gap-2 border-t py-1"><span className="break-all">{item.name} · {item.byteLength} bytes</span>
+                <button type="button" disabled={busy||sources.length>=3} onClick={()=>void attachStored(item.id)}>Attach</button>
+                <button type="button" disabled={busy} onClick={()=>void exclusively(async()=>{await request(endpoint.replace(/conversations$/,'research')+'?id='+encodeURIComponent(item.id),{method:'DELETE'});await loadLibrary(storedOffset);})}>Remove saved copy</button>
+              </div>)}
+              {storedOffset>0?<button type="button" disabled={busy} onClick={()=>void exclusively(()=>loadLibrary(Math.max(0,storedOffset-50)))}>Previous</button>:null}
+              {nextOffset!==null?<button type="button" disabled={busy} onClick={()=>void exclusively(()=>loadLibrary(nextOffset))}>Next</button>:null}
+            </div>:null}
             <p className="text-xs">Approved public documentation origins only. No remote execution. Extracted references are reviewed before sending to the metered chat.</p>
           </div> : null}
           {githubAvailable ? <WorkspaceGithubPanel endpoint={endpoint.replace(/conversations$/, 'github-app')} onSource={(source) => {
