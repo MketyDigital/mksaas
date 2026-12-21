@@ -2,10 +2,12 @@
 import { externalIdentities, productContracts, productEngagements, projects, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
+import { createStudioVideoApprovals } from './studio-video-approvals';
 import { createStudioVideoRequests } from './studio-video-requests';
 
 it('records private idempotent production intake, rejects cross-seat reads, and never queues without explicit review',async()=>{
   const fixture=await enterprisePostgres([externalIdentities,productContracts,productEngagements,projects,sharedJobs,studioVideoApprovals,studioVideoPlans,studioVideoRequests]);
+  const oldVideo=process.env.MKETY_STUDIO_VIDEO_ENABLED,oldQueue=process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;
   try{
     const {database,client}=fixture;
     await client.exec('CREATE TABLE saas_template.tenant_memberships (tenant_id uuid NOT NULL, user_id text NOT NULL)');
@@ -28,5 +30,32 @@ it('records private idempotent production intake, rejects cross-seat reads, and 
     await service.review({action:'reject',id:first.id,evidenceRef:'fixture-review'},'ops',new AbortController().signal);
     expect(await service.list(contract.id,'owner')).toMatchObject([{id:first.id,status:'rejected'}]);
     expect(await database.select().from(sharedJobs)).toEqual([]);
-  }finally{await fixture.client.close();}
+    const second=await service.submit({...input,operationKey:crypto.randomUUID()},'owner');
+    const policy={routeId:crypto.randomUUID(),model:'LTX-2.5',codeRevision:'b'.repeat(40),imageDigest:'sha256:'+'c'.repeat(64),weightsManifestSha256:'d'.repeat(64),
+      licenseEvidenceRef:'reviewed-license',licenseExpiresAt:'2099-01-01T00:00:00Z',pipelineVersion:'v1',rateVersion:'r1',modes:['text'],
+      maxDurationMs:10000,maxAllocatedSeconds:120,minorPerGpuSecond:'1',usdMicrosPerGpuSecond:'1000',minReplicas:0,maxReplicas:1,accelerator:'a100'};
+    const license={basis:'reviewed-community-eligibility',licenseSha256:'e'.repeat(64),acceptableUseSha256:'f'.repeat(64),
+      eligibilityEvidenceRef:'eligibility',downstreamTermsEvidenceRef:'terms',provenanceEvidenceRef:'provenance',tradeComplianceEvidenceRef:'trade',runtimeAcceptanceEvidenceRef:'runtime'};
+    const approvals=createStudioVideoApprovals(database);
+    const approved=await approvals.approve({contractId:contract.id,projectId:project.id,termsSha256:contract.termsSha256,policy,license},'ops');
+    const command={action:'queue',id:second.id,approvalId:approved.id,evidenceRef:'fixture-review'};
+    const signal=new AbortController().signal;
+    delete process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;
+    process.env.MKETY_STUDIO_VIDEO_ENABLED='true';
+    await expect(service.review(command,'ops',signal)).rejects.toThrow('unavailable');
+    process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED='true';
+    await expect(service.review(command,'ops',signal)).rejects.toThrow('unavailable');
+    await approvals.setEnabled(approved.id,true,'ops');
+    const queued=await service.review(command,'ops',signal);
+    expect(queued).toMatchObject({status:'queued'});
+    expect((await database.select().from(sharedJobs))).toHaveLength(1);
+    expect((await database.select().from(studioVideoPlans))).toHaveLength(1);
+    await expect(service.review(command,'ops',signal)).rejects.toThrow('unavailable');
+    expect((await database.select().from(sharedJobs))).toHaveLength(1);
+    expect(await service.list(contract.id,'owner')).toEqual(expect.arrayContaining([expect.objectContaining({id:second.id,status:'queued'})]));
+  }finally{
+    if(oldVideo===undefined)delete process.env.MKETY_STUDIO_VIDEO_ENABLED;else process.env.MKETY_STUDIO_VIDEO_ENABLED=oldVideo;
+    if(oldQueue===undefined)delete process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;else process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED=oldQueue;
+    await fixture.client.close();
+  }
 });

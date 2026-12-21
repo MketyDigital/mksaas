@@ -542,3 +542,7 @@ Migration 0078: private named-seat requests against active agreement/project; se
 ### P3.01 private original document storage — 2026-12-21
 
 Migration 0079: separate owner metadata over immutable scoped private artifact revisions. Opt-in bounded original files up to 8 MB; default 20 originals / 64 MB per tenant with audited Ops overrides. Pending and hidden claims count until verified physical deletion. Tenant-serialized reservations, exact retry identity, SHA256-verified immutable bytes, dedicated first-party Azure storage identity and private-container preflight; no public URL, no automatic extraction/inference. Re-extraction of saved originals subject to existing 2 MB and daily research limits. Hide is explicitly not deletion; physical purge/legal retention acceptance remains open. No storage account/identity provisioned, flag off, actual storage acceptance P6.00. Offline regression pending.
+
+### P3 acceptance correction — 2026-12-21
+
+Narrow the approval registry database dependency to its select/transaction surface, so the reviewed queue path uses the same transaction without an unsafe cast. Extend actual PostgreSQL intake regression to disabled queue, paused route, enabled approval, duplicate review and atomic plan/job persistence. Pre-reservation authorization rejection cannot have dispatched video; return not-dispatched instead of retaining an unnecessary GPU slot. No live runtime activation.

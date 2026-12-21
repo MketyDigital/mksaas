@@ -28,7 +28,7 @@ async function agreement(database:ReadDb,contractId:string,projectId:string,now:
 }
 /** Approval is evidence of an operator review, not a license grant. All
  * evidence references must point to records reviewed outside the API. */
-export function createStudioVideoApprovals(database:Database){
+export function createStudioVideoApprovals(database:Pick<Database,'select'|'transaction'>){
   return {
     async approve(raw:unknown,actor:string,now=new Date()){
       const input=inputSchema.parse(raw);

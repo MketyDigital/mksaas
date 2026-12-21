@@ -39,7 +39,7 @@ export function createStudioVideoWorker(config:{
       source.revision.revisionId!==plan.request.source.revisionId||source.sha256!==plan.request.source.sha256))return 'not-dispatched';
     if(source&&!(plan.request.mode==='image'?source.contentType==='image/png':plan.request.mode==='audio'?['audio/wav','audio/mpeg','audio/flac'].includes(source.contentType):source.contentType==='video/mp4'))return 'not-dispatched';
     const verify=async()=>{signal.throwIfAborted();await config.authorize(plan,signal);if(!await config.currentLease(job.id,job.state.token))throw new Error('Video lease expired.');};
-    await verify();
+    try{await verify();}catch{return 'not-dispatched';}
     const key=studioCapabilityRequestKey(job.projectId,'video:'+job.id+':'+job.state.attempts);
     const hold=await config.ledger.reserve(plan.contract,plan.contractId,key,'video-generation',pricing.reserved,new Date(),plan.policy.rateVersion,pricing.price);
     if(!hold.created)return 'unknown';
