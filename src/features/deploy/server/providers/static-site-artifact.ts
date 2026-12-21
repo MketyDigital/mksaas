@@ -8,7 +8,7 @@ export interface StaticSiteArtifact {
   files: StaticSiteFile[];
 }
 
-const MAX_FILES = 40;
+const MAX_FILES = 41;
 const MAX_BYTES = 1_000_000;
 const SAFE_PATH = /^[A-Za-z0-9._/-]+$/;
 
@@ -31,16 +31,18 @@ export function parseStaticSiteArtifact(value: unknown): StaticSiteArtifact {
     if (!path || path.startsWith('/') || path.includes('..') || !SAFE_PATH.test(path)) {
       throw new Error('Static site artifact contains an unsafe file path.');
     }
-    if (seen.has(path)) throw new Error('Static site artifact contains a duplicate file.');
-    seen.add(path);
-    if (contentType !== 'text/html; charset=utf-8' && contentType !== 'text/plain; charset=utf-8') {
+    if (seen.has(path.toLowerCase())) throw new Error('Static site artifact contains a duplicate file.');
+    seen.add(path.toLowerCase());
+    const types: Record<string, string> = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'application/javascript; charset=utf-8', json: 'application/json; charset=utf-8', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8' };
+    const expected = types[path.split('.').pop()!.toLowerCase()];
+    if (contentType !== 'text/plain; charset=utf-8' && contentType !== expected) {
       throw new Error('Static site artifact contains an unsupported file type.');
     }
-    if (!content.trim()) throw new Error('Static site artifact contains an empty file.');
+    if (path === 'index.html' && (!content.trim() || contentType !== 'text/html; charset=utf-8')) throw new Error('Static site artifact contains an empty file.');
     totalBytes += new TextEncoder().encode(content).byteLength;
     return { path, content, contentType };
   });
-  if (!seen.has('index.html')) throw new Error('Static site artifact must include index.html.');
+  if (!files.some((file) => file.path === 'index.html')) throw new Error('Static site artifact must include index.html.');
   if (totalBytes > MAX_BYTES) throw new Error('Static site artifact exceeds the 1 MiB limit.');
   return { files };
 }

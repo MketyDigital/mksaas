@@ -3,6 +3,8 @@
 import { and, eq } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 
+import { createWorkspaceBuilderStore } from '@/features/projects/server/workspace-builder-store';
+import { createBuilderStaticArtifact } from '@/features/projects/workspaces/ai/builder-static-artifact';
 import { requireProjectAccess } from '@/features/projects/server/access';
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import { withRequestDatabase } from '@/shared/db/request';
@@ -37,15 +39,32 @@ export async function publishStaticSite(formData: FormData) {
     throw new Error('Deploy Workspace access is not enabled for this workspace.');
   }
 
+  const revisionId = formData.get('builderRevisionId');
+  const revisionDigest = formData.get('builderRevisionDigest');
+  let releaseRef = 'ai-studio-static-site';
+  let artifact: ReturnType<typeof parseStaticSiteArtifact>;
+  if (revisionId !== null || revisionDigest !== null) {
+    if (process.env.MKETY_WORKSPACE_BUILDER_ENABLED !== 'true' ||
+        process.env.MKETY_WORKSPACE_BUILDER_PUBLISH_ENABLED !== 'true' ||
+        !await hasEntitlement({ tenantId: access.tenant.id, entitlement: 'workspace.ai' }) ||
+        typeof revisionId !== 'string' || typeof revisionDigest !== 'string') throw new Error('Builder publishing unavailable.');
+    const revision = await withRequestDatabase((db) => createWorkspaceBuilderStore(db, {
+      tenantId: access.tenant.id, projectId: access.project.id, userId: access.session.user.id,
+    }).read(revisionId));
+    if (!revision || revision.sha256 !== revisionDigest) throw new Error('Builder revision unavailable.');
+    artifact = parseStaticSiteArtifact(await createBuilderStaticArtifact(revision.manifest, revisionDigest));
+    releaseRef = 'builder:' + revision.sha256;
+  } else {
   const rawArtifact = formData.get('artifactJson');
   if (typeof rawArtifact !== 'string' || new TextEncoder().encode(rawArtifact).byteLength > 1_050_000) {
     throw new Error('Static site artifact is missing or too large.');
   }
-  let artifact: ReturnType<typeof parseStaticSiteArtifact>;
   try {
     artifact = parseStaticSiteArtifact(JSON.parse(rawArtifact));
   } catch (error) {
     throw new Error(error instanceof Error ? error.message : 'Static site artifact is invalid.');
+  }
+
   }
 
   const identity = access.project.id.replaceAll('-', '').slice(0, 8);
@@ -96,7 +115,7 @@ export async function publishStaticSite(formData: FormData) {
         applicationId: application.id,
         environmentId: environment.id,
         status: 'queued',
-        releaseRef: 'ai-studio-static-site',
+        releaseRef,
         provider: 'cloudflare-pages',
         createdByUserId: access.session.user.id,
       })
@@ -115,7 +134,7 @@ export async function publishStaticSite(formData: FormData) {
     const result = await provider.deploy({
       projectName,
       artifact,
-      releaseRef: `Mkety AI Studio ${new Date().toISOString()}`,
+      releaseRef,
     });
     await withRequestDatabase(async (db) => {
       await db

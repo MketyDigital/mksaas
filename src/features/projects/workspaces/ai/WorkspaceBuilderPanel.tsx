@@ -1,13 +1,14 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import { publishStaticSite } from '@/features/deploy/static-site-actions';
 import type { BuilderFile, BuilderRevision } from './builder-revision';
 
 type Revision = { id: string; ordinal: number; sha256: string; manifest: BuilderRevision };
 type History = { id: string; ordinal: number; sha256: string };
 const initialFiles: BuilderFile[] = [{ path: 'index.html', content: '<!doctype html>\n<html><body><h1>My application</h1></body></html>' }];
 
-export function WorkspaceBuilderPanel({ tenantSlug, projectSlug }: { tenantSlug: string; projectSlug: string }) {
+export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = false }: { tenantSlug: string; projectSlug: string; canPublish?: boolean }) {
   const url = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/builder`;
   const [head, setHead] = useState<Revision | null>(null);
   const [history, setHistory] = useState<History[]>([]);
@@ -77,6 +78,13 @@ export function WorkspaceBuilderPanel({ tenantSlug, projectSlug }: { tenantSlug:
         <span className="text-sm">{dirty ? 'Unsaved changes' : head ? `Saved revision ${head.ordinal}` : 'Not saved'}</span>
         {head ? <a className="text-sm underline" href={url + '?id=' + encodeURIComponent(head.id) + '&download=zip'}>Download saved ZIP</a> : null}
       </div>
+      {head && !dirty && canPublish ? <form action={publishStaticSite} onSubmit={(event) => { if (!window.confirm('Publish this saved revision to the project production site?')) event.preventDefault(); }}>
+        <input type="hidden" name="tenantSlug" value={tenantSlug} />
+        <input type="hidden" name="projectSlug" value={projectSlug} />
+        <input type="hidden" name="builderRevisionId" value={head.id} />
+        <input type="hidden" name="builderRevisionDigest" value={head.sha256} />
+        <button type="submit" className="rounded border px-3 py-2" disabled={busy}>Publish saved revision</button>
+      </form> : null}
       {history.length ? <div className="space-y-2"><h3 className="font-medium">Revision history</h3>
         {history.map((revision) => <div key={revision.id} className="flex items-center gap-3 text-sm">
           <span>Revision {revision.ordinal}</span>

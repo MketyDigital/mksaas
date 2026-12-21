@@ -1,4 +1,4 @@
-import { createBuilderRevision, type BuilderRevision } from './builder-revision';
+import { type BuilderRevision, createBuilderRevision } from './builder-revision';
 
 const encoder = new TextEncoder();
 

@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
 import { workspaceBuilderRevisions as revisions } from '@/shared/db/schema';
-import { applyBuilderPatch, createBuilderRevision, type BuilderFile, type BuilderPatch } from '../workspaces/ai/builder-revision';
+import { type BuilderFile, type BuilderPatch, applyBuilderPatch, createBuilderRevision } from '../workspaces/ai/builder-revision';
 import { verifyBuilderRevision } from '../workspaces/ai/builder-export';
 
 type Scope = { tenantId: string; projectId: string; userId: string };
