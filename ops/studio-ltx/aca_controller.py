@@ -6,13 +6,11 @@ billable GPU meter or proof that all allocation charges have stopped.
 """
 import copy
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from launcher import atomic_json
@@ -84,12 +82,43 @@ def approved_template(job, config, attempt):
     return {"containers": [container]}
 
 
-def idle(arm, job_id):
+def inventory(arm, job_id):
     code, payload = arm.call("GET", job_id + "/executions")
     require(code == 200 and isinstance(payload, dict) and isinstance(payload.get("value"), list) and not payload.get("nextLink"), "Incomplete execution inventory")
-    for execution in payload["value"]:
-        exact_execution(job_id, execution)
-        require(execution.get("properties", {}).get("status") in TERMINAL, "An existing execution may still allocate GPU")
+    rows = payload["value"]
+    names = [exact_execution(job_id, row) for row in rows]
+    require(len(names) == len(set(names)), "Ambiguous execution inventory")
+    return rows
+
+
+def idle(arm, job_id):
+    rows = inventory(arm, job_id)
+    require(all(row.get("properties", {}).get("status") in TERMINAL for row in rows), "An existing execution may still allocate GPU")
+    return {row["name"] for row in rows}
+
+
+def match_attempt(row, config, attempt):
+    template = row.get("properties", {}).get("template", {})
+    containers = template.get("containers", [])
+    if len(containers) != 1 or template.get("initContainers"):
+        return False
+    container = containers[0]
+    env = [item for item in container.get("env", []) if item.get("name") == "MKETY_LTX_ATTEMPT"]
+    return container.get("image") == config["image"] and container.get("name") == config["containerName"] and env == [{"name": "MKETY_LTX_ATTEMPT", "value": attempt}]
+
+
+def discover(arm, job_id, config, attempt, prior, started, limit, sleep, clock):
+    # The list/get API exposes the execution template. Only the exact newly
+    # visible attempt selector and approved image can identify an async start.
+    while clock() - started < limit:
+        rows = inventory(arm, job_id)
+        candidates = [row for row in rows if row["name"] not in prior and match_attempt(row, config, attempt)]
+        require(len(candidates) <= 1, "Ambiguous asynchronous start")
+        require(all(row in candidates or row.get("properties", {}).get("status") in TERMINAL for row in rows), "Unexpected concurrent execution")
+        if candidates:
+            return candidates[0]["name"]
+        sleep(2)
+    raise ValueError("Asynchronous start unresolved")
 
 
 def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
@@ -112,20 +141,25 @@ def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
     # This check is additional to the authoritative PostgreSQL shared slot and
     # persistent launcher journal. RBAC must restrict all starts to this launcher.
     require(job["properties"]["configuration"]["replicaTimeout"] <= limit, "Provider replica timeout exceeds this agreement")
-    idle(arm, job_id)
+    prior = idle(arm, job_id)
     atomic_json(work / "dispatch.json", {"attemptKey": attempt, "jobId": job_id, "status": "dispatching"})
     started = clock()
     code, response = arm.call("POST", job_id + "/start", template)
-    # Azure documents 200 or 202. For 202/lost response, do not follow arbitrary
-    # Location, guess execution identity, start again or release the shared slot.
-    require(code == 200, "Asynchronous or uncertain start requires reconciliation")
-    name = exact_execution(job_id, response)
+    # For 202, use only the fixed execution inventory, not a response URL.
+    # Lost responses or no exact visible attempt remain unknown.
+    if code == 200:
+        name = exact_execution(job_id, response)
+        require(name not in prior, "Unexpected prior execution")
+    elif code == 202:
+        name = discover(arm, job_id, config, attempt, prior, started, limit, sleep, clock)
+    else:
+        raise ValueError("Uncertain start requires reconciliation")
     execution_path = job_id + "/executions/" + name
     atomic_json(work / "execution.json", {"attemptKey": attempt, "executionId": execution_path})
     try:
         while clock() - started < limit:
             code, execution = arm.call("GET", execution_path)
-            require(code == 200 and exact_execution(job_id, execution) == name, "Execution status unavailable")
+            require(code == 200 and exact_execution(job_id, execution) == name and match_attempt(execution, config, attempt), "Execution status unavailable")
             status = execution.get("properties", {}).get("status")
             if status == "Succeeded":
                 break

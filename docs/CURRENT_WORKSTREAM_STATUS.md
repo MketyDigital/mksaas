@@ -88,3 +88,5 @@ Phase 2 offline gates CLOSED at exact 01bd4748; full CI, portable, SDK, isolated
 P3.01 bounded research and document preparation added pending CI; larger files/PDF, scoped GitHub and LTX remain open.
 
 P3.01: original documents and cumulative tenant storage allowance implemented (0079); final acceptance and physical deletion workflow pending. P3.02: reviewed customer video request and atomic queue plan (0078), pinned portable runner candidate; actual dependency image, weight approval, trusted launcher and P6 GPU receipts still open.
+
+2026-12-21: P3.01 closed for offline acceptance (bde1917 full CI/portable/Content DB, e566469 full CI/portable/isolated candidate; no Workspace research changes between). P3.02 in progress: independent reviewer gateway and Azure manual Job controller candidates, exact async execution matching, explicit ACA image packaging. Actual approved evaluator, allocation meter, license, images and P6 live evidence still outstanding. No production changes.

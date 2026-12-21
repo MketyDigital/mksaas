@@ -33,13 +33,17 @@ def fixture(root):
         calls=[]
         start_status=200
         busy=False
+        visible=False
+        mismatched=False
         status="Succeeded"
+        def row(self,status):
+            return {"name":NAME,"id":EXECUTION,"properties":{"status":status,"template":{"containers":[{"name":"ltx","image":IMAGE,"env":[{"name":"MKETY_LTX_ATTEMPT","value":"capability:"+"f"*64 if self.mismatched else ATTEMPT}]}]}}}
         def call(self,method,path,body=None):
             self.calls.append((method,path,body))
             if path==JOB:return 200,job
-            if path==JOB+"/executions":return 200,{"value":[{"name":NAME,"id":EXECUTION,"properties":{"status":"Running"}}] if self.busy else []}
+            if path==JOB+"/executions":return 200,{"value":[self.row("Running")] if self.busy else [self.row(self.status)] if self.visible and any(c[1]==JOB+"/start" for c in self.calls) else []}
             if path==JOB+"/start":return self.start_status,{"name":NAME,"id":EXECUTION}
-            if path==EXECUTION:return 200,{"name":NAME,"id":EXECUTION,"properties":{"status":self.status}}
+            if path==EXECUTION:return 200,self.row(self.status)
             if path==EXECUTION+"/stop":return 202,None
             raise AssertionError(path)
     arm=FakeArm()
@@ -71,13 +75,32 @@ class ControllerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):run(work,config,arm,measured)
                 self.assertFalse(any(c[0]=="POST" for c in arm.calls))
 
+    def test_async_start_resolves_only_exact_attempt(self):
+        with tempfile.TemporaryDirectory() as root:
+            work,config,arm,measured,_=fixture(root)
+            arm.start_status=202
+            arm.visible=True
+            run(work,config,arm,measured)
+            self.assertEqual(len([c for c in arm.calls if c[1].endswith("/start")]),1)
+            self.assertTrue((work/"controller-receipt.json").exists())
+        with tempfile.TemporaryDirectory() as root:
+            work,config,arm,measured,_=fixture(root)
+            arm.start_status=202
+            arm.visible=True
+            arm.mismatched=True
+            arm.status="Running"
+            with self.assertRaises(ValueError):run(work,config,arm,measured)
+            self.assertFalse((work/"controller-receipt.json").exists())
+            self.assertFalse(any(c[1].endswith("/stop") for c in arm.calls))
+
     def test_202_or_missing_meter_is_not_a_receipt(self):
         for mode in ("async","meter"):
             with tempfile.TemporaryDirectory() as root:
                 work,config,arm,measured,_=fixture(root)
                 if mode=="async":arm.start_status=202
                 else:measured=lambda *_: {}
-                with self.assertRaises(ValueError):run(work,config,arm,measured)
+                ticks=iter([0,121])
+                with self.assertRaises(ValueError):run(work,config,arm,measured,clock=(lambda:next(ticks)) if mode=="async" else __import__("time").monotonic)
                 self.assertTrue((work/"dispatch.json").exists())
                 self.assertFalse((work/"controller-receipt.json").exists())
 

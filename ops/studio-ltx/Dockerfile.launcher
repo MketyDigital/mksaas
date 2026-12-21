@@ -1,7 +1,8 @@
 # Candidate control-plane package, not a GPU image.
-FROM python:3.13-slim
+ARG APPROVED_LAUNCHER_DEPENDENCY_IMAGE
+FROM ${APPROVED_LAUNCHER_DEPENDENCY_IMAGE}
 WORKDIR /app
-COPY runner.py launcher.py ./
+COPY runner.py launcher.py aca_controller.py ./
 ENV PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 EXPOSE 8080
