@@ -121,10 +121,11 @@ def discover(arm, job_id, config, attempt, prior, started, limit, sleep, clock):
     raise ValueError("Asynchronous start unresolved")
 
 
-def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
-    work = Path(work)
-    request = json_file(work / "request.json", 24000)
-    allocation = json_file(work / "allocation.json", 4000)
+def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
+    work, control = Path(work).resolve(), Path(control).resolve()
+    require(work.name == control.name and work.parent != control.parent and not control.is_relative_to(work.parent) and not work.is_relative_to(control.parent), "Separate trusted control directory required")
+    request = json_file(control / "request.json", 24000)
+    allocation = json_file(control / "allocation.json", 4000)
     attempt = request["attemptKey"]
     require(re.fullmatch(r"capability:[a-f0-9]{64}", attempt) and work.name == attempt.split(":")[1], "Attempt directory mismatch")
     require(all(allocation[k] == request[k] for k in ("attemptKey",)) and allocation["imageDigest"] == config["imageDigest"] and
@@ -134,7 +135,7 @@ def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
     require(type(limit) is int and 1 <= limit <= config["maxAllocatedSeconds"], "Invalid allocation bound")
     job_id = config["jobId"]
     require(JOB.fullmatch(job_id), "Invalid job ID")
-    require(not (work / "dispatch.json").exists(), "Existing dispatch must be reconciled")
+    require(not (control / "dispatch.json").exists(), "Existing dispatch must be reconciled")
     code, job = arm.call("GET", job_id)
     require(code == 200, "Job unavailable")
     template = approved_template(job, config, attempt)
@@ -142,7 +143,7 @@ def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
     # persistent launcher journal. RBAC must restrict all starts to this launcher.
     require(job["properties"]["configuration"]["replicaTimeout"] <= limit, "Provider replica timeout exceeds this agreement")
     prior = idle(arm, job_id)
-    atomic_json(work / "dispatch.json", {"attemptKey": attempt, "jobId": job_id, "status": "dispatching"})
+    atomic_json(control / "dispatch.json", {"attemptKey": attempt, "jobId": job_id, "status": "dispatching"})
     started = clock()
     code, response = arm.call("POST", job_id + "/start", template)
     # For 202, use only the fixed execution inventory, not a response URL.
@@ -155,7 +156,7 @@ def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
     else:
         raise ValueError("Uncertain start requires reconciliation")
     execution_path = job_id + "/executions/" + name
-    atomic_json(work / "execution.json", {"attemptKey": attempt, "executionId": execution_path})
+    atomic_json(control / "execution.json", {"attemptKey": attempt, "executionId": execution_path})
     try:
         while clock() - started < limit:
             code, execution = arm.call("GET", execution_path)
@@ -171,7 +172,9 @@ def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
         # Best-effort stop of the exact known execution, never all jobs. Stop
         # acceptance is not proof of deallocation; launcher retains unknown.
         try:
-            arm.call("POST", execution_path + "/stop")
+            code, current = arm.call("GET", execution_path)
+            if code == 200 and exact_execution(job_id, current) == name and match_attempt(current, config, attempt) and current.get("properties", {}).get("status") not in TERMINAL:
+                arm.call("POST", execution_path + "/stop")
         except Exception:
             pass
         raise
@@ -191,11 +194,11 @@ def run(work, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
             isinstance(receipt["provenanceRef"], str) and 0 < len(receipt["provenanceRef"]) <= 200, "Actual allocation receipt unavailable")
     # No other active execution, including a replica stuck in transition.
     idle(arm, job_id)
-    atomic_json(work / "controller-receipt.json", receipt)
+    atomic_json(control / "controller-receipt.json", receipt)
 
 
 def main():
-    require(len(sys.argv) == 2, "One attempt directory required")
+    require(len(sys.argv) == 3, "Attempt and separate control directories required")
     config = json_file(Path("/config/aca-approved.json"), 12000)
     require(set(config) == {"jobId", "environmentId", "workloadProfileName", "jobSpecSha256", "containerName", "image", "imageDigest",
                            "pipelineVersion", "weightsManifestSha256", "maxAllocatedSeconds", "identityClientId", "meterReaderSha256"}, "Incomplete controller approval")
@@ -204,7 +207,8 @@ def main():
             type(config["maxAllocatedSeconds"]) is int and 1 <= config["maxAllocatedSeconds"] <= 480 and
             re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", config["identityClientId"], re.I), "Invalid controller approval")
     work = Path(sys.argv[1]).resolve()
-    require(work.parent == Path("/attempts") and HASH.fullmatch(work.name), "Invalid attempt path")
+    control = Path(sys.argv[2]).resolve()
+    require(work.parent == Path("/attempts") and control.parent == Path("/control") and work.name == control.name and HASH.fullmatch(work.name), "Invalid attempt path")
     # Dedicated launcher managed identity only, no DefaultAzureCredential or
     # CLI fallback. The reviewed dependency image supplies azure-identity.
     from azure.identity import ManagedIdentityCredential
@@ -219,7 +223,7 @@ def main():
                                 env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"})
         require(len(result.stdout) <= 8000, "Meter response too large")
         return json.loads(result.stdout)
-    run(work, config, arm, measured)
+    run(work, control, config, arm, measured)
 
 
 if __name__ == "__main__":

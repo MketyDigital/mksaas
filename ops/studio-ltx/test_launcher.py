@@ -21,16 +21,16 @@ class JournalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             calls = []
             key = "capability:" + "c"*64
-            def controller(work, seconds):
+            def controller(work, control, seconds):
                 calls.append(seconds)
                 content = b"0000ftypmock"
                 (work / "output.mp4").write_bytes(content)
                 (work / "result.json").write_text(json.dumps({"attemptKey": key, "codeRevision": CODE_REVISION,
                     "weightsManifestSha256": APPROVED["weightsManifestSha256"], "outputSha256": sha(content), "durationMs": 5000}))
-                (work / "controller-receipt.json").write_text(json.dumps({"attemptKey": key, "imageDigest": APPROVED["imageDigest"],
+                (control / "controller-receipt.json").write_text(json.dumps({"attemptKey": key, "imageDigest": APPROVED["imageDigest"],
                     "providerRequestId": "fixture-allocation", "allocatedSeconds": 45, "allocationTerminated": True,
                     "provenanceRef": "fixture-review", "outputSha256": sha(content)}))
-            journal = Journal(directory, APPROVED, controller)
+            journal = Journal(Path(directory) / "work", APPROVED, controller)
             data = packet(key)
             self.assertTrue(journal.submit(data, None, sha(data))[1])
             self.assertFalse(journal.submit(data, None, sha(data))[1])
@@ -49,27 +49,57 @@ class JournalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             key = "capability:" + "e"*64
             data = packet(key)
-            journal = Journal(directory, APPROVED, lambda *_: None)
+            journal = Journal(Path(directory) / "work", APPROVED, lambda *_: None)
             journal.submit(data, None, sha(data))
             journal.run(key)
             self.assertEqual(journal.status(key)["status"], "unknown")
             other = packet("capability:" + "f"*64)
             with self.assertRaises(ValueError):
                 journal.submit(other, None, sha(other))
-            restarted = Journal(directory, APPROVED, lambda *_: self.fail("Never redispatch"))
+            restarted = Journal(Path(directory) / "work", APPROVED, lambda *_: self.fail("Never redispatch"))
             self.assertEqual(restarted.status(key)["status"], "unknown")
             with self.assertRaises(ValueError):
                 restarted.submit(data, None, sha(data))
             with self.assertRaises(ValueError):
                 restarted.output(key)
 
+    def test_gpu_receipt_is_not_trusted_and_recorded_receipt_recovers_without_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = "capability:" + "9"*64
+            data = packet(key)
+            def controller(work, control, seconds):
+                content = b"0000ftypmock"
+                (work / "output.mp4").write_bytes(content)
+                (work / "result.json").write_text(json.dumps({"attemptKey": key, "codeRevision": CODE_REVISION,
+                    "weightsManifestSha256": APPROVED["weightsManifestSha256"], "outputSha256": sha(content), "durationMs": 5000}))
+                # A GPU-side file is not a trusted allocation receipt.
+                (work / "controller-receipt.json").write_text(json.dumps({"attemptKey": key, "imageDigest": APPROVED["imageDigest"],
+                    "providerRequestId": "fixture-allocation", "allocatedSeconds": 45, "allocationTerminated": True,
+                    "provenanceRef": "fixture-review", "outputSha256": sha(content)}))
+            root = Path(directory) / "work"
+            journal = Journal(root, APPROVED, controller)
+            journal.submit(data, None, sha(data))
+            journal.run(key)
+            self.assertEqual(journal.status(key)["status"], "unknown")
+            with self.assertRaises(ValueError):
+                journal.recover_completed(key)
+            work = root / key.split(":")[1]
+            control = journal.control_root / key.split(":")[1]
+            # Fixture simulates separately measured trusted terminal evidence.
+            (control / "controller-receipt.json").write_bytes((work / "controller-receipt.json").read_bytes())
+            restarted = Journal(root, APPROVED, lambda *_: self.fail("Never redispatch"))
+            restarted.recover_recorded()
+            self.assertEqual(restarted.status(key)["status"], "completed")
+            self.assertEqual(restarted.output(key), b"0000ftypmock")
+            self.assertFalse(restarted.recover_completed(key))
+
     def test_restart_does_not_dispatch_accepted(self):
         with tempfile.TemporaryDirectory() as directory:
             key = "capability:" + "a"*64
             data = packet(key)
-            journal = Journal(directory, APPROVED, lambda *_: self.fail("Never dispatch"))
+            journal = Journal(Path(directory) / "work", APPROVED, lambda *_: self.fail("Never dispatch"))
             journal.submit(data, None, sha(data))
-            restarted = Journal(directory, APPROVED, lambda *_: self.fail("Never replay"))
+            restarted = Journal(Path(directory) / "work", APPROVED, lambda *_: self.fail("Never replay"))
             self.assertEqual(restarted.status(key)["status"], "unknown")
             restarted.run(key)
 

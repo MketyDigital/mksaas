@@ -590,3 +590,7 @@ P3.01 DONE for offline build acceptance. Exact bde1917 passed CI, all portable j
 ### P3.02 asynchronous ARM execution identity and packaging — 2026-12-21
 
 Azure documents execution list/get template env, image and name. Resolve 202 accepted only by exact new server attempt selector and approved image/name within the known dedicated job inventory, then verify exact template on every poll. Unknown or ambiguous remains held, no retry and never stop unrelated execution. Add explicit ACA GPU image target, pinned launcher dependency base, and include controller code. Prior af1703c CPU contract workflow passed. No image build or cloud calls manually initiated. Actual resource, evaluator, meter reader, approved images and P6 acceptance remain open.
+
+### P3.02 isolate trusted control records from GPU work — 2026-12-21
+
+Separate launcher-only control volume from GPU work directory; SQLite journal, exact request/dispatch and independently measured receipt never trusted from GPU-writable files. Legacy journal blocks startup pending reviewed migration. Receipt-only restart recovery cannot redispatch; incomplete evidence remains unknown. Stop validates exact attempt identity again. CPU fixture covers forged GPU-side receipt, trusted recorded recovery and mismatched execution. Actual volume isolation and telemetry require P6.00. No production change.

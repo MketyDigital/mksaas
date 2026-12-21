@@ -63,12 +63,16 @@ def atomic_json(path, value):
 
 
 class Journal:
-    def __init__(self, directory, approved, controller):
+    def __init__(self, directory, approved, controller, control_directory=None):
         self.root = Path(directory).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.control_root = Path(control_directory or (str(self.root) + "-control")).resolve()
+        require(self.control_root != self.root and not self.control_root.is_relative_to(self.root) and not self.root.is_relative_to(self.control_root), "Control volume must be separate")
+        require(not (self.root / "attempts.sqlite").exists(), "Legacy journal requires offline reviewed migration")
+        self.control_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.approved = approved
         self.controller = controller
-        self.path = self.root / "attempts.sqlite"
+        self.path = self.control_root / "attempts.sqlite"
         with closing(self.connect()) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS attempts(
@@ -104,6 +108,7 @@ class Journal:
         packet, runner = decode_packet(payload, source, self.approved)
         key = packet["attemptKey"]
         work = self.root / key.split(":")[1]
+        control = self.control_root / key.split(":")[1]
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
@@ -115,8 +120,10 @@ class Journal:
             # Only exact new attempts receive a private work directory. An
             # orphan directory after a crash is never reused.
             work.mkdir(mode=0o700)
+            control.mkdir(mode=0o700)
             atomic_json(work / "request.json", runner)
-            atomic_json(work / "allocation.json", {key: packet[key] for key in ("imageDigest", "pipelineVersion", "maxAllocatedSeconds", "attemptKey")})
+            atomic_json(control / "request.json", runner)
+            atomic_json(control / "allocation.json", {field: packet[field] for field in ("imageDigest", "pipelineVersion", "maxAllocatedSeconds", "attemptKey")})
             if source is not None:
                 extension = SOURCE_TYPES[packet["mode"]][packet["source"]["contentType"]]
                 with (work / ("source." + extension)).open("xb") as file:
@@ -127,41 +134,76 @@ class Journal:
             db.execute("COMMIT")
         return {"attemptKey": key, "requestSha256": expected, "status": "accepted"}, True
 
-    def run(self, key):
+    def verified_evidence(self, key):
+        require(ATTEMPT.fullmatch(key), "Invalid attempt key")
         work = self.root / key.split(":")[1]
+        control = self.control_root / key.split(":")[1]
+        request = json_file(control / "request.json", 24_000)
+        allocation = json_file(control / "allocation.json", 4000)
+        require(request["attemptKey"] == key and allocation["attemptKey"] == key, "Control identity mismatch")
+        # The controller writes actual allocation and termination evidence.
+        # It is separately trusted and must not be the GPU runner itself.
+        measured = json_file(control / "controller-receipt.json", 8000)
+        result = json_file(work / "result.json", 8000)
+        output = work / "output.mp4"
+        require(output.is_file() and not output.is_symlink() and 12 <= output.stat().st_size <= MAX_BYTES, "Output unavailable")
+        output_hash = digest(output)
+        require(result["attemptKey"] == key and result["codeRevision"] == request["codeRevision"] and
+                result["weightsManifestSha256"] == request["weightsManifestSha256"] and result["outputSha256"] == output_hash, "Runner identity mismatch")
+        require(type(result["durationMs"]) is int and abs(result["durationMs"] - request["durationMs"]) <= 50, "Output duration mismatch")
+        require(set(measured) == {"attemptKey", "imageDigest", "providerRequestId", "allocatedSeconds", "allocationTerminated", "provenanceRef", "outputSha256"}, "Incomplete allocation receipt")
+        require(measured["attemptKey"] == key and measured["imageDigest"] == allocation["imageDigest"] and
+                measured["allocationTerminated"] is True and measured["outputSha256"] == output_hash and
+                type(measured["allocatedSeconds"]) is int and 1 <= measured["allocatedSeconds"] <= allocation["maxAllocatedSeconds"], "Allocation evidence unavailable")
+        for field in ("providerRequestId", "provenanceRef"):
+            require(isinstance(measured[field], str) and 0 < len(measured[field]) <= 200, "Invalid receipt evidence")
+        with output.open("rb") as file:
+            require(file.read(12)[4:8] == b"ftyp", "Invalid output")
+        evidence = {field: measured[field] for field in ("imageDigest", "providerRequestId", "allocatedSeconds", "provenanceRef", "outputSha256")}
+        evidence.update(codeRevision=result["codeRevision"], weightsManifestSha256=result["weightsManifestSha256"],
+                    pipelineVersion=allocation["pipelineVersion"], durationMs=result["durationMs"])
+        return evidence
+
+    def run(self, key):
+        require(ATTEMPT.fullmatch(key), "Invalid attempt key")
+        work = self.root / key.split(":")[1]
+        control = self.control_root / key.split(":")[1]
         with closing(self.connect()) as db:
             if db.execute("UPDATE attempts SET status='running' WHERE key=? AND status='accepted'", (key,)).rowcount != 1:
                 return
         try:
-            request = json_file(work / "request.json", 24_000)
-            allocation = json_file(work / "allocation.json", 4000)
-            self.controller(work, allocation["maxAllocatedSeconds"])
-            # The controller writes actual allocation and termination evidence.
-            # It is separately trusted and must not be the GPU runner itself.
-            measured = json_file(work / "controller-receipt.json", 8000)
-            result = json_file(work / "result.json", 8000)
-            output = work / "output.mp4"
-            require(output.is_file() and not output.is_symlink() and 12 <= output.stat().st_size <= MAX_BYTES, "Output unavailable")
-            output_hash = digest(output)
-            require(result["attemptKey"] == key and result["codeRevision"] == request["codeRevision"] and
-                    result["weightsManifestSha256"] == request["weightsManifestSha256"] and result["outputSha256"] == output_hash, "Runner identity mismatch")
-            require(type(result["durationMs"]) is int and abs(result["durationMs"] - request["durationMs"]) <= 50, "Output duration mismatch")
-            require(set(measured) == {"attemptKey", "imageDigest", "providerRequestId", "allocatedSeconds", "allocationTerminated", "provenanceRef", "outputSha256"}, "Incomplete allocation receipt")
-            require(measured["attemptKey"] == key and measured["imageDigest"] == allocation["imageDigest"] and
-                    measured["allocationTerminated"] is True and measured["outputSha256"] == output_hash and
-                    type(measured["allocatedSeconds"]) is int and 1 <= measured["allocatedSeconds"] <= allocation["maxAllocatedSeconds"], "Allocation evidence unavailable")
-            for field in ("providerRequestId", "provenanceRef"):
-                require(isinstance(measured[field], str) and 0 < len(measured[field]) <= 200, "Invalid receipt evidence")
-            with output.open("rb") as file:
-                require(file.read(12)[4:8] == b"ftyp", "Invalid output")
-            evidence = {field: measured[field] for field in ("imageDigest", "providerRequestId", "allocatedSeconds", "provenanceRef", "outputSha256")}
-            evidence.update(codeRevision=result["codeRevision"], weightsManifestSha256=result["weightsManifestSha256"],
-                            pipelineVersion=allocation["pipelineVersion"], durationMs=result["durationMs"])
+            allocation = json_file(control / "allocation.json", 4000)
+            self.controller(work, control, allocation["maxAllocatedSeconds"])
+            evidence = self.verified_evidence(key)
             with closing(self.connect()) as db:
                 db.execute("UPDATE attempts SET status='completed',evidence=? WHERE key=? AND status='running'", (json.dumps(evidence), key))
         except Exception:
             with closing(self.connect()) as db:
                 db.execute("UPDATE attempts SET status='unknown' WHERE key=? AND status='running'", (key,))
+
+    def recover_completed(self, key):
+        """Receipt-only local recovery. No controller call or new allocation.
+        Unknown without exact independently recorded evidence remains held."""
+        require(ATTEMPT.fullmatch(key), "Invalid attempt key")
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status FROM attempts WHERE key=?", (key,)).fetchone()
+            if row is None or row[0] != "unknown":
+                return False
+            evidence = self.verified_evidence(key)
+            db.execute("UPDATE attempts SET status='completed',evidence=? WHERE key=? AND status='unknown'", (json.dumps(evidence), key))
+            db.execute("COMMIT")
+        return True
+
+    def recover_recorded(self):
+        with closing(self.connect()) as db:
+            keys = [row[0] for row in db.execute("SELECT key FROM attempts WHERE status='unknown'")]
+        for key in keys:
+            try:
+                self.recover_completed(key)
+            except Exception:
+                # No proof of terminal allocation: keep the hold.
+                pass
 
     def output(self, key):
         state = self.status(key)
@@ -260,15 +302,16 @@ def main():
     controller = Path("/config/approved-controller")
     require(controller.is_file() and not controller.is_symlink() and digest(controller) == approved["controllerSha256"], "Controller not approved")
 
-    def execute(work, seconds):
+    def execute(work, control, seconds):
         require(digest(controller) == approved["controllerSha256"], "Controller changed")
         # No shell, no inherited bearer secret, no controller installed by this package.
-        subprocess.run([str(controller), str(work)], check=True, timeout=seconds + 20, stdin=subprocess.DEVNULL,
+        subprocess.run([str(controller), str(work), str(control)], check=True, timeout=seconds + 20, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", **{key: os.environ[key] for key in ("IDENTITY_ENDPOINT", "IDENTITY_HEADER") if key in os.environ}})
 
     # Single instance on persistent storage. Never run overlapping revisions;
     # an unknown record blocks every new allocation until external reconciliation.
-    journal = Journal("/attempts", approved, execute)
+    journal = Journal("/attempts", approved, execute, "/control")
+    journal.recover_recorded()
     ThreadingHTTPServer(("0.0.0.0", 8080), handler(journal, secret)).serve_forever()
 
 

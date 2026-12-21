@@ -16,10 +16,12 @@ WEIGHTS="c"*64
 
 
 def fixture(root):
-    work=Path(root)/ATTEMPT.split(":")[1]
-    work.mkdir()
-    (work/"request.json").write_text(json.dumps({"attemptKey":ATTEMPT,"codeRevision":CODE_REVISION,"weightsManifestSha256":WEIGHTS}))
-    (work/"allocation.json").write_text(json.dumps({"attemptKey":ATTEMPT,"imageDigest":IMAGE.split("@")[1],"pipelineVersion":"v1","maxAllocatedSeconds":120}))
+    work=Path(root)/"work"/ATTEMPT.split(":")[1]
+    control=Path(root)/"control"/ATTEMPT.split(":")[1]
+    work.mkdir(parents=True)
+    control.mkdir(parents=True)
+    (control/"request.json").write_text(json.dumps({"attemptKey":ATTEMPT,"codeRevision":CODE_REVISION,"weightsManifestSha256":WEIGHTS}))
+    (control/"allocation.json").write_text(json.dumps({"attemptKey":ATTEMPT,"imageDigest":IMAGE.split("@")[1],"pipelineVersion":"v1","maxAllocatedSeconds":120}))
     (work/"output.mp4").write_bytes(b"0000ftypmock")
     output_hash=digest(work/"output.mp4")
     (work/"result.json").write_text(json.dumps({"attemptKey":ATTEMPT,"outputSha256":output_hash}))
@@ -50,68 +52,76 @@ def fixture(root):
     def measured(execution,attempt,sha):
         return {"attemptKey":attempt,"imageDigest":config["imageDigest"],"providerRequestId":execution,"allocatedSeconds":45,
                 "allocationTerminated":True,"provenanceRef":"reviewed-meter","outputSha256":sha}
-    return work,config,arm,measured,job
+    return work,control,config,arm,measured,job
 
 
 class ControllerTests(unittest.TestCase):
     def test_exact_job_starts_once_and_requires_separate_meter(self):
         with tempfile.TemporaryDirectory() as root:
-            work,config,arm,measured,_=fixture(root)
-            run(work,config,arm,measured)
-            receipt=json.loads((work/"controller-receipt.json").read_text())
+            work,control,config,arm,measured,_=fixture(root)
+            run(work,control,config,arm,measured)
+            receipt=json.loads((control/"controller-receipt.json").read_text())
             self.assertEqual(receipt["allocatedSeconds"],45)
             starts=[call for call in arm.calls if call[1].endswith("/start")]
             self.assertEqual(len(starts),1)
             self.assertEqual(starts[0][2]["containers"][0]["env"],[{"name":"MKETY_LTX_ATTEMPT","value":ATTEMPT}])
-            with self.assertRaises(ValueError):run(work,config,arm,measured)
+            with self.assertRaises(ValueError):run(work,control,config,arm,measured)
             self.assertEqual(len([c for c in arm.calls if c[1].endswith("/start")]),1)
 
     def test_busy_or_changed_job_never_starts(self):
         for mode in ("busy","changed"):
             with tempfile.TemporaryDirectory() as root:
-                work,config,arm,measured,job=fixture(root)
+                work,control,config,arm,measured,job=fixture(root)
                 if mode=="busy":arm.busy=True
                 else:job["properties"]["configuration"]["replicaRetryLimit"]=1
-                with self.assertRaises(ValueError):run(work,config,arm,measured)
+                with self.assertRaises(ValueError):run(work,control,config,arm,measured)
                 self.assertFalse(any(c[0]=="POST" for c in arm.calls))
 
     def test_async_start_resolves_only_exact_attempt(self):
         with tempfile.TemporaryDirectory() as root:
-            work,config,arm,measured,_=fixture(root)
+            work,control,config,arm,measured,_=fixture(root)
             arm.start_status=202
             arm.visible=True
-            run(work,config,arm,measured)
+            run(work,control,config,arm,measured)
             self.assertEqual(len([c for c in arm.calls if c[1].endswith("/start")]),1)
-            self.assertTrue((work/"controller-receipt.json").exists())
+            self.assertTrue((control/"controller-receipt.json").exists())
         with tempfile.TemporaryDirectory() as root:
-            work,config,arm,measured,_=fixture(root)
+            work,control,config,arm,measured,_=fixture(root)
             arm.start_status=202
             arm.visible=True
             arm.mismatched=True
             arm.status="Running"
-            with self.assertRaises(ValueError):run(work,config,arm,measured)
-            self.assertFalse((work/"controller-receipt.json").exists())
+            with self.assertRaises(ValueError):run(work,control,config,arm,measured)
+            self.assertFalse((control/"controller-receipt.json").exists())
             self.assertFalse(any(c[1].endswith("/stop") for c in arm.calls))
 
     def test_202_or_missing_meter_is_not_a_receipt(self):
         for mode in ("async","meter"):
             with tempfile.TemporaryDirectory() as root:
-                work,config,arm,measured,_=fixture(root)
+                work,control,config,arm,measured,_=fixture(root)
                 if mode=="async":arm.start_status=202
                 else:measured=lambda *_: {}
                 ticks=iter([0,121])
-                with self.assertRaises(ValueError):run(work,config,arm,measured,clock=(lambda:next(ticks)) if mode=="async" else __import__("time").monotonic)
-                self.assertTrue((work/"dispatch.json").exists())
-                self.assertFalse((work/"controller-receipt.json").exists())
+                with self.assertRaises(ValueError):run(work,control,config,arm,measured,clock=(lambda:next(ticks)) if mode=="async" else __import__("time").monotonic)
+                self.assertTrue((control/"dispatch.json").exists())
+                self.assertFalse((control/"controller-receipt.json").exists())
+
+    def test_mismatched_execution_is_never_stopped(self):
+        with tempfile.TemporaryDirectory() as root:
+            work,control,config,arm,measured,_=fixture(root)
+            arm.mismatched=True
+            arm.status="Running"
+            with self.assertRaises(ValueError):run(work,control,config,arm,measured)
+            self.assertFalse(any(c[1].endswith("/stop") for c in arm.calls))
 
     def test_exact_execution_stop_on_deadline(self):
         with tempfile.TemporaryDirectory() as root:
-            work,config,arm,measured,_=fixture(root)
+            work,control,config,arm,measured,_=fixture(root)
             arm.status="Running"
             ticks=iter([0,0,121])
-            with self.assertRaises(ValueError):run(work,config,arm,measured,sleep=lambda _:None,clock=lambda:next(ticks))
+            with self.assertRaises(ValueError):run(work,control,config,arm,measured,sleep=lambda _:None,clock=lambda:next(ticks))
             self.assertIn(("POST",EXECUTION+"/stop",None),arm.calls)
-            self.assertFalse((work/"controller-receipt.json").exists())
+            self.assertFalse((control/"controller-receipt.json").exists())
 
 
 if __name__=="__main__":
