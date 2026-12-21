@@ -86,3 +86,5 @@ Combined Phase 2 regression 9cf966f1: 1751 tests passed, one skipped; lint and a
 Phase 2 offline gates CLOSED at exact 01bd4748; full CI, portable, SDK, isolated candidate and other required checks all passed. 15/27 verified. P3.01 active; live activation remains gated.
 
 P3.01 bounded research and document preparation added pending CI; larger files/PDF, scoped GitHub and LTX remain open.
+
+P3.01: original documents and cumulative tenant storage allowance implemented (0079); final acceptance and physical deletion workflow pending. P3.02: reviewed customer video request and atomic queue plan (0078), pinned portable runner candidate; actual dependency image, weight approval, trusted launcher and P6 GPU receipts still open.

@@ -546,3 +546,7 @@ Migration 0079: separate owner metadata over immutable scoped private artifact r
 ### P3 acceptance correction — 2026-12-21
 
 Narrow the approval registry database dependency to its select/transaction surface, so the reviewed queue path uses the same transaction without an unsafe cast. Extend actual PostgreSQL intake regression to disabled queue, paused route, enabled approval, duplicate review and atomic plan/job persistence. Pre-reservation authorization rejection cannot have dispatched video; return not-dispatched instead of retaining an unnecessary GPU slot. No live runtime activation.
+
+### P3.02 pinned portable LTX candidate — 2026-12-21
+
+Verified upstream exact public source c3a7efb18256cba2d76cc32f5b47811d7c9ad642 and split-checkpoint CLI arguments for distilled text/image, audio two-stage and IC-LoRA video. Add network-isolated one-shot runner, model/source SHA256 checks, one A100 80GB assertion, fixed reviewed modes, conservative size/time bounds and immutable dependency-image build wrapper. No upstream dependency lock committed; reviewed pinned dependency image/SBOM required. CPU-only contract CI added, no actual image build, model downloads or GPU execution. Local elapsed time is not allocated usage; trusted launcher, independent output review and supplier receipts remain required. Commercial clearance remains open. No runtime registration or deployment.

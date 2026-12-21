@@ -66,3 +66,15 @@ jobs:
       - run: node ops/workspace-pdf/extract.test.mjs
       - name: Build isolated PDF image without production secrets
         run: docker build -f ops/workspace-pdf/Dockerfile -t mkety-workspace-pdf:smoke .
+  isolated-studio-ltx-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run CPU-only runner contract fixtures (no model dependencies or weights)
+        run: |
+          cd ops/studio-ltx
+          python3 -m unittest -v test_runner.py
+          sh -n build.sh
