@@ -1,5 +1,5 @@
-import { createBuilderRevision } from './builder-revision';
 import { buildSafeBuilderPreview } from './builder-preview';
+import { createBuilderRevision } from './builder-revision';
 
 it('renders saved layout and CSS without active source elements or external links', async () => {
   const revision = await createBuilderRevision([
@@ -11,4 +11,9 @@ it('renders saved layout and CSS without active source elements or external link
   expect(preview).toContain('.hero { color: red; }');
   expect(preview).not.toMatch(/onclick|<script|<iframe|href=/);
   expect(preview).toContain("default-src 'none'");
+});
+
+it('rejects excessively nested markup', async () => {
+  const revision = await createBuilderRevision([{ path: 'index.html', content: '<div>'.repeat(140) + 'deep' + '</div>'.repeat(140) }]);
+  await expect(buildSafeBuilderPreview(revision, revision.sha256)).rejects.toThrow('complexity');
 });

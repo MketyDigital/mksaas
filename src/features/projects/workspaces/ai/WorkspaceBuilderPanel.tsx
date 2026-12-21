@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { publishStaticSite } from '@/features/deploy/static-site-actions';
+import { BuilderMonacoEditor } from './BuilderMonacoEditor';
 import { buildSafeBuilderPreview } from './builder-preview';
 import type { BuilderFile, BuilderRevision } from './builder-revision';
 
@@ -70,9 +71,8 @@ export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = fa
       <label className="block text-sm">New file path <input className="rounded border p-2" value={path} disabled={busy} onChange={(event) => setPath(event.target.value)} /></label>
       <button type="button" className="rounded border px-3 py-2" disabled={busy || !path || files.length >= 40 || files.some((file) => file.path.toLowerCase() === path.toLowerCase())} onClick={() => { setFiles([...files, { path, content: '' }]); setSelected(path); setPath(''); }}>Add file</button>
       {active ? <div className="space-y-2">
-        <label className="block text-sm">Edit {active.path}
-          <textarea className="block min-h-64 w-full rounded border p-3 font-mono text-sm" spellCheck={false} disabled={busy} value={active.content} onChange={(event) => setFiles(files.map((file) => file.path === active.path ? { ...file, content: event.target.value } : file))} />
-        </label>
+        <p className="text-sm">Edit {active.path}</p>
+        <BuilderMonacoEditor path={active.path} value={active.content} disabled={busy} onChange={(content) => setFiles((current) => current.map((file) => file.path === active.path ? { ...file, content } : file))} />
         <button type="button" className="rounded border px-3 py-2" disabled={busy || active.path === 'index.html'} onClick={() => replace(files.filter((file) => file.path !== active.path))}>Delete selected file</button>
       </div> : null}
       <div className="flex flex-wrap items-center gap-3">

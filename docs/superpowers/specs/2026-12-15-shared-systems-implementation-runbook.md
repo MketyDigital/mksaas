@@ -622,3 +622,7 @@ Prior d7ff696 SDK probe 50845925241 failed lint (two sort-imports errors); corre
 
 ### P4.01 isolated layout preview — 2026-12-21
 Add saved-manifest verification and script-free DOM allowlist layout preview with local CSS and sandboxed opaque-origin iframe, restrictive CSP, no navigation links or active elements. Regression fixture added but not run locally. This is intentionally not arbitrary JavaScript execution; interactive multi-file preview, Monaco integration and browser security tests remain open. No external provider call or production change. P4.01 remains IN_PROGRESS, 17/27.
+
+
+### P4.01 editor integration and preview hardening — 2026-12-21
+Exact 6295a1b main CI 50847622874 passed six of seven jobs, SDK probe 50847622904 passed 421 suites (one skipped) before lint failed; both report one remaining sort-imports error. Portable 50847622742, Content DB 50847622988, migration 50847622951, Workspace/Core/Vinext/provider/host passed; candidate cancelled. Separate type and value imports to correct lint. Add explicitly pinned Monaco 0.55.1 (existing peer lock resolution), local module loader with text fallback, per-file language and editor model. Harden layout parser using inert template and bounded traversal; add nesting fixture. Monaco worker/bundler and browser behavior still require exact-head CI and real browser acceptance; interactive script execution remains open. No production change, paid resource or deployment. P4.01 remains IN_PROGRESS 17/27.

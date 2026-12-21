@@ -92,6 +92,7 @@
     "gray-matter": "^4.0.3",
     "lightningcss": "^1.31.1",
     "lucide-react": "^0.562.0",
+    "monaco-editor": "0.55.1",
     "nanoid": "^5.1.16",
     "next": "^16.4.6",
     "next-intl": "^4.9.2",

@@ -6,11 +6,15 @@ import { verifyBuilderRevision } from './builder-export';
 export async function buildSafeBuilderPreview(revision: BuilderRevision, expected: string): Promise<string> {
   const canonical = await verifyBuilderRevision(revision, expected);
   const entry = canonical.files.find((file) => file.path === 'index.html')!;
-  const parsed = new DOMParser().parseFromString(entry.content, 'text/html');
+  // Template contents are inert, including image and iframe resource loading.
+  const parsed = document.createElement('template');
+  parsed.innerHTML = entry.content;
   const allowed = new Set(['div','span','main','section','article','header','footer','nav','h1','h2','h3','h4','h5','h6','p','ul','ol','li','table','thead','tbody','tr','th','td','strong','em','small','br','hr','pre','code','blockquote','button','label']);
   const blocked = new Set(['script','style','iframe','object','embed','template','svg','math','noscript']);
   const doc = document.implementation.createHTMLDocument('');
-  const copy = (node: Node, parent: Node) => {
+  let count = 0;
+  const copy = (node: Node, parent: Node, depth = 0) => {
+    if (++count > 20000 || depth > 128) throw new Error('Preview layout exceeds complexity limit.');
     if (node.nodeType === 3) { parent.appendChild(doc.createTextNode(node.textContent ?? '')); return; }
     if (node.nodeType !== 1) return;
     const element = node as Element;
@@ -25,9 +29,9 @@ export async function buildSafeBuilderPreview(revision: BuilderRevision, expecte
       }
       parent.appendChild(created); target = created;
     }
-    for (const child of Array.from(node.childNodes)) copy(child, target);
+    for (const child of Array.from(node.childNodes)) copy(child, target, depth + 1);
   };
-  for (const child of Array.from(parsed.body.childNodes)) copy(child, doc.body);
+  for (const child of Array.from(parsed.content.childNodes)) copy(child, doc.body);
   const styles = canonical.files.filter((file) => file.path.endsWith('.css')).map((file) => file.content).join('\n');
   const safeCss = styles.replace(/</g, '\\3c ');
   return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>' + safeCss + '</style></head><body>' + doc.body.innerHTML + '</body></html>';
