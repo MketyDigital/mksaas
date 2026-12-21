@@ -3,11 +3,12 @@
 import { useRef, useState } from 'react';
 
 import { StudioBriefIntake } from './StudioBriefIntake';
+import { StudioVideoRequestPanel } from './StudioVideoRequestPanel';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
-type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; videoMediaEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
@@ -179,6 +180,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
               <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
             </div>)}
           </div>
+          {detail.videoRequestsEnabled&&detail.capabilities?.includes('video-generation')?<StudioVideoRequestPanel key={detail.agreement.contractId} contractId={detail.agreement.contractId} projects={detail.projects} media={detail.media} disabled={busy}/>:null}
           <div className="space-y-2"><h3 className="font-semibold">Production job status</h3>
             <p className="text-sm text-muted-foreground">Only jobs linked to this agreement and with current reviewed source rights are shown. Refresh to retrieve the latest state.</p>
             <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void exclusive(() => open(detail.agreement))}>Refresh agreement and job status</button>

@@ -6,6 +6,14 @@ import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-
 
 import { prepareStudioVideoPlan, type StudioVideoPlan } from './studio-video-plan';
 
+export async function persistStudioVideoPlan(database:Pick<Database,'insert'|'select'>,prepared:Awaited<ReturnType<typeof prepareStudioVideoPlan>>,jobs:Pick<ReturnType<typeof createPostgresJobDelivery>,'submit'>){
+  const job=await jobs.submit({...prepared.admission,inputs:prepared.inputs});
+  await database.insert(studioVideoPlans).values({jobId:job.id,contractId:prepared.plan.contractId,planSha256:prepared.planSha256,plan:prepared.plan}).onConflictDoNothing();
+  const [stored]=await database.select().from(studioVideoPlans).where(eq(studioVideoPlans.jobId,job.id));
+  if(!stored||stored.contractId!==prepared.plan.contractId||stored.planSha256!==prepared.planSha256)throw new Error('Video operation conflict.');
+  return {jobId:job.id,status:job.state.status};
+}
+
 /** Internal only. Caller must load current contract, safety/rights and
  * licensed policy from trusted records. No client-supplied approvals. */
 export async function enqueueStudioVideo(database:Database,raw:unknown,authorize:(plan:StudioVideoPlan)=>Promise<void>) {
@@ -14,12 +22,7 @@ export async function enqueueStudioVideo(database:Database,raw:unknown,authorize
   return database.transaction(async tx=>{
     await authorize(prepared.plan);
     const jobs=createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000});
-    const job=await jobs.submit({...prepared.admission,inputs:prepared.inputs});
-    await tx.insert(studioVideoPlans).values({jobId:job.id,contractId:prepared.plan.contractId,planSha256:prepared.planSha256,plan:prepared.plan})
-      .onConflictDoNothing();
-    const [stored]=await tx.select().from(studioVideoPlans).where(eq(studioVideoPlans.jobId,job.id));
-    if(!stored||stored.contractId!==prepared.plan.contractId||stored.planSha256!==prepared.planSha256)throw new Error('Video operation conflict.');
-    return {jobId:job.id,status:job.state.status};
+    return persistStudioVideoPlan(tx,prepared,jobs);
   });
 }
 export async function loadStudioVideoPlan(database:Database,jobId:string,tenantId:string,projectId:string) {

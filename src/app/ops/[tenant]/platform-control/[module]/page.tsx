@@ -5,6 +5,7 @@ import { WorkspaceSpeechOpsPanel } from '@/features/ai-runtime/components/Worksp
 import { AiCommercialControlPanel } from '@/features/ai-runtime/components/AiCommercialControlPanel';
 import { getAiCommercialControlOverview } from '@/features/ai-runtime/server/commercial-admin-queries';
 import { reviewSharedRuntimeAlert, saveSharedRuntimeControl, saveWorkspaceResearchQuota } from '@/features/ai-runtime/server/shared-runtime-control-operator';
+import { StudioVideoRequestOpsPanel } from '@/features/ai-runtime/components/StudioVideoRequestOpsPanel';
 import { createStudioVideoApprovals } from '@/features/ai-runtime/server/studio-video-approvals';
 import { approveStudioVideoPolicy, setStudioVideoPolicyEnabled } from '@/features/ai-runtime/server/studio-video-operator';
 import { approveStudioImageRoute, setStudioImageRouteEnabled } from '@/features/ai-runtime/server/studio-image-operator';
@@ -551,6 +552,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
         <Card>
           <CardHeader><CardTitle>Studio LTX agreement approvals</CardTitle><CardDescription>Paused by default. No GPU provisioning or inference action. Review exact model and image digests, license eligibility, downstream terms, acceptable-use policy, provenance, trade compliance and runtime evidence before approval.</CardDescription></CardHeader>
           <CardContent className="space-y-3">
+            {process.env.MKETY_STUDIO_VIDEO_REQUESTS_ENABLED==='true'?<StudioVideoRequestOpsPanel tenant={tenant}/>:null}
             {videoApprovals === null ? <p>Approvals unavailable.</p> : videoApprovals.map(row=><div key={row.id} className="rounded border p-3 text-sm">
               <p>Agreement {row.contractId} · project {row.projectId} · route {row.routeId}</p>
               <p>{row.enabled ? 'Enabled' : 'Paused'} · reviewed by {row.approvedBy}</p>

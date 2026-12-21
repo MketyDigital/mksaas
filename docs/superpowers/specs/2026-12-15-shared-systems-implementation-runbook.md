@@ -534,3 +534,7 @@ Reviewed public LTX-2.x Community License dated 2026-08-11, amended 2026-11-11: 
 ### P3.01 opt-in private reference library — 2026-12-21
 
 Migration 0077 adds owner/project/tenant-scoped reusable extracted text (not original raw uploads), deduplication, list/read/delete and explicit attach, no automatic provider calls. Tenant lock serializes shared storage allowance and policy edits; default 100 copies/2 MB, configurable in Ops; lowering limits blocks new copies but preserves existing reads and deletion. Original documents and larger binary artifact storage remain open, no new storage resources or customer activation. PostgreSQL regression and exact-head CI pending.
+
+### P3.02 customer video intake and reviewed queue boundary — 2026-12-21
+
+Migration 0078: private named-seat requests against active agreement/project; server pins existing reviewed source revision and rights, idempotent customer intake with 20 requests/contract/day. No customer-selected policy or automatic job. Ops separately reviews exact request and evidence, rejects or queues with enabled matching immutable approval and independent disabled queue flag; request and job plan committed together. Customer status projection omits prompt, billing/provider data and lease tokens. Queue is not runtime registration, live funding settlement or license clearance. Tests pending.
