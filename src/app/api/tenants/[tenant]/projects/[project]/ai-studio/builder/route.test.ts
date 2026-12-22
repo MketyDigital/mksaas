@@ -37,8 +37,8 @@ const store = {
 function context() {
   return { params: Promise.resolve({ tenant: 'tenant-a', project: 'project-a' }) };
 }
-function request(method: 'GET' | 'POST', url = 'https://example.test/api/builder', body?: string, headers: Record<string, string> = {}) {
-  return new Request(url, { method, ...(body === undefined ? {} : { body }), headers });
+function request(method: 'GET' | 'POST', url: string | undefined = 'https://example.test/api/builder', body?: string, headers: Record<string, string> = {}) {
+  return new Request(url ?? 'https://example.test/api/builder', { method, ...(body === undefined ? {} : { body }), headers });
 }
 
 describe('workspace builder route', () => {
