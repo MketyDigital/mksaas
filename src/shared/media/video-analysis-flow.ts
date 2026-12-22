@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { SourceCitation } from '@/features/ai-runtime/providers/capability-contracts';
 
 import { buildVideoExplanationMessages, validateIndexedVideoEvidence } from './indexed-video-evidence';
-import { videoIndexScopeSchema, type VideoIndexScope } from './video-index-lifecycle';
+import { type VideoIndexScope, videoIndexScopeSchema } from './video-index-lifecycle';
 
 const questionSchema = z.string().trim().min(1).max(2000);
 const citationSchema = z.strictObject({
