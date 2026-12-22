@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
+import { blake3 } from '@noble/hashes/blake3';
+import { bytesToHex } from '@noble/hashes/utils';
 
 import type { StaticHostingTransport } from './hosting-contracts';
-import type { StaticSiteArtifact } from './static-site-artifact';
+import { builderResponseHeaders, type StaticSiteArtifact } from './static-site-artifact';
 
 interface CloudflareEnvelope<T> {
   success?: boolean;
@@ -11,9 +12,11 @@ interface CloudflareEnvelope<T> {
 
 export type CloudflarePagesTransport = StaticHostingTransport;
 
-function digest(value: string) {
-  // Pages' asset API uses the MD5 content hash, matching Wrangler's upload manifest.
-  return createHash('md5').update(value).digest('hex');
+function digest(path: string, value: string) {
+  // Match Wrangler Pages hashFile: base64 payload plus the original extension.
+  const name = path.split('/').pop()!;
+  const extension = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1) : '';
+  return bytesToHex(blake3(base64(value) + extension)).slice(0, 32);
 }
 
 function base64(value: string) {
@@ -80,19 +83,30 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
   async deploy(input: { projectName: string; artifact: StaticSiteArtifact; releaseRef: string }) {
     if (!/^[a-z0-9][a-z0-9-]{1,56}[a-z0-9]$/.test(input.projectName))
       throw new Error('Static site project name is invalid.');
+    const files = input.artifact.files.filter((file) => file.path !== '_headers');
+    const headers = input.artifact.files.filter((file) => file.path === '_headers');
+    if (headers.length > 1 || (headers.length && headers[0]!.content !== builderResponseHeaders)) {
+      throw new Error('Unsupported Pages response headers.');
+    }
+    const hashes = files.map((file) => digest(file.path, file.content));
+    const types = new Map<string, string>();
+    for (const [index, hash] of hashes.entries()) {
+      const type = files[index]!.contentType;
+      if (types.has(hash) && types.get(hash) !== type) throw new Error('Conflicting Pages asset types.');
+      types.set(hash, type);
+    }
     const project = await this.ensureProject(input.projectName);
     const { jwt } =
       (await this.request<{ jwt?: string }>(
         `/accounts/${encodeURIComponent(this.config.accountId)}/pages/projects/${encodeURIComponent(input.projectName)}/upload-token`,
       )) ?? {};
     if (!jwt) throw new Error('Cloudflare Pages did not issue an asset upload token.');
-    const hashes = input.artifact.files.map((file) => digest(file.content));
     const missing = await this.request<string[]>(
       '/pages/assets/check-missing',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hashes }),
+        body: JSON.stringify({ hashes: [...types.keys()] }),
       },
       { token: jwt },
     );
@@ -103,8 +117,8 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
     if (missingHashes.size) {
       const uploadPayload: Array<{ key: string; value: string; metadata: { contentType: string }; base64: true }> = [];
       for (const [index, hash] of hashes.entries()) {
-        const file = input.artifact.files[index]!;
-        if (missingHashes.has(hash))
+        const file = files[index]!;
+        if (missingHashes.delete(hash))
           uploadPayload.push({
             key: hash,
             value: base64(file.content),
@@ -122,8 +136,9 @@ export class CloudflarePagesApiTransport implements CloudflarePagesTransport {
         { token: jwt },
       );
     }
-    const manifest = Object.fromEntries(input.artifact.files.map((file, index) => [`/${file.path}`, hashes[index]]));
+    const manifest = Object.fromEntries(files.map((file, index) => [`/${file.path}`, hashes[index]]));
     const deploymentForm = new FormData();
+    if (headers.length) deploymentForm.set('_headers', new Blob([builderResponseHeaders]), '_headers');
     deploymentForm.set('manifest', JSON.stringify(manifest));
     deploymentForm.set('branch', project.production_branch || 'main');
     deploymentForm.set('commit_message', input.releaseRef.slice(0, 160));

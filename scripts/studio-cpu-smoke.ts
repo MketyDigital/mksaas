@@ -1,0 +1,53 @@
+/** Offline fixture only. Run with node --import tsx scripts/studio-cpu-smoke.ts. */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+
+import { executeCpuProcessing } from '../src/shared/media/cpu-executor';
+import type { CpuProcessingRequest } from '../src/shared/media/cpu-processing';
+
+const ffmpeg = '/usr/bin/ffmpeg';
+const ffprobe = '/usr/bin/ffprobe';
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+async function smoke() {
+  const bytes = execFileSync(ffmpeg, [
+    '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24',
+    '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '1', '-c:v', 'libx264', '-threads', '2',
+    '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+  ], { timeout: 15000 });
+  const source = { artifactId: randomUUID(), revisionId: randomUUID(), rightsDecisionId: randomUUID(),
+    sha256: sha256(bytes), durationMs: 1000 };
+  const cases: CpuProcessingRequest[] = [
+    { operation: 'thumbnail', source, atMs: 250 },
+    { operation: 'trim', source, startMs: 125, endMs: 875 },
+    { operation: 'resize', source, resolution: '720p' },
+    { operation: 'compress', source, quality: 'compact' },
+    { operation: 'mix', source, soundtrack: source, originalVolume: 0.4, soundtrackVolume: 0.3 },
+    { operation: 'join', sources: [source, source] },
+  ];
+  for (const plan of cases) {
+    let checks = 0;
+    const result = await executeCpuProcessing(plan, {
+      ffmpeg, ffprobe, signal: AbortSignal.timeout(30000),
+      authorize: async (item) => { assert.deepEqual(item, source); checks++; },
+      readSource: async () => bytes,
+    });
+    assert.equal(checks, plan.operation === 'mix' || plan.operation === 'join' ? 6 : 3);
+    assert.equal(result.sha256, sha256(result.bytes));
+    assert.equal(result.contentType, plan.operation === 'thumbnail' ? 'image/png' : 'video/mp4');
+    const info = JSON.parse(execFileSync(ffprobe, [
+      '-v', 'error', '-count_frames', '-show_entries', 'stream=codec_type,width,height', '-of', 'json', 'pipe:0',
+    ], { input: result.bytes, timeout: 10000 }).toString()) as {
+      streams: Array<{ codec_type: string; width?: number; height?: number }>;
+    };
+    const video = info.streams.filter((stream) => stream.codec_type === 'video');
+    assert.equal(video.length, 1);
+    if (plan.operation === 'resize') assert.deepEqual([video[0]?.width, video[0]?.height], [1280, 720]);
+    assert.equal(info.streams.some((stream) => stream.codec_type === 'audio'),
+      plan.operation !== 'thumbnail' && plan.operation !== 'join');
+    console.log(plan.operation, result.contentType, result.durationMs, result.bytes.length);
+  }
+}
+
+smoke().catch((error: unknown) => { console.error(error); process.exitCode = 1; });

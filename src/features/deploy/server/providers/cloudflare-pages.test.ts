@@ -1,3 +1,4 @@
+/** @jest-environment node */
 import { CloudflarePagesApiTransport } from './cloudflare-pages';
 
 const accountId = 'a'.repeat(32);
@@ -18,7 +19,7 @@ describe('Cloudflare Pages API transport', () => {
       .mockResolvedValueOnce(ok({}, 404))
       .mockResolvedValueOnce(ok({ name: 'mkety-acme-site', production_branch: 'main' }))
       .mockResolvedValueOnce(ok({ jwt: 'upload-jwt' }))
-      .mockResolvedValueOnce(ok(['4b214a5d71afee6f818a599f43db3e56']))
+      .mockResolvedValueOnce(ok(['8deb79e268ae1932009657bb3e496c87']))
       .mockResolvedValueOnce(ok({ id: 'upload' }))
       .mockResolvedValueOnce(ok({ id: 'deploy-1', url: 'https://mkety-acme-site.pages.dev/' }))
       .mockResolvedValueOnce(ok({ latest_stage: { name: 'deploy', status: 'success' } }));
@@ -41,7 +42,7 @@ describe('Cloudflare Pages API transport', () => {
     expect(new Headers(fetcher.mock.calls[3]?.[1]?.headers).get('Authorization')).toBe('Bearer upload-jwt');
     expect(JSON.parse(String(fetcher.mock.calls[4]?.[1]?.body))).toEqual([
       {
-        key: '4b214a5d71afee6f818a599f43db3e56',
+        key: '8deb79e268ae1932009657bb3e496c87',
         value: 'PGgxPkhlbGxvPC9oMT4=',
         metadata: { contentType: 'text/html; charset=utf-8' },
         base64: true,

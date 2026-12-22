@@ -1,4 +1,4 @@
-import type { StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
+import { builderResponseHeaders, type StaticSiteArtifact } from '@/features/deploy/server/providers/static-site-artifact';
 import type { BuilderRevision } from './builder-revision';
 import { verifyBuilderRevision } from './builder-export';
 
@@ -10,7 +10,6 @@ const types: Record<string, string> = {
   txt: 'text/plain; charset=utf-8',
   md: 'text/plain; charset=utf-8',
 };
-const policy = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'";
 
 /** Static-only conversion; source requiring compilation stays in ZIP/CPU execution. */
 export async function createBuilderStaticArtifact(revision: BuilderRevision, expected: string): Promise<StaticSiteArtifact> {
@@ -22,6 +21,6 @@ export async function createBuilderStaticArtifact(revision: BuilderRevision, exp
     return { path, content, contentType };
   });
   files.push({ path: '_headers', contentType: 'text/plain; charset=utf-8',
-    content: `/*\n  Content-Security-Policy: ${policy}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n` });
+    content: builderResponseHeaders });
   return { files };
 }
