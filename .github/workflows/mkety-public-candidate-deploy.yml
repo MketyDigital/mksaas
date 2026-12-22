@@ -43,7 +43,7 @@ env:
 jobs:
   candidate:
     name: Verify and deploy isolated public candidate
-    if: (github.event_name == 'workflow_dispatch' && inputs.pages_smoke_only != true) || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' && inputs.pages_smoke_only != true
     concurrency:
       group: mkety-staging-content-db
       cancel-in-progress: false
