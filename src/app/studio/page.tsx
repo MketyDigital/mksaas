@@ -13,5 +13,5 @@ export default async function StudioPortalPage() {
     process.env.MKETY_STUDIO_PORTAL_ENABLED !== 'true' || process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true') notFound();
   const briefsEnabled = process.env.MKETY_STUDIO_BRIEFS_ENABLED === 'true';
   const salesEmail = briefsEnabled ? ((await getPublishedPublicChrome()).settings.salesEmail ?? '') : '';
-  return <StudioPortalClient briefsEnabled={briefsEnabled} salesEmail={salesEmail} />;
+  return <StudioPortalClient briefsEnabled={briefsEnabled} salesEmail={salesEmail} speechEnabled={process.env.MKETY_STUDIO_SPEECH_PORTAL_ENABLED === 'true' && process.env.MKETY_STUDIO_SPEECH_ENABLED === 'true' && process.env.MKETY_STUDIO_CAPABILITIES_ENABLED === 'true'} />;
 }

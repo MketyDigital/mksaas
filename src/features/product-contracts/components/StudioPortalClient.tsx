@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { StudioBriefIntake } from './StudioBriefIntake';
+import { StudioSpeechPanel } from './StudioSpeechPanel';
 import { StudioVideoRequestPanel } from './StudioVideoRequestPanel';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
@@ -12,7 +13,7 @@ type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string
 type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
-export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnabled: boolean; salesEmail: string }) {
+export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = false }: { briefsEnabled: boolean; salesEmail: string; speechEnabled?: boolean }) {
   const [agreements, setAgreements] = useState<Agreement[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [contract, setContract] = useState<Contract | null>(null);
@@ -205,6 +206,8 @@ export function StudioPortalClient({ briefsEnabled, salesEmail }: { briefsEnable
             <video key={preview.artifactId} src={preview.url} controls preload="metadata" className="max-h-96 w-full rounded" />
             <button type="button" className="rounded border px-3 py-1" onClick={()=>setPreview(null)}>Close preview</button>
           </section>:null}
+          {speechEnabled && detail.tenantId && detail.capabilities?.some((capability) => ['speech-synthesis', 'transcription'].includes(capability)) ?
+            <StudioSpeechPanel key={detail.agreement.contractId} tenantId={detail.tenantId} contractId={detail.agreement.contractId} engagementId={detail.agreement.engagementId} projects={detail.projects} media={detail.media} capabilities={detail.capabilities} disabled={busy} /> : null}
           {detail.videoRequestsEnabled&&detail.capabilities?.includes('video-generation')?<StudioVideoRequestPanel key={detail.agreement.contractId} contractId={detail.agreement.contractId} projects={detail.projects} media={detail.media} disabled={busy}/>:null}
           <div className="space-y-2"><h3 className="font-semibold">Production job status</h3>
             <p className="text-sm text-muted-foreground">Only jobs linked to this agreement and with current reviewed source rights are shown. Refresh to retrieve the latest state.</p>
