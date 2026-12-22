@@ -2,27 +2,27 @@ import { z } from 'zod';
 
 import { validateIndexedVideoEvidence } from './indexed-video-evidence';
 
-const scopeSchema = z.strictObject({ product: z.enum(['studio','factsport-tv']), tenantId: z.uuid(), projectId: z.uuid(), contractId: z.uuid(),
+export const videoIndexScopeSchema = z.strictObject({ product: z.enum(['studio','factsport-tv']), tenantId: z.uuid(), projectId: z.uuid(), contractId: z.uuid(),
   artifactId: z.uuid(), revisionId: z.uuid(), rightsDecisionId: z.uuid(), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
   sourceDurationMs: z.number().int().positive().max(1800000), preset: z.enum(['standard-video','standard-audio']),
   version: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/) });
-type Scope = z.infer<typeof scopeSchema>;
+export type VideoIndexScope = z.infer<typeof videoIndexScopeSchema>;
 type Evidence = ReturnType<typeof validateIndexedVideoEvidence>;
-type RecordState = { state: 'dispatching' | 'pending' | 'completed' | 'failed' | 'reconcile'; providerId?: string; evidence?: Evidence };
+export type VideoIndexRecordState = { state: 'dispatching' | 'pending' | 'completed' | 'failed' | 'reconcile'; providerId?: string; evidence?: Evidence };
 type Dependencies = {
-  authorize(scope: Scope): Promise<void>;
-  read(key: string): Promise<RecordState | null>;
+  authorize(scope: VideoIndexScope): Promise<void>;
+  read(key: string): Promise<VideoIndexRecordState | null>;
   /** Atomic durable claim; never return true twice for a key. */
   claim(key: string): Promise<boolean>;
   /** Compare-and-set, rejecting stale or mismatched provider IDs. */
-  transition(key: string, expected: RecordState, next: RecordState): Promise<void>;
+  transition(key: string, expected: VideoIndexRecordState, next: VideoIndexRecordState): Promise<void>;
   /** Must reserve authorized commercial usage before submission. */
-  submit(scope: Scope, key: string, signal: AbortSignal): Promise<string>;
-  poll(scope: Scope, providerId: string, signal: AbortSignal): Promise<{ state: 'pending' | 'failed' } | { state: 'completed'; evidence: unknown }>;
+  submit(scope: VideoIndexScope, key: string, signal: AbortSignal): Promise<string>;
+  poll(scope: VideoIndexScope, providerId: string, signal: AbortSignal): Promise<{ state: 'pending' | 'failed' } | { state: 'completed'; evidence: unknown }>;
 };
 const providerIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export async function indexCacheKey(raw: unknown) {
-  const scope = scopeSchema.parse(raw);
+  const scope = videoIndexScopeSchema.parse(raw);
   const bytes = new TextEncoder().encode(JSON.stringify(scope));
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -31,7 +31,7 @@ export async function indexCacheKey(raw: unknown) {
  * resubmission or provider choice. Ambiguous submission requires reconciliation.
  * Storage/transport/ledger must be durable trusted server implementations. */
 export async function advanceVideoIndex(raw: unknown, deps: Dependencies, signal: AbortSignal) {
-  const scope = scopeSchema.parse(raw);
+  const scope = videoIndexScopeSchema.parse(raw);
   const key = await indexCacheKey(scope);
   signal.throwIfAborted();
   await deps.authorize(scope);

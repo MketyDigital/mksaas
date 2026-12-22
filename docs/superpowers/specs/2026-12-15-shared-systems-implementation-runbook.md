@@ -650,3 +650,7 @@ Prior 9b83bb8 SDK 50988558002 blocked at audit by newly reported PapaParse <5.7.
 
 ### P4 preparatory media mixing and index lifecycle — 2026-12-22
 7023ecf Workspace 50990538350, Core 50990538173, portable 50990538204, Content DB 50990538207 and migration/host/provider/Vinext passed. SDK audit still failed; main CI ongoing, candidate cancelled. Add bounded MP4 audio-stream mixing (two video containers with audio, not standalone WAV yet), deterministic source/contract/rights/version keyed index lifecycle with atomic claim/CAS dependency contracts, explicit ambiguous dispatch reconciliation, rights rechecks and verified evidence; offline fixtures. Durable implementation, real Indexer transport, admission/settlement, actual binary tests and UI are not complete. P4.01 remains active 17/27. No paid execution or production changes.
+
+
+### P4 preparatory durable index cache — 2026-12-22
+Exact b271b7f main CI 50991432578 passed six non-audit jobs; security audit alone failed. Add migration 0081, scoped Postgres cache with atomic claims and JSONB compare-and-set transitions, lifecycle type exports and concurrency/restart isolation fixture. Snapshot assembled from prior metadata, not locally generated. No live transport or customer endpoint, no paid execution; exact-head validation needed. P4.01 remains active 17/27.
