@@ -16,7 +16,7 @@ export const cpuProcessingSchema = z.discriminatedUnion('operation', [
 export type CpuProcessingRequest = z.infer<typeof cpuProcessingSchema>;
 const seconds = (ms: number) => (ms / 1000).toFixed(3);
 const common = ['-nostdin', '-hide_banner', '-v', 'error', '-n'];
-const input = (index: number) => ['-protocol_whitelist', 'file', '-i', 'input-' + index + '.mp4'];
+const input = (index: number) => ['-protocol_whitelist', 'file', '-f', 'mov', '-i', 'input-' + index + '.mp4'];
 const encode = ['-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart'];
 
 /** Pure CPU worker plan. Paths are fixed worker-owned names, never customer
@@ -28,7 +28,7 @@ export function planCpuProcessing(raw: unknown) {
   const total = sources.reduce((sum, item) => sum + item.durationMs, 0);
   if (total > 1_800_000) throw new Error('CPU processing duration limit exceeded.');
   const probes = sources.map((_, index) => ['-v', 'error', '-protocol_whitelist', 'file',
-    '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', 'input-' + index + '.mp4']);
+    '-f', 'mov', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', 'input-' + index + '.mp4']);
   const prefix = [...common, ...sources.flatMap((_, index) => input(index))];
   let args: string[], output = 'output.mp4', expectedDurationMs = total;
   switch (request.operation) {

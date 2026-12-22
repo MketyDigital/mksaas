@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,8 +21,9 @@ async function run(binary: string, args: string[], cwd: string, signal: AbortSig
   signal.throwIfAborted();
   if (!binary.startsWith('/')) throw new Error('Absolute worker binary required.');
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn(binary, args, { cwd, shell: false, stdio: 'pipe',
       env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' } });
+    child.stdin.end();
     const chunks: Buffer[] = [];
     let size = 0, failed = false;
     const stop = () => { failed = true; child.kill('SIGKILL'); };

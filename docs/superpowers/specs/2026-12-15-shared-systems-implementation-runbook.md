@@ -638,3 +638,7 @@ Add bounded CPU-only FFprobe/FFmpeg argument plans for trim, resize, compress, t
 
 ### P4 preparatory CPU execution and SVG scenes — 2026-12-22
 Prior 9b83bb8 SDK 50988558002 blocked at audit by newly reported PapaParse <5.7.1 and parse5 >=7 <8.1.1 high DoS advisories; portable, migration, Workspace/Core/Vinext/provider/host passed; main CI running, Content DB cancelled. Do not waive audit. Patched lock regeneration needs trusted registry resolution. Add Node CPU executor with fixed private temp names, digest checks, authorization rechecks, bounded subprocess output, timeout, FFprobe validation, output caps and cleanup. Add deterministic escaped SVG scenes based on approved facts, offline negative tests. Worker OS isolation and actual binary fixtures, artifact publication/accounting, Three.js/Blender and provider analysis remain open. Formal P4.01 gate unchanged 17/27. No live resources or production changes.
+
+
+### P4 CPU type repair and caption derivative — 2026-12-22
+849ece6 Core 50989684250 and Workspace 50989684285 tests passed but typecheck failed on spawn overload; use standard pipe stdio, close stdin, constrain input demuxer to MOV/MP4. SDK 50989684292 still blocked by PapaParse and parse5 advisories; no bypass or guessed lock integrity. Add deterministic bounded escaped WebVTT generator and tests. Actual worker binaries, storage, billing and delivery remain unverified; no production changes. P4.01 active 17/27.
