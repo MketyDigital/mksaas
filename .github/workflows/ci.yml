@@ -45,6 +45,12 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Run Studio CPU media fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          node --import tsx scripts/studio-cpu-smoke.ts
+
       - name: Build and load isolated Azure shared-job Functions
         run: |
           node scripts/build-shared-job-functions.mjs
