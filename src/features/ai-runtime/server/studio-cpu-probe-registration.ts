@@ -18,6 +18,9 @@ const enabled = () => process.env.MKETY_STUDIO_CPU_PROBE_WORKER_ENABLED === 'tru
  */
 export function createStudioCpuProbeWorkerRegistration(database: Database, fetcher: typeof fetch = fetch) {
   if (!enabled()) return null;
+  if (!z.uuid().safeParse(process.env.MKETY_STUDIO_STORAGE_CLIENT_ID).success) {
+    throw new Error('Dedicated Studio storage identity unavailable.');
+  }
   const media = createStudioPrivateMedia(database, fetcher);
   const rights = createStudioArtifactRightsService(database);
   const registration = createStudioCpuProbeWorker({
@@ -51,8 +54,8 @@ export function createStudioCpuProbeWorkerRegistration(database: Database, fetch
       };
       return media.content.read(artifact, 24_000_000, signal);
     },
-    persist: ({ jobId, requestSha256, scope, inspection }) => persistStudioCpuProbeResult(database, {
-      jobId, requestSha256, planSha256: scope.planSha256, inspection,
+    persist: ({ jobId, requestSha256, scope, source, inspection }) => persistStudioCpuProbeResult(database, {
+      jobId, requestSha256, planSha256: scope.planSha256, source, inspection,
     }),
   });
   return [route, registration] as const;

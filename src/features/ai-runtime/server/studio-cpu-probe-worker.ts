@@ -94,6 +94,7 @@ export function createStudioCpuProbeWorker(config: {
       });
       if (!await config.currentLease(job.id, job.state.token)) return 'unknown';
       await config.authorizeSource(prepared.source, scope, signal);
+      if (!await config.currentLease(job.id, job.state.token)) return 'unknown';
       signal.throwIfAborted();
       await config.persist({ jobId: job.id, requestSha256: job.requestSha256, scope, source: prepared.source, inspection, signal });
       return 'completed';
