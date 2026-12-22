@@ -1,0 +1,99 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
+import type { JobHandler, JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
+import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
+import { probeCpuMedia } from '@/shared/media/cpu-executor';
+import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
+
+const id = z.uuid();
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const requestSchema = z.strictObject({
+  contractId: id,
+  requestSha256: digest,
+  source: z.strictObject({
+    artifactId: id,
+    revisionId: id,
+    rightsDecisionId: id,
+    sha256: digest,
+    byteLength: z.number().int().positive().max(24_000_000),
+    contentType: z.enum(['video/mp4', 'audio/wav']),
+  }),
+});
+type Source = z.infer<typeof requestSchema>['source'];
+type Inspection = Awaited<ReturnType<typeof probeCpuMedia>>;
+type ProbeScope = Pick<VideoIndexScope, 'product' | 'tenantId' | 'projectId' | 'contractId' | 'artifactId' | 'revisionId' | 'rightsDecisionId' | 'sourceSha256'> & {
+  operationKey: string;
+};
+
+/** Runs metadata probing only in the isolated shared CPU worker. Customer input
+ * cannot supply duration or preset; both come from FFprobe and are persisted
+ * only after lease and rights checks pass again.
+ */
+export function createStudioCpuProbeWorker(config: {
+  enabled?: () => boolean;
+  load(job: { id: string; tenantId: string; projectId: string }, signal: AbortSignal): Promise<unknown | null>;
+  currentLease(jobId: string, token: string): Promise<boolean>;
+  authorizeSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<void>;
+  readSource(source: Source, signal: AbortSignal): Promise<Uint8Array>;
+  ffprobe: string;
+  persist(input: {
+    jobId: string;
+    requestSha256: string;
+    source: Source;
+    inspection: Inspection;
+    signal: AbortSignal;
+  }): Promise<void>;
+  probe?: typeof probeCpuMedia;
+}): JobHandlerRegistration {
+  const handler: JobHandler = async (job, signal, inputs) => {
+    if ((config.enabled?.() ?? process.env.MKETY_STUDIO_CPU_PROBE_ENABLED === 'true') === false ||
+      job.product !== 'studio' || job.operation !== 'studio-cpu-probe-v1') return 'not-dispatched';
+    signal.throwIfAborted();
+    const loaded = await config.load({ id: job.id, tenantId: job.tenantId, projectId: job.projectId }, signal);
+    if (loaded === null) return 'not-dispatched';
+    const prepared = requestSchema.parse(loaded);
+    if (prepared.requestSha256 !== job.requestSha256 || inputs.size !== 1) return 'not-dispatched';
+    const artifact = inputs.get('source') as PrivateArtifact | undefined;
+    if (!artifact || artifact.revision.product !== 'studio' || artifact.revision.tenantId !== job.tenantId ||
+      artifact.revision.projectId !== job.projectId || artifact.revision.artifactId !== prepared.source.artifactId ||
+      artifact.revision.revisionId !== prepared.source.revisionId || artifact.sha256 !== prepared.source.sha256 ||
+      artifact.byteLength !== prepared.source.byteLength || artifact.contentType !== prepared.source.contentType) return 'not-dispatched';
+
+    const scope: ProbeScope = {
+      product: 'studio',
+      tenantId: job.tenantId,
+      projectId: job.projectId,
+      contractId: prepared.contractId,
+      artifactId: prepared.source.artifactId,
+      revisionId: prepared.source.revisionId,
+      rightsDecisionId: prepared.source.rightsDecisionId,
+      sourceSha256: prepared.source.sha256,
+      operationKey: 'studio-probe-' + job.id,
+    };
+    let probeStarted = false;
+    try {
+      signal.throwIfAborted();
+      if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
+      await config.authorizeSource(prepared.source, scope, signal);
+      const bytes = await config.readSource(prepared.source, signal);
+      if (bytes.byteLength !== prepared.source.byteLength ||
+        createHash('sha256').update(bytes).digest('hex') !== prepared.source.sha256) return 'not-dispatched';
+      signal.throwIfAborted();
+      probeStarted = true;
+      const inspection = await (config.probe ?? probeCpuMedia)(bytes, {
+        ffprobe: config.ffprobe,
+        contentType: prepared.source.contentType,
+        signal,
+      });
+      if (!await config.currentLease(job.id, job.state.token)) return 'unknown';
+      await config.authorizeSource(prepared.source, scope, signal);
+      signal.throwIfAborted();
+      await config.persist({ jobId: job.id, requestSha256: job.requestSha256, source: prepared.source, inspection, signal });
+      return 'completed';
+    } catch {
+      return signal.aborted ? 'unknown' : probeStarted ? 'failed' : 'not-dispatched';
+    }
+  };
+  return handler;
+}
