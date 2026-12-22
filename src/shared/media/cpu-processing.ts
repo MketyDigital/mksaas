@@ -6,7 +6,7 @@ const source = z.strictObject({
   artifactId: z.uuid(), revisionId: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
   rightsDecisionId: z.uuid(), durationMs: duration,
 });
-const soundtrack = source.extend({ contentType: z.literal('audio/wav') });
+const soundtrack = z.union([source, source.extend({ contentType: z.literal('audio/wav') })]);
 export const cpuProcessingSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('trim'), source, startMs: z.number().int().nonnegative(), endMs: duration }),
   z.strictObject({ operation: z.literal('resize'), source, resolution: dimensions }),
