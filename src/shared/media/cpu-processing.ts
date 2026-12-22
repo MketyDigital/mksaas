@@ -6,18 +6,23 @@ const source = z.strictObject({
   artifactId: z.uuid(), revisionId: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
   rightsDecisionId: z.uuid(), durationMs: duration,
 });
+const soundtrack = source.extend({ contentType: z.literal('audio/wav') });
 export const cpuProcessingSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('trim'), source, startMs: z.number().int().nonnegative(), endMs: duration }),
   z.strictObject({ operation: z.literal('resize'), source, resolution: dimensions }),
   z.strictObject({ operation: z.literal('compress'), source, quality: z.enum(['standard', 'compact']) }),
   z.strictObject({ operation: z.literal('thumbnail'), source, atMs: z.number().int().nonnegative() }),
-  z.strictObject({ operation: z.literal('mix'), source, soundtrack: source, originalVolume: z.number().min(0).max(1), soundtrackVolume: z.number().min(0).max(1) }),
+  z.strictObject({ operation: z.literal('mix'), source, soundtrack, originalVolume: z.number().min(0).max(1), soundtrackVolume: z.number().min(0).max(1) }),
   z.strictObject({ operation: z.literal('join'), sources: z.array(source).min(2).max(8) }),
 ]);
 export type CpuProcessingRequest = z.infer<typeof cpuProcessingSchema>;
 const seconds = (ms: number) => (ms / 1000).toFixed(3);
 const common = ['-nostdin', '-hide_banner', '-v', 'error', '-n'];
-const input = (index: number) => ['-protocol_whitelist', 'file', '-f', 'mov', '-i', 'input-' + index + '.mp4'];
+const isAudio = (item: z.infer<typeof source> | z.infer<typeof soundtrack>) => 'contentType' in item && item.contentType === 'audio/wav';
+const inputPath = (index: number, item: z.infer<typeof source> | z.infer<typeof soundtrack>) => 'input-' + index + (isAudio(item) ? '.wav' : '.mp4');
+const input = (index: number, item: z.infer<typeof source> | z.infer<typeof soundtrack>) => [
+  '-protocol_whitelist', 'file', '-f', isAudio(item) ? 'wav' : 'mov', '-i', inputPath(index, item),
+];
 const encode = ['-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart'];
 
 /** Pure CPU worker plan. Paths are fixed worker-owned names, never customer
@@ -28,9 +33,10 @@ export function planCpuProcessing(raw: unknown) {
   const sources = request.operation === 'join' ? request.sources : request.operation === 'mix' ? [request.source, request.soundtrack] : [request.source];
   const total = sources.reduce((sum, item) => sum + item.durationMs, 0);
   if (total > 1_800_000) throw new Error('CPU processing duration limit exceeded.');
-  const probes = sources.map((_, index) => ['-v', 'error', '-protocol_whitelist', 'file',
-    '-f', 'mov', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', 'input-' + index + '.mp4']);
-  const prefix = [...common, ...sources.flatMap((_, index) => input(index))];
+  const probes = sources.map((item, index) => ['-v', 'error', '-protocol_whitelist', 'file',
+    '-f', isAudio(item) ? 'wav' : 'mov', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height',
+    '-of', 'json', inputPath(index, item)]);
+  const prefix = [...common, ...sources.flatMap((item, index) => input(index, item))];
   let args: string[], output = 'output.mp4', expectedDurationMs = total;
   switch (request.operation) {
     case 'trim':

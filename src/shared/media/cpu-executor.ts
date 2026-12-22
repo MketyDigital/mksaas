@@ -43,6 +43,20 @@ async function run(binary: string, args: string[], cwd: string, signal: AbortSig
     });
   });
 }
+function isAudio(source: Source) {
+  return 'contentType' in source && source.contentType === 'audio/wav';
+}
+function inputPath(index: number, source: Source) {
+  return join('input-' + index + (isAudio(source) ? '.wav' : '.mp4'));
+}
+function verifyAudioProbe(text: string, expectedDuration: number) {
+  const data = JSON.parse(text) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; codec_name?: string }> };
+  const duration = Number(data.format?.duration) * 1000;
+  const audio = data.streams?.filter((stream) => stream.codec_type === 'audio') ?? [];
+  if (!Number.isFinite(duration) || Math.abs(duration - expectedDuration) > 150 ||
+      audio.length !== 1 || !audio[0]?.codec_name?.startsWith('pcm_') ||
+      data.streams?.some((stream) => stream.codec_type === 'video')) throw new Error('Audio probe validation failed.');
+}
 function verifyProbe(text: string, expectedDuration: number) {
   const data = JSON.parse(text) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; width?: number; height?: number }> };
   const duration = Number(data.format?.duration) * 1000;
@@ -66,8 +80,10 @@ export async function executeCpuProcessing(raw: unknown, options: Options) {
       const bytes = await options.readSource(source, signal);
       total += bytes.byteLength;
       if (!bytes.byteLength || total > 128000000 || hash(bytes) !== source.sha256) throw new Error('Media source integrity or size failed.');
-      await writeFile(join(dir, 'input-' + index + '.mp4'), bytes, { flag: 'wx', mode: 0o600 });
-      verifyProbe(await run(options.ffprobe, plan.probes[index]!, dir, signal), source.durationMs);
+      await writeFile(join(dir, inputPath(index, source)), bytes, { flag: 'wx', mode: 0o600 });
+      const probe = await run(options.ffprobe, plan.probes[index]!, dir, signal);
+      if (isAudio(source)) verifyAudioProbe(probe, source.durationMs);
+      else verifyProbe(probe, source.durationMs);
     }
     for (const source of plan.sources) await options.authorize(source);
     await run(options.ffmpeg, [...plan.args.slice(0, -1), '-fs', String(plan.maxOutputBytes), plan.output], dir, signal);

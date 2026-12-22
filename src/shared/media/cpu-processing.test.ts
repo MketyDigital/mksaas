@@ -2,6 +2,7 @@ import { planCpuProcessing } from './cpu-processing';
 
 const source = { artifactId: '00000000-0000-4000-8000-000000000001', revisionId: '00000000-0000-4000-8000-000000000002',
   rightsDecisionId: '00000000-0000-4000-8000-000000000003', sha256: 'a'.repeat(64), durationMs: 10000 };
+const soundtrack = { ...source, artifactId: '00000000-0000-4000-8000-000000000004', contentType: 'audio/wav' as const };
 
 it('plans bounded CPU-only trim, resize, compression, thumbnail and video-only join', () => {
   const trim = planCpuProcessing({ operation: 'trim', source, startMs: 1000, endMs: 4500 });
@@ -11,6 +12,10 @@ it('plans bounded CPU-only trim, resize, compression, thumbnail and video-only j
   expect(planCpuProcessing({ operation: 'resize', source, resolution: '720p' }).args.join(' ')).toContain('scale=1280:720');
   expect(planCpuProcessing({ operation: 'compress', source, quality: 'compact' }).args).toContain('30');
   expect(planCpuProcessing({ operation: 'thumbnail', source, atMs: 1000 }).output).toBe('output.png');
+  const mix = planCpuProcessing({ operation: 'mix', source, soundtrack, originalVolume: 0.4, soundtrackVolume: 0.6 });
+  expect(mix.sources).toEqual([source, soundtrack]);
+  expect(mix.args).toContain('input-1.wav');
+  expect(mix.args).toContain('wav');
   const join = planCpuProcessing({ operation: 'join', sources: [source, source] });
   expect(join.expectedDurationMs).toBe(20000);
   expect(join.args).toContain('-an');
@@ -22,4 +27,5 @@ it('rejects untrusted paths, arbitrary switches and invalid intervals', () => {
   expect(() => planCpuProcessing({ operation: 'compress', source: { ...source, path: 'https://example.org' }, quality: 'compact' })).toThrow();
   expect(() => planCpuProcessing({ operation: 'resize', source, resolution: '-i malicious' })).toThrow();
   expect(() => planCpuProcessing({ operation: 'join', sources: [{ ...source, durationMs: 1800000 }, source] })).toThrow('duration limit');
+  expect(() => planCpuProcessing({ operation: 'mix', source, soundtrack: { ...soundtrack, contentType: 'audio/mpeg' }, originalVolume: 0.4, soundtrackVolume: 0.6 })).toThrow();
 });

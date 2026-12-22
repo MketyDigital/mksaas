@@ -18,22 +18,32 @@ async function smoke() {
   ], { timeout: 15000 });
   const source = { artifactId: randomUUID(), revisionId: randomUUID(), rightsDecisionId: randomUUID(),
     sha256: sha256(bytes), durationMs: 1000 };
+  const soundtrackBytes = execFileSync(ffmpeg, [
+    '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=660', '-t', '1',
+    '-c:a', 'pcm_s16le', '-f', 'wav', 'pipe:1',
+  ], { timeout: 15000 });
+  const soundtrack = { artifactId: randomUUID(), revisionId: randomUUID(), rightsDecisionId: randomUUID(),
+    sha256: sha256(soundtrackBytes), durationMs: 1000, contentType: 'audio/wav' as const };
   const cases: CpuProcessingRequest[] = [
     { operation: 'thumbnail', source, atMs: 250 },
     { operation: 'trim', source, startMs: 125, endMs: 875 },
     { operation: 'resize', source, resolution: '720p' },
     { operation: 'compress', source, quality: 'compact' },
-    { operation: 'mix', source, soundtrack: source, originalVolume: 0.4, soundtrackVolume: 0.3 },
+    { operation: 'mix', source, soundtrack, originalVolume: 0.4, soundtrackVolume: 0.3 },
     { operation: 'join', sources: [source, source] },
   ];
   for (const plan of cases) {
-    let checks = 0;
+    const expectedSources = plan.operation === 'join' ? plan.sources : plan.operation === 'mix' ? [plan.source, plan.soundtrack] : [plan.source];
+    const checks = new Map<string, number>();
     const result = await executeCpuProcessing(plan, {
       ffmpeg, ffprobe, signal: AbortSignal.timeout(30000),
-      authorize: async (item) => { assert.deepEqual(item, source); checks++; },
-      readSource: async () => bytes,
+      authorize: async (item) => {
+        assert(expectedSources.some((expected) => expected.artifactId === item.artifactId && expected.sha256 === item.sha256));
+        checks.set(item.artifactId, (checks.get(item.artifactId) ?? 0) + 1);
+      },
+      readSource: async (item) => item.artifactId === soundtrack.artifactId ? soundtrackBytes : bytes,
     });
-    assert.equal(checks, plan.operation === 'mix' || plan.operation === 'join' ? 6 : 3);
+    assert.equal([...checks.values()].reduce((sum, count) => sum + count, 0), plan.operation === 'mix' || plan.operation === 'join' ? 6 : 3);
     assert.equal(result.sha256, sha256(result.bytes));
     assert.equal(result.contentType, plan.operation === 'thumbnail' ? 'image/png' : 'video/mp4');
     const info = JSON.parse(execFileSync(ffprobe, [
