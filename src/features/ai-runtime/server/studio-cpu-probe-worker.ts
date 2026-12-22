@@ -38,7 +38,7 @@ export function createStudioCpuProbeWorker(config: {
   load(job: { id: string; tenantId: string; projectId: string }, signal: AbortSignal): Promise<unknown | null>;
   currentLease(jobId: string, token: string): Promise<boolean>;
   authorizeSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<void>;
-  readSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<Uint8Array>;
+  readSource(source: Source, artifact: PrivateArtifact, scope: ProbeScope, signal: AbortSignal): Promise<Uint8Array>;
   ffprobe: string;
   persist(input: {
     jobId: string;
@@ -82,7 +82,7 @@ export function createStudioCpuProbeWorker(config: {
       signal.throwIfAborted();
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
       await config.authorizeSource(prepared.source, scope, signal);
-      const bytes = await config.readSource(prepared.source, scope, signal);
+      const bytes = await config.readSource(prepared.source, artifact, scope, signal);
       if (bytes.byteLength !== prepared.source.byteLength ||
         createHash('sha256').update(bytes).digest('hex') !== prepared.source.sha256) return 'not-dispatched';
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';

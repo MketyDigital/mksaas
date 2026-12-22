@@ -46,14 +46,7 @@ export function createStudioCpuProbeWorkerRegistration(database: Database, fetch
         resolved.rightsDecisionId !== source.rightsDecisionId || resolved.byteLength !== source.byteLength ||
         resolved.contentType !== source.contentType) throw new Error('Approved CPU probe source unavailable.');
     },
-    readSource: (source, scope, signal) => {
-      const artifact: PrivateArtifact = {
-        revision: { product: 'studio', tenantId: scope.tenantId, projectId: scope.projectId,
-          artifactId: source.artifactId, revisionId: source.revisionId },
-        storage: 'azure-blob', sha256: source.sha256, byteLength: source.byteLength, contentType: source.contentType,
-      };
-      return media.content.read(artifact, 24_000_000, signal);
-    },
+    readSource: (_source, artifact, _scope, signal) => media.content.read(artifact, 24_000_000, signal),
     persist: ({ jobId, leaseToken, requestSha256, scope, source, inspection }) => persistStudioCpuProbeResult(database, {
       jobId, leaseToken, requestSha256, planSha256: scope.planSha256, source, inspection,
     }),
