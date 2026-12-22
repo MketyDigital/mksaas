@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
 import type { JobHandler, JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
-import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
 import { executeAndStoreCpuRender } from '@/shared/media/cpu-render-artifact';
 import { cpuProcessingSchema, planCpuProcessing } from '@/shared/media/cpu-processing';
 import { executeCpuProcessing } from '@/shared/media/cpu-executor';
