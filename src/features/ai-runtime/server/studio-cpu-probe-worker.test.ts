@@ -7,9 +7,8 @@ const job = {
   product: 'studio',
   operation: 'studio-cpu-probe-v1',
   requestSha256: 'a'.repeat(64),
-  planSha256: 'c'.repeat(64),
   state: { token: '99999999-9999-4999-8999-999999999999' },
-} as Parameters<Extract<ReturnType<typeof createStudioCpuProbeWorker>, (...args: never[]) => unknown>>[0];
+} as unknown as Parameters<Extract<ReturnType<typeof createStudioCpuProbeWorker>, (...args: never[]) => unknown>>[0];
 const source = {
   artifactId: '44444444-4444-4444-8444-444444444444',
   revisionId: '55555555-5555-4555-8555-555555555555',
@@ -40,7 +39,7 @@ describe('createStudioCpuProbeWorker', () => {
     const persist = jest.fn().mockResolvedValue(undefined);
     const worker = createStudioCpuProbeWorker({
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: job.planSha256, source }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'c'.repeat(64), source }),
       currentLease: jest.fn().mockResolvedValue(true),
       authorizeSource,
       readSource: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3, 4])),
@@ -75,7 +74,7 @@ describe('createStudioCpuProbeWorker', () => {
     const probe = jest.fn();
     const base = {
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: job.planSha256, source }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'c'.repeat(64), source }),
       currentLease: jest.fn().mockResolvedValue(true),
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       readSource: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3, 4])),
@@ -97,7 +96,7 @@ describe('createStudioCpuProbeWorker', () => {
     const persist = jest.fn();
     const worker = createStudioCpuProbeWorker({
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: job.planSha256, source }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'c'.repeat(64), source }),
       currentLease,
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       readSource: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3, 4])),
