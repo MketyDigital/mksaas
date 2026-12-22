@@ -21,6 +21,7 @@ const revisionSchema = z.strictObject({
 const inspectionSchema = z.strictObject({
   durationMs: z.number().int().positive().max(1_800_000),
   preset: z.enum(['standard-video', 'standard-audio']),
+  version: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional(),
 });
 type Request = z.infer<typeof requestSchema>;
 type Revision = z.infer<typeof revisionSchema>;

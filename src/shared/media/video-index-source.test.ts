@@ -22,7 +22,7 @@ describe('createVideoIndexSourceResolver', () => {
     const authorize = jest.fn().mockResolvedValue(undefined);
     const resolveRevision = jest.fn().mockResolvedValue(revision);
     const readRevision = jest.fn().mockResolvedValue(bytes);
-    const inspect = jest.fn().mockResolvedValue({ durationMs: 1234, preset: 'standard-video' });
+    const inspect = jest.fn().mockResolvedValue({ durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' });
     const resolve = createVideoIndexSourceResolver({
       version: 'indexer-v1', authorize, resolveRevision, readRevision, inspect,
     });
@@ -62,7 +62,7 @@ describe('createVideoIndexSourceResolver', () => {
       authorize,
       resolveRevision: jest.fn().mockResolvedValue(revision),
       readRevision: jest.fn().mockResolvedValue(bytes),
-      inspect: jest.fn().mockResolvedValue({ durationMs: 1234, preset: 'standard-video' }),
+      inspect: jest.fn().mockResolvedValue({ durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' }),
     });
     await expect(resolve(input, new AbortController().signal)).rejects.toThrow('rights revoked');
     expect(authorize).toHaveBeenCalledTimes(2);
