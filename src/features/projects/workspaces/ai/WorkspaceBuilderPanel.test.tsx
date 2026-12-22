@@ -62,7 +62,7 @@ describe('WorkspaceBuilderPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open builder' }));
     expect(await screen.findByLabelText('Edit index.html')).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: 'about.html', exact: true })[0]!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'about.html' })[0]!);
     const editor = await screen.findByLabelText('Edit about.html');
 
     expect(screen.getByRole('button', { name: 'Publish saved revision' })).toBeInTheDocument();
@@ -109,7 +109,7 @@ describe('WorkspaceBuilderPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open builder' }));
     expect(await screen.findByText('Saved revision 4')).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: 'about.html', exact: true })[1]!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'about.html' })[1]!);
 
     const frame = await screen.findByTitle('Builder layout preview');
     expect(frame).toHaveAttribute('sandbox', '');
