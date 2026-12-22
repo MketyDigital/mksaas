@@ -36,9 +36,8 @@ describe('executeAndStoreCpuRender', () => {
     });
 
     const result = await executeAndStoreCpuRender(request, scope, {
-      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe',
-        authorize: jest.fn().mockResolvedValue(undefined), readSource: jest.fn() },
-      signal, authorizeOutput, storeOutput, execute,
+      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
+      signal, authorizeOutput, authorizeSource: jest.fn().mockResolvedValue(undefined), storeOutput, execute,
     });
 
     expect(authorizeOutput).toHaveBeenCalledTimes(2);
@@ -66,9 +65,8 @@ describe('executeAndStoreCpuRender', () => {
     });
 
     await expect(executeAndStoreCpuRender(request, scope, {
-      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe',
-        authorize: jest.fn().mockResolvedValue(undefined), readSource: jest.fn() },
-      signal, authorizeOutput, storeOutput, execute,
+      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
+      signal, authorizeOutput, authorizeSource: jest.fn().mockResolvedValue(undefined), storeOutput, execute,
     })).rejects.toThrow('authorization revoked');
     expect(storeOutput).not.toHaveBeenCalled();
   });
@@ -77,9 +75,8 @@ describe('executeAndStoreCpuRender', () => {
     const execute = jest.fn();
     const storeOutput = jest.fn();
     await expect(executeAndStoreCpuRender(request, { ...scope, product: 'ai-workspace' }, {
-      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe',
-        authorize: jest.fn(), readSource: jest.fn() },
-      signal, authorizeOutput: jest.fn(), storeOutput, execute,
+      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
+      signal, authorizeOutput: jest.fn(), authorizeSource: jest.fn(), storeOutput, execute,
     })).rejects.toThrow();
     expect(execute).not.toHaveBeenCalled();
     expect(storeOutput).not.toHaveBeenCalled();

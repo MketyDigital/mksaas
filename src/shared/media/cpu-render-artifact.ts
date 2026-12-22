@@ -13,13 +13,15 @@ const outputScopeSchema = z.strictObject({
   operationKey: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/),
 });
 type OutputScope = z.infer<typeof outputScopeSchema>;
-type WorkerOptions = Omit<Parameters<typeof executeCpuProcessing>[1], 'signal'>;
+type Source = ReturnType<typeof import('./cpu-processing').planCpuProcessing>['sources'][number];
+type WorkerOptions = Omit<Parameters<typeof executeCpuProcessing>[1], 'signal' | 'authorize'>;
 type Result = Awaited<ReturnType<typeof executeCpuProcessing>>;
 
 type Dependencies = {
   worker: WorkerOptions;
   signal: AbortSignal;
   authorizeOutput(scope: OutputScope): Promise<void>;
+  authorizeSource(source: Source, scope: OutputScope): Promise<void>;
   storeOutput(input: {
     scope: OutputScope & { idempotencyKey: string };
     output: { bytes: Uint8Array; mimeType: string };
@@ -42,7 +44,11 @@ export async function executeAndStoreCpuRender(rawRequest: unknown, rawScope: un
   signal.throwIfAborted();
 
   const run = dependencies.execute ?? executeCpuProcessing;
-  const result: Result = await run(request, { ...dependencies.worker, signal });
+  const result: Result = await run(request, {
+    ...dependencies.worker,
+    signal,
+    authorize: (source) => dependencies.authorizeSource(source, scope),
+  });
   signal.throwIfAborted();
 
   // Recheck contract and output authority after CPU work, before any durable write.
