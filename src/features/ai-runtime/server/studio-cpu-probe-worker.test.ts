@@ -75,7 +75,7 @@ describe('createStudioCpuProbeWorker', () => {
     const probe = jest.fn();
     const base = {
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, source }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: job.planSha256, source }),
       currentLease: jest.fn().mockResolvedValue(true),
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       readSource: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3, 4])),
@@ -93,11 +93,11 @@ describe('createStudioCpuProbeWorker', () => {
   });
 
   test('does not persist a probe result after the worker lease expires', async () => {
-    const currentLease = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const currentLease = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const persist = jest.fn();
     const worker = createStudioCpuProbeWorker({
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, source }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: job.planSha256, source }),
       currentLease,
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       readSource: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3, 4])),
