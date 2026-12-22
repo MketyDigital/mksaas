@@ -3,24 +3,24 @@ import { z } from 'zod';
 import { validateIndexedVideoEvidence } from './indexed-video-evidence';
 import type { VideoIndexScope } from './video-index-lifecycle';
 
-const timed = z.strictObject({
+const timed = z.object({
   start: z.string().min(1).max(32).optional(),
   end: z.string().min(1).max(32).optional(),
   adjustedStart: z.string().min(1).max(32).optional(),
   adjustedEnd: z.string().min(1).max(32).optional(),
 });
 const instanceList = z.array(timed).max(5000);
-const insight = z.record(z.string(), z.unknown()).and(z.strictObject({
+const insight = z.object({
   instances: instanceList.optional(),
   text: z.string().max(2000).optional(),
   name: z.string().max(500).optional(),
   description: z.string().max(2000).optional(),
-}));
+});
 const responseSchema = z.union([
-  z.strictObject({ videos: z.array(z.strictObject({
+  z.object({ videos: z.array(z.object({
     insights: z.record(z.string(), z.unknown()),
   })).min(1).max(1) }),
-  z.strictObject({ insights: z.record(z.string(), z.unknown()) }),
+  z.object({ insights: z.record(z.string(), z.unknown()) }),
 ]);
 
 function timestampMs(raw: string) {
