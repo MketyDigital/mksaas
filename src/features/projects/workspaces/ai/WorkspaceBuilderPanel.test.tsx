@@ -65,7 +65,7 @@ describe('WorkspaceBuilderPanel', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'about.html', exact: true })[0]!);
     const editor = await screen.findByLabelText('Edit about.html');
 
-    expect(screen.queryByRole('button', { name: 'Publish saved revision' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publish saved revision' })).toBeInTheDocument();
     fireEvent.change(editor, { target: { value: '<h1>Updated about</h1>' } });
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Publish saved revision' })).not.toBeInTheDocument();
