@@ -23,7 +23,7 @@ const inputPath = (index: number, item: z.infer<typeof source> | z.infer<typeof 
 const input = (index: number, item: z.infer<typeof source> | z.infer<typeof soundtrack>) => [
   '-protocol_whitelist', 'file', '-f', isAudio(item) ? 'wav' : 'mov', '-i', inputPath(index, item),
 ];
-const encode = ['-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt, 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart'];
+const encode = ['-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart'];
 
 /** Pure CPU worker plan. Paths are fixed worker-owned names, never customer
  * paths or URLs. Execute only in an isolated, quota-limited worker after
