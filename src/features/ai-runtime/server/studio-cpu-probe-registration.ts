@@ -4,10 +4,9 @@ import { z } from 'zod';
 import { createStudioArtifactRightsService } from '@/features/product-contracts/server/studio-artifact-rights';
 import type { Database } from '@/shared/db';
 import { sharedJobs } from '@/shared/db/schema';
-import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
 
-import { createStudioCpuProbeWorker } from './studio-cpu-probe-worker';
 import { loadStudioCpuProbePlan, persistStudioCpuProbeResult } from './studio-cpu-probe-plan-store';
+import { createStudioCpuProbeWorker } from './studio-cpu-probe-worker';
 import { createStudioPrivateMedia } from './studio-private-media';
 
 const route = 'studio:studio-cpu-probe-v1';
