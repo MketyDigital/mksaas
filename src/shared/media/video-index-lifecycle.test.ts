@@ -48,3 +48,26 @@ it('checks authorization before claiming or dispatching an index job', async () 
   expect(deps.claim).not.toHaveBeenCalled();
   expect(deps.submit).not.toHaveBeenCalled();
 });
+
+it('does not persist polled evidence after source rights are revoked', async () => {
+  const evidence = { sourceSha256: scope.sourceSha256, sourceDurationMs: scope.sourceDurationMs, preset: scope.preset,
+    version: scope.version, transcript: [], observations: [] };
+  const deps = { authorize: jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('rights revoked')),
+    read: jest.fn(async () => ({ state: 'pending' as const, providerId: 'provider_1' })),
+    claim: jest.fn(async () => false), transition: jest.fn(async () => {}), submit: jest.fn(async () => 'provider_1'),
+    poll: jest.fn(async () => ({ state: 'completed' as const, evidence })) };
+  await expect(advanceVideoIndex(scope, deps, new AbortController().signal)).rejects.toThrow('rights revoked');
+  expect(deps.poll).toHaveBeenCalledTimes(1);
+  expect(deps.transition).not.toHaveBeenCalled();
+});
+
+it('rejects completed evidence bound to a different source digest', async () => {
+  const evidence = { sourceSha256: 'b'.repeat(64), sourceDurationMs: scope.sourceDurationMs, preset: scope.preset,
+    version: scope.version, transcript: [], observations: [] };
+  const deps = { authorize: jest.fn(async () => {}),
+    read: jest.fn(async () => ({ state: 'pending' as const, providerId: 'provider_1' })),
+    claim: jest.fn(async () => false), transition: jest.fn(async () => {}), submit: jest.fn(async () => 'provider_1'),
+    poll: jest.fn(async () => ({ state: 'completed' as const, evidence })) };
+  await expect(advanceVideoIndex(scope, deps, new AbortController().signal)).rejects.toThrow('digest mismatch');
+  expect(deps.transition).not.toHaveBeenCalled();
+});
