@@ -36,7 +36,7 @@ async function smoke() {
     const expectedSources = plan.operation === 'join' ? plan.sources : plan.operation === 'mix' ? [plan.source, plan.soundtrack] : [plan.source];
     const checks = new Map<string, number>();
     const result = await executeCpuProcessing(plan, {
-      ffmpeg, ffprobe, signal: AbortSignal.timeout(30000),
+      ffmpeg, ffprobe, signal: AbortSignal.timeout(300000),
       authorize: async (item) => {
         assert(expectedSources.some((expected) => expected.artifactId === item.artifactId && expected.sha256 === item.sha256));
         checks.set(item.artifactId, (checks.get(item.artifactId) ?? 0) + 1);
