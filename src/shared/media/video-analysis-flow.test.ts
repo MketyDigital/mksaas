@@ -24,7 +24,10 @@ it('does not call the explanation capability while indexing is pending', async (
 
 it('grounds a completed explanation in digest-verified untrusted evidence', async () => {
   const advance = jest.fn(async () => ({ state: 'completed' as const, evidence }));
-  const explain = jest.fn(async () => ({
+  const explain = jest.fn(async (
+    _input: { scope: typeof scope; messages: Array<{ role: 'system' | 'user'; content: string }> },
+    _signal: AbortSignal,
+  ) => ({
     text: 'A person enters the room around 700 ms.',
     citations: [{ url: 'https://studio.example/evidence', title: 'Indexed evidence' }],
   }));
