@@ -1,0 +1,85 @@
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { planCpuProcessing } from './cpu-processing';
+
+type Source = ReturnType<typeof planCpuProcessing>['sources'][number];
+type Options = {
+  /** Trusted worker configuration, never request fields. */
+  ffmpeg: string;
+  ffprobe: string;
+  authorize(source: Source): Promise<void>;
+  readSource(source: Source, signal: AbortSignal): Promise<Uint8Array>;
+  signal: AbortSignal;
+};
+const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+async function run(binary: string, args: string[], cwd: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  if (!binary.startsWith('/')) throw new Error('Absolute worker binary required.');
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' } });
+    const chunks: Buffer[] = [];
+    let size = 0, failed = false;
+    const stop = () => { failed = true; child.kill('SIGKILL'); };
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) stop();
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 256000) stop(); else chunks.push(chunk);
+    });
+    child.stderr.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 256000) stop(); });
+    child.once('error', () => { signal.removeEventListener('abort', stop); reject(new Error('Media worker process unavailable.')); });
+    child.once('close', (code) => {
+      signal.removeEventListener('abort', stop);
+      if (failed || code !== 0) reject(new Error('Media worker execution failed.'));
+      else resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+  });
+}
+function verifyProbe(text: string, expectedDuration: number) {
+  const data = JSON.parse(text) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; width?: number; height?: number }> };
+  const duration = Number(data.format?.duration) * 1000;
+  const videos = data.streams?.filter((s) => s.codec_type === 'video') ?? [];
+  if (!Number.isFinite(duration) || Math.abs(duration - expectedDuration) > 150 ||
+      videos.length !== 1 || !videos[0]?.width || !videos[0].height ||
+      videos[0].width > 3840 || videos[0].height > 2160) throw new Error('Media probe validation failed.');
+}
+
+/** Isolated CPU worker only. Deployment must enforce OS-level network,
+ * memory, CPU, disk and process limits independently of this module. */
+export async function executeCpuProcessing(raw: unknown, options: Options) {
+  const plan = planCpuProcessing(raw);
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(plan.timeoutMs)]);
+  const dir = await mkdtemp(join(tmpdir(), 'mkety-cpu-'));
+  try {
+    let total = 0;
+    for (const [index, source] of plan.sources.entries()) {
+      signal.throwIfAborted();
+      await options.authorize(source);
+      const bytes = await options.readSource(source, signal);
+      total += bytes.byteLength;
+      if (!bytes.byteLength || total > 128000000 || hash(bytes) !== source.sha256) throw new Error('Media source integrity or size failed.');
+      await writeFile(join(dir, 'input-' + index + '.mp4'), bytes, { flag: 'wx', mode: 0o600 });
+      verifyProbe(await run(options.ffprobe, plan.probes[index]!, dir, signal), source.durationMs);
+    }
+    for (const source of plan.sources) await options.authorize(source);
+    await run(options.ffmpeg, [...plan.args.slice(0, -1), '-fs', String(plan.maxOutputBytes), plan.output], dir, signal);
+    const path = join(dir, plan.output);
+    const metadata = await stat(path);
+    if (!metadata.isFile() || metadata.size < 1 || metadata.size >= plan.maxOutputBytes) throw new Error('Media output size failed.');
+    if (plan.output === 'output.mp4') {
+      verifyProbe(await run(options.ffprobe, ['-v','error','-protocol_whitelist','file','-show_entries','format=duration:stream=codec_type,width,height','-of','json',plan.output], dir, signal), plan.expectedDurationMs);
+    }
+    const bytes = await readFile(path);
+    if (plan.output === 'output.png' && !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw new Error('Invalid thumbnail.');
+    for (const source of plan.sources) await options.authorize(source);
+    signal.throwIfAborted();
+    return { bytes, sha256: hash(bytes), contentType: plan.output === 'output.png' ? 'image/png' : 'video/mp4',
+      durationMs: plan.expectedDurationMs, version: plan.version, compute: plan.compute };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
