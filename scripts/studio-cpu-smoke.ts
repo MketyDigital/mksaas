@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 
-import { executeCpuProcessing } from '../src/shared/media/cpu-executor';
+import { executeCpuProcessing, probeCpuMedia } from '../src/shared/media/cpu-executor';
 import type { CpuProcessingRequest } from '../src/shared/media/cpu-processing';
 
 const ffmpeg = '/usr/bin/ffmpeg';
@@ -16,12 +16,22 @@ async function smoke() {
     '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '1', '-c:v', 'libx264', '-threads', '2',
     '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
   ], { timeout: 15000 });
+  const probedVideo = await probeCpuMedia(new Uint8Array(bytes), {
+    ffprobe, contentType: 'video/mp4', signal: AbortSignal.timeout(30000),
+  });
+  assert.equal(probedVideo.preset, 'standard-video');
+  assert.ok(probedVideo.durationMs >= 900 && probedVideo.durationMs <= 1100);
   const source = { artifactId: randomUUID(), revisionId: randomUUID(), rightsDecisionId: randomUUID(),
     sha256: sha256(bytes), durationMs: 1000 };
   const soundtrackBytes = execFileSync(ffmpeg, [
     '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=660', '-t', '1',
     '-c:a', 'pcm_s16le', '-f', 'wav', 'pipe:1',
   ], { timeout: 15000 });
+  const probedAudio = await probeCpuMedia(new Uint8Array(soundtrackBytes), {
+    ffprobe, contentType: 'audio/wav', signal: AbortSignal.timeout(30000),
+  });
+  assert.equal(probedAudio.preset, 'standard-audio');
+  assert.ok(probedAudio.durationMs >= 900 && probedAudio.durationMs <= 1100);
   const soundtrack = { artifactId: randomUUID(), revisionId: randomUUID(), rightsDecisionId: randomUUID(),
     sha256: sha256(soundtrackBytes), durationMs: 1000, contentType: 'audio/wav' as const };
   const cases: CpuProcessingRequest[] = [

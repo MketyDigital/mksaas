@@ -66,6 +66,54 @@ function verifyProbe(text: string, expectedDuration: number) {
       videos[0].width > 3840 || videos[0].height > 2160) throw new Error('Media probe validation failed.');
 }
 
+/** Inspect stored, digest-verified source bytes using a fixed local demuxer.
+ * This supplies duration and audio/video preset from media itself rather than
+ * trusting customer fields. Run only in the isolated CPU worker.
+ */
+export async function probeCpuMedia(rawBytes: Uint8Array, options: {
+  ffprobe: string;
+  contentType: 'video/mp4' | 'audio/wav';
+  signal: AbortSignal;
+}) {
+  if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 1 || rawBytes.byteLength > 24_000_000) {
+    throw new Error('Media probe input size failed.');
+  }
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]);
+  const audioOnly = options.contentType === 'audio/wav';
+  const inputName = audioOnly ? 'source.wav' : 'source.mp4';
+  const dir = await mkdtemp(join(tmpdir(), 'mkety-probe-'));
+  try {
+    signal.throwIfAborted();
+    await writeFile(join(dir, inputName), new Uint8Array(rawBytes), { flag: 'wx', mode: 0o600 });
+    const output = await run(options.ffprobe, [
+      '-v', 'error', '-protocol_whitelist', 'file', '-f', audioOnly ? 'wav' : 'mov',
+      '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height',
+      '-of', 'json', inputName,
+    ], dir, signal);
+    const data = JSON.parse(output) as {
+      format?: { duration?: string };
+      streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>;
+    };
+    const duration = Number(data.format?.duration) * 1000;
+    const streams = data.streams ?? [];
+    const validDuration = Number.isFinite(duration) && duration > 0 && duration <= 1_800_000;
+    if (!validDuration) throw new Error('Media probe duration failed.');
+    if (audioOnly) {
+      const audio = streams.filter((stream) => stream.codec_type === 'audio');
+      if (audio.length !== 1 || !audio[0]?.codec_name?.startsWith('pcm_') ||
+          streams.some((stream) => stream.codec_type !== 'audio')) throw new Error('Audio probe validation failed.');
+      return { durationMs: Math.round(duration), preset: 'standard-audio' as const, version: 'cpu-probe-v1' };
+    }
+    const video = streams.filter((stream) => stream.codec_type === 'video');
+    if (video.length !== 1 || !video[0]?.width || !video[0].height ||
+        video[0].width > 3840 || video[0].height > 2160 ||
+        streams.some((stream) => stream.codec_type !== 'video' && stream.codec_type !== 'audio')) {
+      throw new Error('Video probe validation failed.');
+    }
+    return { durationMs: Math.round(duration), preset: 'standard-video' as const, version: 'cpu-probe-v1' };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
 /** Isolated CPU worker only. Deployment must enforce OS-level network,
  * memory, CPU, disk and process limits independently of this module. */
 export async function executeCpuProcessing(raw: unknown, options: Options) {
