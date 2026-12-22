@@ -84,7 +84,7 @@ describe('createStudioCpuProbeWorker', () => {
   });
 
   test('does not persist a probe result after the worker lease expires', async () => {
-    const currentLease = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const currentLease = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const persist = jest.fn();
     const worker = createStudioCpuProbeWorker({
       enabled: () => true,

@@ -79,6 +79,7 @@ export function createStudioCpuProbeWorker(config: {
       const bytes = await config.readSource(prepared.source, signal);
       if (bytes.byteLength !== prepared.source.byteLength ||
         createHash('sha256').update(bytes).digest('hex') !== prepared.source.sha256) return 'not-dispatched';
+      if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
       signal.throwIfAborted();
       probeStarted = true;
       const inspection = await (config.probe ?? probeCpuMedia)(bytes, {
