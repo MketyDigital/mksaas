@@ -40,6 +40,7 @@ export function createStudioCpuProbeWorker(config: {
   persist(input: {
     jobId: string;
     requestSha256: string;
+    scope: ProbeScope;
     source: Source;
     inspection: Inspection;
     signal: AbortSignal;
@@ -90,7 +91,7 @@ export function createStudioCpuProbeWorker(config: {
       if (!await config.currentLease(job.id, job.state.token)) return 'unknown';
       await config.authorizeSource(prepared.source, scope, signal);
       signal.throwIfAborted();
-      await config.persist({ jobId: job.id, requestSha256: job.requestSha256, source: prepared.source, inspection, signal });
+      await config.persist({ jobId: job.id, requestSha256: job.requestSha256, scope, source: prepared.source, inspection, signal });
       return 'completed';
     } catch {
       return signal.aborted ? 'unknown' : probeStarted ? 'failed' : 'not-dispatched';

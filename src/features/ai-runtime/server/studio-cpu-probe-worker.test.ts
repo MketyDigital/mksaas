@@ -58,6 +58,13 @@ describe('createStudioCpuProbeWorker', () => {
     expect(persist).toHaveBeenCalledWith(expect.objectContaining({
       jobId: job.id,
       requestSha256: job.requestSha256,
+      scope: expect.objectContaining({
+        product: 'studio', tenantId: job.tenantId, projectId: job.projectId,
+        contractId: '33333333-3333-4333-8333-333333333333',
+        artifactId: source.artifactId, revisionId: source.revisionId,
+        rightsDecisionId: source.rightsDecisionId, sourceSha256: source.sha256,
+        operationKey: 'studio-probe-' + job.id,
+      }),
       inspection: { durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' },
     }));
   });
