@@ -69,8 +69,10 @@ export function createAzureVideoIndexerTransport(config: {
       url.searchParams.set('privacy', 'Private');
       url.searchParams.set('externalId', key);
       url.searchParams.set('fileName', scope.preset === 'standard-audio' ? 'source.wav' : 'source.mp4');
+      const fileBytes = new ArrayBuffer(media.bytes.byteLength);
+      new Uint8Array(fileBytes).set(media.bytes);
       const form = new FormData();
-      form.append('file', new Blob([media.bytes], { type: media.contentType }),
+      form.append('file', new Blob([fileBytes], { type: media.contentType }),
         scope.preset === 'standard-audio' ? 'source.wav' : 'source.mp4');
       const response = await fetcher(url, {
         method: 'POST',
