@@ -61,7 +61,10 @@ export function planCpuProcessing(raw: unknown) {
       expectedDurationMs = request.source.durationMs;
       const original = request.originalVolume.toFixed(3);
       const soundtrack = request.soundtrackVolume.toFixed(3);
-      const filter = '[0:a:0]volume=' + original + '[a];[1:a:0]volume=' + soundtrack + ',apad[b];[a][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95,apad[out]';
+      const targetDuration = seconds(expectedDurationMs);
+      const filter = '[0:a:0]volume=' + original + '[a];[1:a:0]volume=' + soundtrack +
+        ',apad=whole_dur=' + targetDuration + '[b];[a][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95,' +
+        'apad=whole_dur=' + targetDuration + '[out]';
       args = [...prefix, '-filter_complex', filter, '-map', '0:v:0', '-map', '[out]', '-t', seconds(expectedDurationMs), ...encode, output];
       break;
     }

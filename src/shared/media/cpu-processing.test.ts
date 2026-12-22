@@ -16,6 +16,8 @@ it('plans bounded CPU-only trim, resize, compression, thumbnail and video-only j
   expect(mix.sources).toEqual([source, soundtrack]);
   expect(mix.args).toContain('input-1.wav');
   expect(mix.args).toContain('wav');
+  expect(mix.args.join(' ')).toContain('apad=whole_dur=10.000');
+  expect(mix.args.join(' ')).not.toContain(',apad[out]');
   const join = planCpuProcessing({ operation: 'join', sources: [source, source] });
   expect(join.expectedDurationMs).toBe(20000);
   expect(join.args).toContain('-an');
