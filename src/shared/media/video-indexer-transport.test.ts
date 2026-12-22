@@ -98,7 +98,7 @@ describe('createAzureVideoIndexerTransport', () => {
       fetcher: fetcher as typeof fetch,
     });
 
-    await expect(transport.submit(scope, key, new AbortController().signal)).rejects.toThrow('unavailable');
+    await expect(transport.submit({ ...scope, sourceSha256: 'b'.repeat(64) }, key, new AbortController().signal)).rejects.toThrow('unavailable');
     expect(fetcher).not.toHaveBeenCalled();
     expect(getAccessToken).not.toHaveBeenCalled();
   });
