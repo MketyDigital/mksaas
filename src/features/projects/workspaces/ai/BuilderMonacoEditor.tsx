@@ -6,6 +6,19 @@ import { useEffect, useState } from 'react';
 let configured: Promise<void> | undefined;
 function configureLocalEditor() {
   configured ??= import('monaco-editor').then((monaco) => {
+    const env = globalThis.MonacoEnvironment;
+    if (!env?.getWorker && !env?.getWorkerUrl) {
+      globalThis.MonacoEnvironment = {
+        ...env,
+        getWorker(_id, label) {
+          if (label === 'html' || label === 'handlebars' || label === 'razor') return new Worker(new URL('./builder-html.worker.ts', import.meta.url), { type: 'module' });
+          if (label === 'css' || label === 'scss' || label === 'less') return new Worker(new URL('./builder-css.worker.ts', import.meta.url), { type: 'module' });
+          if (label === 'json') return new Worker(new URL('./builder-json.worker.ts', import.meta.url), { type: 'module' });
+          if (label === 'javascript' || label === 'typescript') return new Worker(new URL('./builder-ts.worker.ts', import.meta.url), { type: 'module' });
+          return new Worker(new URL('./builder-editor.worker.ts', import.meta.url), { type: 'module' });
+        },
+      };
+    }
     loader.config({ monaco });
   });
   return configured;

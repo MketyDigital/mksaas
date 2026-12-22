@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { check, foreignKey, jsonb, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
 
-import type { VideoIndexScope, VideoIndexRecordState } from '@/shared/media/video-index-lifecycle';
+import type { VideoIndexRecordState, VideoIndexScope } from '@/shared/media/video-index-lifecycle';
 
 import { projects } from './projects';
 import { appSchema } from './schema';
