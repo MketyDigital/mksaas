@@ -575,6 +575,13 @@
       "when": 1797667200019,
       "tag": "0081_video_index_cache",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797667200020,
+      "tag": "0082_studio_cpu_probe_plans",
+      "breakpoints": true
     }
   ]
 }
