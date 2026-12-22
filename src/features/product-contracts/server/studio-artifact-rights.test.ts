@@ -54,6 +54,11 @@ it('requires an explicit ready revision grant and denies expired, mismatched or 
     await expect(service.approve(contract, 'ops', { ...grant, rightsUntil: '2027-02-01T00:00:00Z' }, now)).rejects.toThrow('agreement');
     await service.approve(contract, 'ops', grant, now);
     await expect(service.canUse(use, now)).resolves.toBe(true);
+    await expect(service.resolveUse(use, now)).resolves.toMatchObject({
+      rightsDecisionId: expect.any(String), artifactId: artifact.artifactId, revisionId: artifact.revisionId,
+      sha256: artifact.sha256, contentType: 'video/mp4', byteLength: artifact.byteLength,
+    });
+    await expect(service.resolveUse({ ...use, capability: 'video-analysis' }, now)).resolves.toBeNull();
     await expect(service.canUse({ ...use, capability: 'video-analysis' }, now)).resolves.toBe(false);
     await expect(service.canUse({ ...use, termsSha256: 'c'.repeat(64) }, now)).resolves.toBe(false);
     await expect(service.canUse({ ...use, scope: { ...scope, projectId: crypto.randomUUID() } }, now)).resolves.toBe(false);
