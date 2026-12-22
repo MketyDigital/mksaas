@@ -54,8 +54,8 @@ export function createStudioCpuProbeWorkerRegistration(database: Database, fetch
       };
       return media.content.read(artifact, 24_000_000, signal);
     },
-    persist: ({ jobId, requestSha256, scope, source, inspection }) => persistStudioCpuProbeResult(database, {
-      jobId, requestSha256, planSha256: scope.planSha256, source, inspection,
+    persist: ({ jobId, leaseToken, requestSha256, scope, source, inspection }) => persistStudioCpuProbeResult(database, {
+      jobId, leaseToken, requestSha256, planSha256: scope.planSha256, source, inspection,
     }),
   });
   return [route, registration] as const;

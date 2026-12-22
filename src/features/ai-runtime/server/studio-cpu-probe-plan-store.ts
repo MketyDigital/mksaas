@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
@@ -82,7 +82,7 @@ export async function loadStudioCpuProbePlan(database: Pick<Database, 'select'>,
  * plan. Replays may confirm the identical result; they cannot replace it.
  */
 export async function persistStudioCpuProbeResult(database: Pick<Database, 'transaction'>, input: {
-  jobId: string; requestSha256: string; planSha256: string; source: unknown; inspection: unknown;
+  jobId: string; leaseToken: string; requestSha256: string; planSha256: string; source: unknown; inspection: unknown;
 }) {
   const inspection = inspectionSchema.parse(input.inspection);
   return database.transaction(async (tx) => {
@@ -90,7 +90,8 @@ export async function persistStudioCpuProbeResult(database: Pick<Database, 'tran
       .innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuProbePlans.jobId))
       .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.product, 'studio'),
         eq(sharedJobs.operation, 'studio-cpu-probe-v1'), eq(sharedJobs.requestSha256, input.requestSha256),
-        eq(studioCpuProbePlans.planSha256, input.planSha256))).for('update');
+        sql`${sharedJobs.state}->>'status' = 'leased'`, sql`${sharedJobs.state}->>'token' = ${input.leaseToken}`,
+        gt(sharedJobs.leaseUntil, sql`clock_timestamp()`), eq(studioCpuProbePlans.planSha256, input.planSha256))).for('update');
     if (!row) throw new Error('CPU probe result scope mismatch.');
     const storedPlan = planSchema.parse(row.stored.plan);
     if (JSON.stringify(storedPlan.source) !== JSON.stringify(sourceSchema.parse(input.source)) ||
