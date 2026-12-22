@@ -11,10 +11,12 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const requestSchema = z.strictObject({
   contractId: id,
   requestSha256: digest,
+  planSha256: digest,
   source: z.strictObject({
     artifactId: id,
     revisionId: id,
     rightsDecisionId: id,
+    termsSha256: digest,
     sha256: digest,
     byteLength: z.number().int().positive().max(24_000_000),
     contentType: z.enum(['video/mp4', 'audio/wav']),
@@ -24,6 +26,7 @@ type Source = z.infer<typeof requestSchema>['source'];
 type Inspection = Awaited<ReturnType<typeof probeCpuMedia>>;
 type ProbeScope = Pick<VideoIndexScope, 'product' | 'tenantId' | 'projectId' | 'contractId' | 'artifactId' | 'revisionId' | 'rightsDecisionId' | 'sourceSha256'> & {
   operationKey: string;
+  planSha256: string;
 };
 
 /** Runs metadata probing only in the isolated shared CPU worker. Customer input
@@ -35,7 +38,7 @@ export function createStudioCpuProbeWorker(config: {
   load(job: { id: string; tenantId: string; projectId: string }, signal: AbortSignal): Promise<unknown | null>;
   currentLease(jobId: string, token: string): Promise<boolean>;
   authorizeSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<void>;
-  readSource(source: Source, signal: AbortSignal): Promise<Uint8Array>;
+  readSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<Uint8Array>;
   ffprobe: string;
   persist(input: {
     jobId: string;
@@ -71,13 +74,14 @@ export function createStudioCpuProbeWorker(config: {
       rightsDecisionId: prepared.source.rightsDecisionId,
       sourceSha256: prepared.source.sha256,
       operationKey: 'studio-probe-' + job.id,
+      planSha256: prepared.planSha256,
     };
     let probeStarted = false;
     try {
       signal.throwIfAborted();
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
       await config.authorizeSource(prepared.source, scope, signal);
-      const bytes = await config.readSource(prepared.source, signal);
+      const bytes = await config.readSource(prepared.source, scope, signal);
       if (bytes.byteLength !== prepared.source.byteLength ||
         createHash('sha256').update(bytes).digest('hex') !== prepared.source.sha256) return 'not-dispatched';
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
