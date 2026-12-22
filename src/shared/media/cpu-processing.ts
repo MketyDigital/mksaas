@@ -11,6 +11,7 @@ export const cpuProcessingSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('resize'), source, resolution: dimensions }),
   z.strictObject({ operation: z.literal('compress'), source, quality: z.enum(['standard', 'compact']) }),
   z.strictObject({ operation: z.literal('thumbnail'), source, atMs: z.number().int().nonnegative() }),
+  z.strictObject({ operation: z.literal('mix'), source, soundtrack: source, originalVolume: z.number().min(0).max(1), soundtrackVolume: z.number().min(0).max(1) }),
   z.strictObject({ operation: z.literal('join'), sources: z.array(source).min(2).max(8) }),
 ]);
 export type CpuProcessingRequest = z.infer<typeof cpuProcessingSchema>;
@@ -24,7 +25,7 @@ const encode = ['-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2', '
  * resolving source bytes, digest and rights. Never invoke a shell. */
 export function planCpuProcessing(raw: unknown) {
   const request = cpuProcessingSchema.parse(raw);
-  const sources = request.operation === 'join' ? request.sources : [request.source];
+  const sources = request.operation === 'join' ? request.sources : request.operation === 'mix' ? [request.source, request.soundtrack] : [request.source];
   const total = sources.reduce((sum, item) => sum + item.durationMs, 0);
   if (total > 1_800_000) throw new Error('CPU processing duration limit exceeded.');
   const probes = sources.map((_, index) => ['-v', 'error', '-protocol_whitelist', 'file',
@@ -50,6 +51,14 @@ export function planCpuProcessing(raw: unknown) {
       output = 'output.png'; expectedDurationMs = 0;
       args = [...prefix, '-ss', seconds(request.atMs), '-map', '0:v:0', '-frames:v', '1', '-threads', '2', '-vf', 'scale=640:360:force_original_aspect_ratio=decrease', output];
       break;
+    case 'mix': {
+      expectedDurationMs = request.source.durationMs;
+      const original = request.originalVolume.toFixed(3);
+      const soundtrack = request.soundtrackVolume.toFixed(3);
+      const filter = '[0:a:0]volume=' + original + '[a];[1:a:0]volume=' + soundtrack + ',apad[b];[a][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95,apad[out]';
+      args = [...prefix, '-filter_complex', filter, '-map', '0:v:0', '-map', '[out]', '-t', seconds(expectedDurationMs), ...encode, output];
+      break;
+    }
     case 'join': {
       // First slice is explicitly video-only; audio mixing is a separate plan.
       const filters = sources.map((_, index) => `[${index}:v:0]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,setpts=PTS-STARTPTS[v${index}]`);
