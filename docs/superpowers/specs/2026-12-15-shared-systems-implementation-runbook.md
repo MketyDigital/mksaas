@@ -630,3 +630,7 @@ Exact 6295a1b main CI 50847622874 passed six of seven jobs, SDK probe 5084762290
 
 ### P4 integration progress — 2026-12-22
 Exact 0cde727 main CI 50868241246, SDK 50868241287, candidate 50868241190, Content DB 50868241135, portable 50868241460, migration 50868241092, foundation/Core/Vinext/provider/host all passed. P4.01 still requires interactive preview/browser acceptance. Add disabled-by-default Studio Speech portal/API through existing approved Speech registry, contract admission, rights checks, private storage, scoped idempotency and no automatic download grant. P4.02 preparatory implementation only; formal active ledger remains P4.01, 17/27, no gate bypass. New endpoint/UI require tests and exact-head CI; no real provider request or production activation.
+
+
+### P4.02 preparatory CPU and indexed evidence contracts — 2026-12-22
+Add bounded CPU-only FFprobe/FFmpeg argument plans for trim, resize, compress, thumbnail and video-only join, fixed worker paths and no shell, plus digest-bound indexed evidence validation and bounded untrusted-data prompt composition for the existing metered language route. Add offline fixtures. These are pure plans, not running FFmpeg, Indexer or AI provider execution; worker sandbox, artifact lifecycle, rights reauthorization, accounting, provider submission/poll/cache and customer UI remain open. P4.01 formal active gate unchanged, 17/27. No new paid resource or production change.
