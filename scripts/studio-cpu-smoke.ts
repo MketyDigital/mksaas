@@ -43,6 +43,7 @@ async function smoke() {
     { operation: 'join', sources: [source, source] },
   ];
   for (const plan of cases) {
+    console.log('starting', plan.operation);
     const expectedSources = plan.operation === 'join' ? plan.sources : plan.operation === 'mix' ? [plan.source, plan.soundtrack] : [plan.source];
     const checks = new Map<string, number>();
     const result = await executeCpuProcessing(plan, {
