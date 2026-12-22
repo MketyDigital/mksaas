@@ -642,3 +642,7 @@ Prior 9b83bb8 SDK 50988558002 blocked at audit by newly reported PapaParse <5.7.
 
 ### P4 CPU type repair and caption derivative — 2026-12-22
 849ece6 Core 50989684250 and Workspace 50989684285 tests passed but typecheck failed on spawn overload; use standard pipe stdio, close stdin, constrain input demuxer to MOV/MP4. SDK 50989684292 still blocked by PapaParse and parse5 advisories; no bypass or guessed lock integrity. Add deterministic bounded escaped WebVTT generator and tests. Actual worker binaries, storage, billing and delivery remain unverified; no production changes. P4.01 active 17/27.
+
+
+### P4 CPU typecheck root-cause correction — 2026-12-22
+0806213 Workspace 50990038702, Core 50990038690, portable 50990040057 failed typecheck. Full TS2769 detail identifies required NODE_ENV in project ProcessEnv augmentation, not stdio overload. Supply explicit production value to restricted subprocess env, without inheriting secrets. Audit remains blocked by PapaParse/parse5 advisories. Exact-head verification required. P4.01 active 17/27, no production changes.

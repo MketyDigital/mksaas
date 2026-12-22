@@ -22,7 +22,7 @@ async function run(binary: string, args: string[], cwd: string, signal: AbortSig
   if (!binary.startsWith('/')) throw new Error('Absolute worker binary required.');
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { cwd, shell: false, stdio: 'pipe',
-      env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' } });
+      env: { NODE_ENV: 'production', PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' } });
     child.stdin.end();
     const chunks: Buffer[] = [];
     let size = 0, failed = false;
