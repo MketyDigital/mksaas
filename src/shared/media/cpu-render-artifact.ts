@@ -49,9 +49,9 @@ export async function executeAndStoreCpuRender(rawRequest: unknown, rawScope: un
   await dependencies.authorizeOutput(scope);
   signal.throwIfAborted();
 
-  const identity = JSON.stringify([scope.tenantId, scope.projectId, scope.contractId, scope.operationKey, request]);
+  const identity = JSON.stringify([scope.tenantId, scope.projectId, scope.contractId, scope.operationKey]);
   const operationDigest = createHash('sha256').update(identity).digest('hex');
-  const artifactId = await dependencies.storeOutput({
+  const artifactId = id.parse(await dependencies.storeOutput({
     scope: {
       product: 'studio',
       tenantId: scope.tenantId,
@@ -62,7 +62,7 @@ export async function executeAndStoreCpuRender(rawRequest: unknown, rawScope: un
     },
     output: { bytes: result.bytes, mimeType: result.contentType },
     signal,
-  });
+  }));
   signal.throwIfAborted();
 
   return {

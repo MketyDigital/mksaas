@@ -25,7 +25,11 @@ describe('executeAndStoreCpuRender', () => {
   test('stores a private immutable result after rechecking output authorization', async () => {
     const bytes = new Uint8Array([1, 2, 3]);
     const authorizeOutput = jest.fn().mockResolvedValue(undefined);
-    const storeOutput = jest.fn().mockResolvedValue('77777777-7777-4777-8777-777777777777');
+    const stored: Array<Parameters<Parameters<typeof executeAndStoreCpuRender>[2]['storeOutput']>[0]> = [];
+    const storeOutput = async (input: Parameters<Parameters<typeof executeAndStoreCpuRender>[2]['storeOutput']>[0]) => {
+      stored.push(input);
+      return '77777777-7777-4777-8777-777777777777';
+    };
     const execute = jest.fn().mockResolvedValue({
       bytes, sha256: 'b'.repeat(64), contentType: 'video/mp4', durationMs: 1000,
       version: 'cpu-processing-v1', compute: 'cpu',
@@ -39,10 +43,10 @@ describe('executeAndStoreCpuRender', () => {
 
     expect(authorizeOutput).toHaveBeenCalledTimes(2);
     expect(execute).toHaveBeenCalledWith(request, expect.objectContaining({ signal }));
-    expect(storeOutput).toHaveBeenCalledTimes(1);
-    expect(storeOutput.mock.calls[0]?.[0].scope.idempotencyKey)
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.scope.idempotencyKey)
       .toMatch(/^studio-output:33333333-3333-4333-8333-333333333333:[a-f0-9]{64}$/);
-    expect(storeOutput.mock.calls[0]?.[0].output).toEqual({ bytes, mimeType: 'video/mp4' });
+    expect(stored[0]?.output).toEqual({ bytes, mimeType: 'video/mp4' });
     expect(result).toEqual({
       artifactId: '77777777-7777-4777-8777-777777777777',
       status: 'rights-review-required', sha256: 'b'.repeat(64), contentType: 'video/mp4',
