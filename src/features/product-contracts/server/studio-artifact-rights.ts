@@ -131,6 +131,28 @@ export function createStudioArtifactRightsService(database: Database) {
       });
     },
     /** Called after session/seat/project authorization. Never return grant metadata to clients. */
+    /** Resolve a current, ready, rights-approved immutable source for server jobs.
+     * The returned decision ID and revision metadata are server records, never
+     * customer-supplied authority.
+     */
+    async resolveUse(input: RightsUse, now = new Date()) {
+      if (input.scope.product !== 'studio' || !z.uuid().safeParse(input.artifactId).success ||
+        !z.uuid().safeParse(input.contractId).success || !digest.safeParse(input.termsSha256).success) return null;
+      const [row] = await database.select({ artifact: privateArtifactRevisions, grant: studioArtifactRights })
+        .from(studioArtifactRights)
+        .innerJoin(privateArtifactRevisions, eq(privateArtifactRevisions.artifactId, studioArtifactRights.artifactId))
+        .where(and(artifactScope(input.scope, input.artifactId), eq(studioArtifactRights.contractId, input.contractId),
+          isNull(studioArtifactRights.revokedAt))).limit(1);
+      if (!row?.grant || !row.artifact || !validGrant(row.artifact, row.grant, input, now)) return null;
+      return {
+        rightsDecisionId: row.grant.id,
+        artifactId: row.artifact.artifactId,
+        revisionId: row.artifact.revisionId,
+        sha256: row.artifact.sha256,
+        contentType: row.artifact.contentType,
+        byteLength: row.artifact.byteLength,
+      };
+    },
     async canUse(input: RightsUse, now = new Date()) {
       if (input.scope.product !== 'studio' || !z.uuid().safeParse(input.artifactId).success ||
         !z.uuid().safeParse(input.contractId).success || !digest.safeParse(input.termsSha256).success) return false;
