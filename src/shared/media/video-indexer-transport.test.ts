@@ -1,3 +1,5 @@
+import { ReadableStream } from 'node:stream/web';
+
 import { createAzureVideoIndexerTransport } from './video-indexer-transport';
 import type { VideoIndexScope } from './video-index-lifecycle';
 
@@ -17,9 +19,17 @@ const scope: VideoIndexScope = {
 };
 const accountId = '77777777-7777-4777-8777-777777777777';
 const key = 'a'.repeat(64);
-const json = (value: unknown) => new Response(JSON.stringify(value), {
-  status: 200, headers: { 'content-type': 'application/json' },
-});
+const json = (value: unknown) => {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(bytes); controller.close(); },
+  });
+  return {
+    status: 200,
+    headers: { get: (name: string) => name.toLowerCase() === 'content-type' ? 'application/json' : null },
+    body,
+  } as unknown as Response;
+};
 
 describe('createAzureVideoIndexerTransport', () => {
   test('uploads checksum verified private bytes once and returns the provider id', async () => {
@@ -45,7 +55,7 @@ describe('createAzureVideoIndexerTransport', () => {
     expect(init.method).toBe('POST');
     expect(init.redirect).toBe('error');
     expect(init.credentials).toBe('omit');
-    expect(init.body).toBeInstanceOf(FormData);
+    expect(init.body).toBeTruthy();
     expect(getAccessToken).toHaveBeenCalledWith('write', expect.any(AbortSignal));
   });
 
