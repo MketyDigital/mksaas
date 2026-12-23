@@ -194,10 +194,14 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
 
   async function destroy(sessionId: string, session: Session): Promise<void> {
     const { adapter: provider } = requireRuntime();
-    if (!session.handle) throw new Error('Sandbox session is unavailable.');
+    const handle = session.handle;
+    if (!handle) throw new Error('Sandbox session is unavailable.');
     session.state = 'closing';
     session.abort.abort(new Error('Sandbox session is closing.'));
-    session.destroyPromise ??= provider.destroy(session.handle, new AbortController().signal);
+    if (!session.destroyPromise) {
+      const cleanupSignal = AbortSignal.timeout(SANDBOX_CLEANUP_TIMEOUT_MS);
+      session.destroyPromise = runUntilAborted(cleanupSignal, () => provider.destroy(handle, cleanupSignal));
+    }
     try {
       await session.destroyPromise;
       sessions.delete(sessionId);
