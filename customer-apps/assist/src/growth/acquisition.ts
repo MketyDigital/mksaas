@@ -107,7 +107,7 @@ export async function ingestGrowthJoin(db:D1Database,customerId:string,assistant
 
 async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinId:string){
  return db.prepare(`SELECT j.*,ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,
- g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.fallback_text,g.verified_bot_username,g.verified_bot_id,
+ g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.fallback_text,g.verified_bot_username,g.verified_bot_id,g.vip_chat_id,
  gc.kind AS content_kind,gc.text AS content_text,gc.telegram_file_id,gc.entities_json
  FROM growth_join_requests j
  JOIN growth_contacts ct ON ct.customer_id=j.customer_id AND ct.assistant_id=j.assistant_id AND ct.campaign_id=j.campaign_id AND ct.id=j.contact_id
@@ -116,14 +116,30 @@ async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinI
  WHERE j.customer_id=? AND j.assistant_id=? AND j.id=? LIMIT 1`).bind(customerId,assistantId,joinId).first<any>();
 }
 
-export async function actionMarkup(db:D1Database,row:any,onboarding=false){
+/** Resolve membership only for campaigns that explicitly enable VIP menu hiding. */
+export async function growthVipMenuMembership(db:D1Database,row:any,userId:string,token:string,call:typeof growthTelegramCall=growthTelegramCall):Promise<"joined"|"left"|"unknown"|null>{
+ if(!isVipTemplateWelcome(row))return null;
+ const key=JSON.parse(row.welcome_action_keys_json)[0],campaignId=row.campaign_id||row.id;
+ const setting=await db.prepare("SELECT config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=? AND kind='menu'").bind(row.customer_id,row.assistant_id,campaignId,key).first<any>();
+ if(!setting||JSON.parse(setting.config_json||"{}").hideForVipMembers!==true)return null;
+ const contact=await db.prepare("SELECT id AS contact_id,telegram_user_id,vip_membership,vip_membership_at,vip_event_id FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND telegram_user_id=?").bind(row.customer_id,row.assistant_id,campaignId,userId).first<any>();
+ if(!contact)return "unknown";
+ const lookup=await refreshGrowthVipMembership(db,{...row,...contact,campaign_id:campaignId},token,call);
+ const latest=await db.prepare("SELECT vip_membership FROM growth_contacts WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(row.customer_id,row.assistant_id,campaignId,contact.contact_id).first<any>();
+ if(latest?.vip_membership==="joined")return "joined";
+ if(lookup.membership==="unknown")return "unknown";
+ return latest?.vip_membership==="not_member"||latest?.vip_membership==="left"?"left":lookup.membership;
+}
+
+export async function actionMarkup(db:D1Database,row:any,onboarding=false,membership?:"joined"|"left"|"unknown"|null){
  let keys:string[]=[];try{keys=JSON.parse(row.welcome_action_keys_json||"[]")}catch{}
  if(!Array.isArray(keys)||keys.length>8)throw new Error("invalid_growth_actions");
  if(!keys.length)return undefined;
  const rows=await db.prepare(`SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (${keys.map(()=>"?").join(",")})`)
   .bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
  const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");let url: string|undefined; if(action.kind==="url"&&!onboarding){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}} return {key,label:String(action.label),url,directResourceUrl:growthDirectResourceUrl(action)}});
- return growthActionMarkup(onboarding?"deep_link":row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
+ const visible=membership==="joined"&&isVipTemplateWelcome(row)?actions.filter(a=>!a.key.startsWith("tplvip_")):actions;
+ return visible.length?growthActionMarkup(onboarding?"deep_link":row.welcome_mode as GrowthMode,row.verified_bot_username,visible):undefined;
 }
 
 export function growthWelcomeChannelMarkup(row:any,markup:any){
@@ -184,7 +200,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
   else {
    const target=String(permanent?row.private_chat_id:row.temporary_chat_id);
    let payload;let fallback=false;let markup:any;
-   try{markup=growthWelcomeChannelMarkup(row,await actionMarkup(db,row,!permanent))}catch{}
+   try{markup=growthWelcomeChannelMarkup(row,await actionMarkup(db,row,!permanent,await growthVipMenuMembership(db,row,String(row.telegram_user_id),token,call)))}catch{}
    try{
     const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
     payload=growthTelegramPayload(target,content,markup,row.first_name??null);
