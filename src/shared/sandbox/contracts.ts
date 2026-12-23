@@ -12,6 +12,8 @@ export interface SandboxLimits {
   idleSeconds: number;
   sessionSeconds: number;
   maxOutputBytes: number;
+  maxSourceBytes: number;
+  maxExtractedBytes: number;
 }
 
 export interface SandboxRequest {
@@ -45,7 +47,7 @@ export interface CpuSandboxAdapter {
   readonly version: string;
   /** Create an isolated session without copying ambient platform credentials. */
   create(request: SandboxRequest, signal: AbortSignal): Promise<SandboxHandle>;
-  /** Restore verified ZIP bytes for the exact request.source revision; reject unsafe paths, links and expansion. */
+  /** Restore verified ZIP bytes for request.source. Reject traversal, links, collisions and expansion beyond request.limits.maxExtractedBytes. */
   restore(handle: SandboxHandle, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void>;
   execute(handle: SandboxHandle, task: SandboxTask, signal: AbortSignal): Promise<SandboxTaskResult>;
   preview(handle: SandboxHandle, port: number, signal: AbortSignal): Promise<SandboxPreview>;
@@ -53,12 +55,17 @@ export interface CpuSandboxAdapter {
   destroy(handle: SandboxHandle, signal: AbortSignal): Promise<void>;
 }
 
+export const MAX_SANDBOX_SOURCE_BYTES = 50_000_000;
+export const MAX_SANDBOX_EXTRACTED_BYTES = 200_000_000;
+
 export const DEFAULT_SANDBOX_LIMITS: Readonly<SandboxLimits> = Object.freeze({
   cpuMillicores: 1000,
   memoryMiB: 2048,
   idleSeconds: 120,
   sessionSeconds: 600,
   maxOutputBytes: 65_536,
+  maxSourceBytes: MAX_SANDBOX_SOURCE_BYTES,
+  maxExtractedBytes: MAX_SANDBOX_EXTRACTED_BYTES,
 });
 
 function sameProject(scope: ArtifactScope, revision: ArtifactScope) {
@@ -90,7 +97,10 @@ export function assertSandboxRequest(request: SandboxRequest): void {
     !boundedInteger(limits.memoryMiB, 4096) ||
     !boundedInteger(limits.sessionSeconds, 1800) ||
     !boundedInteger(limits.idleSeconds, limits.sessionSeconds) ||
-    !boundedInteger(limits.maxOutputBytes, 65_536)
+    !boundedInteger(limits.maxOutputBytes, 65_536) ||
+    !boundedInteger(limits.maxSourceBytes, MAX_SANDBOX_SOURCE_BYTES) ||
+    !boundedInteger(limits.maxExtractedBytes, MAX_SANDBOX_EXTRACTED_BYTES) ||
+    source.byteLength > limits.maxSourceBytes
   ) {
     throw new Error('Sandbox resource limits are invalid.');
   }
