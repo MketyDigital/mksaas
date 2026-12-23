@@ -53,10 +53,11 @@ describe('offline CPU sandbox lifecycle', () => {
           expiresAt: 100,
         };
       },
-      async restore(handle, bytes, currentSignal) {
+      async restore(handle, bytes, limits, currentSignal) {
         assertSandboxHandle(request, this, handle);
         currentSignal.throwIfAborted();
         expect(bytes.byteLength).toBe(request.source.byteLength);
+        expect(limits.maxExtractedBytes).toBe(DEFAULT_SANDBOX_LIMITS.maxExtractedBytes);
         calls.push('restore');
       },
       async execute(handle, task, currentSignal) {
