@@ -53,6 +53,12 @@ describe('offline CPU sandbox lifecycle', () => {
           expiresAt: 100,
         };
       },
+      async restore(handle, bytes, currentSignal) {
+        assertSandboxHandle(request, this, handle);
+        currentSignal.throwIfAborted();
+        expect(bytes.byteLength).toBe(request.source.byteLength);
+        calls.push('restore');
+      },
       async execute(handle, task, currentSignal) {
         assertSandboxHandle(request, this, handle);
         assertSandboxActive(handle, 10);
@@ -85,7 +91,7 @@ describe('offline CPU sandbox lifecycle', () => {
     await adapter.destroy(handle, signal);
     await adapter.destroy(handle, signal);
     await expect(adapter.preview(handle, 3000, signal)).rejects.toThrow('destroyed');
-    expect(calls).toEqual(['create', 'run', 'build', 'test', 'preview', 'destroy']);
+    expect(calls).toEqual(['create', 'restore', 'run', 'build', 'test', 'preview', 'destroy']);
   });
 
   it('rejects unrelated source revisions and invalid resource limits', () => {
