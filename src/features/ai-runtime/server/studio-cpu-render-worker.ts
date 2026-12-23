@@ -10,6 +10,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const preparedSchema = z.strictObject({
   contractId: id,
   requestSha256: digest,
+  planSha256: digest,
   request: cpuProcessingSchema,
 });
 type Source = ReturnType<typeof planCpuProcessing>['sources'][number];
@@ -21,6 +22,7 @@ type OutputScope = {
   operationKey: string;
 };
 type WorkerOptions = Omit<Parameters<typeof executeCpuProcessing>[1], 'signal' | 'authorize'>;
+type RenderResult = Awaited<ReturnType<typeof executeAndStoreCpuRender>>;
 
 /** Durable shared-job handler for the bounded CPU render plan. It receives only
  * pinned ready inputs from the shared job consumer and keeps results private
@@ -36,6 +38,14 @@ export function createStudioCpuRenderWorker(config: {
   storeOutput: Parameters<Parameters<typeof executeAndStoreCpuRender>[2]['storeOutput']>[0] extends never
     ? never
     : Parameters<typeof executeAndStoreCpuRender>[2]['storeOutput'];
+  persistOutput(input: {
+    jobId: string;
+    leaseToken: string;
+    requestSha256: string;
+    planSha256: string;
+    result: RenderResult;
+    signal: AbortSignal;
+  }): Promise<void>;
   execute?: typeof executeCpuProcessing;
 }): JobHandlerRegistration {
   const handler: JobHandler = async (job, signal, inputs) => {
@@ -64,9 +74,10 @@ export function createStudioCpuRenderWorker(config: {
       operationKey: 'studio-render-' + job.id,
     };
     let workerStarted = false;
+    let outputStored = false;
     try {
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
-      await executeAndStoreCpuRender(prepared.request, scope, {
+      const result = await executeAndStoreCpuRender(prepared.request, scope, {
         worker: config.worker,
         signal,
         authorizeOutput: async (candidate) => {
@@ -80,9 +91,18 @@ export function createStudioCpuRenderWorker(config: {
           return (config.execute ?? executeCpuProcessing)(...args);
         },
       });
+      outputStored = true;
+      await config.persistOutput({
+        jobId: job.id,
+        leaseToken: job.state.token,
+        requestSha256: job.requestSha256,
+        planSha256: prepared.planSha256,
+        result,
+        signal,
+      });
       return 'completed';
     } catch {
-      return signal.aborted ? 'unknown' : workerStarted ? 'failed' : 'not-dispatched';
+      return signal.aborted || outputStored ? 'unknown' : workerStarted ? 'failed' : 'not-dispatched';
     }
   };
   return handler;
