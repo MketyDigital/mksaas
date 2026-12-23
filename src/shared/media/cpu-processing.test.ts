@@ -9,6 +9,7 @@ it('plans bounded CPU-only trim, resize, compression, thumbnail and video-only j
   expect(trim.expectedDurationMs).toBe(3500);
   expect(trim.args).toContain('3.500');
   expect(trim.compute).toBe('cpu');
+  expect(trim.maxOutputBytes).toBe(24_000_000);
   expect(trim.args).toContain('veryfast');
   expect(planCpuProcessing({ operation: 'resize', source, resolution: '720p' }).args.join(' ')).toContain('scale=1280:720');
   expect(planCpuProcessing({ operation: 'compress', source, quality: 'compact' }).args).toContain('30');
