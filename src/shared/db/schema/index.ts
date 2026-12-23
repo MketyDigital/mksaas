@@ -70,6 +70,7 @@ export * from './studio-briefs';
 export * from './workspace-github-writes';
 export * from './studio-video-plans';
 export * from './studio-cpu-probe-plans';
+export * from './studio-cpu-render-plans';
 export * from './workspace-research-quotas';
 export * from './studio-video-approvals';
 export * from './workspace-research-sources';
