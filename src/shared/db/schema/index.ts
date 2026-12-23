@@ -78,3 +78,4 @@ export * from './studio-video-requests';
 export * from './workspace-original-files';
 export * from './workspace-builder-revisions';
 export * from './video-index-cache';
+export * from './workspace-sandbox-task-plans';

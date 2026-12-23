@@ -1,0 +1,193 @@
+import { createHash } from 'node:crypto';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+
+import type { Database } from '@/shared/db';
+import { sharedJobs, workspaceSandboxTaskPlans } from '@/shared/db/schema';
+import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
+import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
+import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
+
+const uuid = z.uuid();
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const artifactSchema = z.strictObject({
+  revision: z.strictObject({
+    product: z.literal('ai-workspace'), tenantId: uuid, projectId: uuid, artifactId: uuid, revisionId: uuid,
+  }),
+  storage: z.enum(['azure-blob', 'cloudflare-r2']),
+  sha256: digest,
+  byteLength: z.number().int().positive().max(DEFAULT_SANDBOX_LIMITS.maxSourceBytes),
+  contentType: z.string().regex(/^[\\\\w.+-]+\\\\/[\\\\w.+-]+$/).max(128),
+});
+const limitsSchema = z.strictObject({
+  cpuMillicores: z.number().int().positive().max(2000),
+  memoryMiB: z.number().int().positive().max(4096),
+  idleSeconds: z.number().int().positive().max(1800),
+  sessionSeconds: z.number().int().positive().max(1800),
+  maxOutputBytes: z.number().int().positive().max(65_536),
+  maxSourceBytes: z.number().int().positive().max(50_000_000),
+  maxExtractedBytes: z.number().int().positive().max(200_000_000),
+}).refine((limits) => limits.idleSeconds <= limits.sessionSeconds);
+const planSchema = z.strictObject({
+  scope: z.strictObject({
+    product: z.literal('ai-workspace'), tenantId: uuid, projectId: uuid, userId: z.string().min(1).max(128),
+  }),
+  source: artifactSchema,
+  task: z.enum(['run', 'build', 'test']),
+  limits: limitsSchema,
+});
+const resultSchema = z.strictObject({
+  status: z.enum(['succeeded', 'failed', 'timed-out', 'cancelled']),
+  output: z.string().max(65_536),
+  outputTruncated: z.boolean(),
+  runtimeMs: z.number().int().min(0).max(1_800_000),
+});
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+export type WorkspaceSandboxTaskPlan = z.infer<typeof planSchema>;
+
+export async function prepareWorkspaceSandboxTaskPlan(raw: unknown) {
+  const plan = planSchema.parse(raw);
+  if (plan.scope.tenantId !== plan.source.revision.tenantId ||
+      plan.scope.projectId !== plan.source.revision.projectId) {
+    throw new Error('Workspace sandbox plan scope mismatch.');
+  }
+  const inputs: JobInputs = {
+    version: 1,
+    artifacts: [{
+      role: 'source',
+      artifactId: plan.source.revision.artifactId,
+      revisionId: plan.source.revision.revisionId,
+      sha256: plan.source.sha256,
+    }],
+  };
+  const requestSha256 = await jobInputsDigest(inputs);
+  const planSha256 = hash(plan);
+  const admission = {
+    scope: { product: 'ai-workspace' as const, tenantId: plan.scope.tenantId, projectId: plan.scope.projectId },
+    operation: 'workspace-sandbox-task-v1',
+    idempotencyKey: 'sandbox-' + planSha256,
+    requestSha256,
+  };
+  return { plan, planSha256, requestSha256, inputs, admission };
+}
+
+/** Call only after server-side project membership and execution entitlement checks. */
+export async function enqueueWorkspaceSandboxTask(
+  database: Database,
+  raw: unknown,
+  authorize: (plan: WorkspaceSandboxTaskPlan) => Promise<void>,
+) {
+  const prepared = await prepareWorkspaceSandboxTaskPlan(raw);
+  await authorize(prepared.plan);
+  return database.transaction(async (tx) => {
+    await authorize(prepared.plan);
+    const jobs = createPostgresJobDelivery(tx, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
+    const job = await jobs.submit({ ...prepared.admission, inputs: prepared.inputs });
+    await tx.insert(workspaceSandboxTaskPlans).values({
+      jobId: job.id, userId: prepared.plan.scope.userId,
+      planSha256: prepared.planSha256, plan: prepared.plan,
+    }).onConflictDoNothing();
+    const [stored] = await tx.select().from(workspaceSandboxTaskPlans)
+      .where(eq(workspaceSandboxTaskPlans.jobId, job.id));
+    if (!stored || stored.userId !== prepared.plan.scope.userId ||
+        stored.planSha256 !== prepared.planSha256 ||
+        JSON.stringify(planSchema.parse(stored.plan)) !== JSON.stringify(prepared.plan)) {
+      throw new Error('Workspace sandbox task plan conflict.');
+    }
+    return { jobId: job.id, status: job.state.status };
+  });
+}
+
+export async function loadWorkspaceSandboxTaskPlan(
+  database: Pick<Database, 'select'>, jobId: string, tenantId: string, projectId: string,
+) {
+  const [row] = await database.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
+    .from(workspaceSandboxTaskPlans)
+    .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxTaskPlans.jobId))
+    .where(and(
+      eq(sharedJobs.id, jobId), eq(sharedJobs.tenantId, tenantId), eq(sharedJobs.projectId, projectId),
+      eq(sharedJobs.product, 'ai-workspace'), eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
+    ));
+  if (!row) return null;
+  const prepared = await prepareWorkspaceSandboxTaskPlan(row.stored.plan);
+  if (prepared.plan.scope.tenantId !== tenantId || prepared.plan.scope.projectId !== projectId ||
+      row.stored.userId !== prepared.plan.scope.userId ||
+      row.stored.planSha256 !== prepared.planSha256 ||
+      row.job.requestSha256 !== prepared.requestSha256 ||
+      row.job.idempotencyKey !== prepared.admission.idempotencyKey) {
+    throw new Error('Workspace sandbox task plan integrity mismatch.');
+  }
+  return { ...prepared, jobState: row.job.state };
+}
+
+export async function persistWorkspaceSandboxTaskResult(
+  database: Pick<Database, 'transaction'>,
+  input: { jobId: string; leaseToken: string; requestSha256: string; planSha256: string; result: unknown },
+) {
+  const result = resultSchema.parse(input.result);
+  return database.transaction(async (tx) => {
+    const [row] = await tx.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
+      .from(workspaceSandboxTaskPlans)
+      .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxTaskPlans.jobId))
+      .where(and(
+        eq(sharedJobs.id, input.jobId), eq(sharedJobs.product, 'ai-workspace'),
+        eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
+        eq(sharedJobs.requestSha256, input.requestSha256),
+        sql`${sharedJobs.state}->>'status' = 'leased'`,
+        sql`${sharedJobs.state}->>'token' = ${input.leaseToken}`,
+        gt(sharedJobs.leaseUntil, sql`clock_timestamp()`),
+        eq(workspaceSandboxTaskPlans.planSha256, input.planSha256),
+      )).for('update');
+    if (!row) throw new Error('Workspace sandbox task result scope mismatch.');
+    const prepared = await prepareWorkspaceSandboxTaskPlan(row.stored.plan);
+    if (prepared.planSha256 !== input.planSha256 || prepared.requestSha256 !== input.requestSha256) {
+      throw new Error('Workspace sandbox task result plan mismatch.');
+    }
+    if (row.stored.result) {
+      if (JSON.stringify(resultSchema.parse(row.stored.result)) !== JSON.stringify(result)) {
+        throw new Error('Workspace sandbox task result conflict.');
+      }
+      return;
+    }
+    const [updated] = await tx.update(workspaceSandboxTaskPlans)
+      .set({ result, completedAt: new Date() })
+      .where(and(eq(workspaceSandboxTaskPlans.jobId, input.jobId), isNull(workspaceSandboxTaskPlans.result)))
+      .returning({ jobId: workspaceSandboxTaskPlans.jobId });
+    if (!updated) throw new Error('Workspace sandbox task result write conflict.');
+  });
+}
+
+export async function readWorkspaceSandboxTaskResult(
+  database: Pick<Database, 'select'>,
+  input: { jobId: string; tenantId: string; projectId: string; userId: string },
+) {
+  const [row] = await database.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
+    .from(workspaceSandboxTaskPlans)
+    .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxTaskPlans.jobId))
+    .where(and(
+      eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
+      eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'ai-workspace'),
+      eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
+      eq(workspaceSandboxTaskPlans.userId, input.userId),
+    ));
+  if (!row) return null;
+  const prepared = await prepareWorkspaceSandboxTaskPlan(row.stored.plan);
+  if (prepared.plan.scope.tenantId !== input.tenantId || prepared.plan.scope.projectId !== input.projectId ||
+      prepared.plan.scope.userId !== input.userId || row.stored.userId !== prepared.plan.scope.userId ||
+      row.stored.planSha256 !== prepared.planSha256 ||
+      row.job.requestSha256 !== prepared.requestSha256 ||
+      row.job.idempotencyKey !== prepared.admission.idempotencyKey) {
+    throw new Error('Workspace sandbox task result integrity mismatch.');
+  }
+  const state = row.job.state.status;
+  if (state !== 'completed' && state !== 'failed') return { state: 'pending' as const };
+  if (!row.stored.result || !row.stored.completedAt) {
+    throw new Error('Settled workspace sandbox task result is unavailable.');
+  }
+  const result = resultSchema.parse(row.stored.result);
+  if ((state === 'completed') !== (result.status === 'succeeded')) {
+    throw new Error('Workspace sandbox task result disagrees with its job state.');
+  }
+  return { state, result, completedAt: row.stored.completedAt };
+}
