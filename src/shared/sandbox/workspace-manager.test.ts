@@ -3,7 +3,7 @@
 import { createBuilderRevision } from '@/features/projects/workspaces/ai/builder-revision';
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
 import { type CpuSandboxAdapter, DEFAULT_SANDBOX_LIMITS, type SandboxHandle } from './contracts';
-import { createWorkspaceSandboxManager } from './workspace-manager';
+import { createWorkspaceSandboxManager, type WorkspaceSandboxSourceReader } from './workspace-manager';
 import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 
 const scope = {
@@ -49,8 +49,13 @@ async function sourceFixture() {
   return { source, reader, bytes };
 }
 
-async function setup(now: () => number, overrides: Partial<CpuSandboxAdapter> = {}) {
+async function setup(
+  now: () => number,
+  overrides: Partial<CpuSandboxAdapter> = {},
+  readerOverrides: Partial<WorkspaceSandboxSourceReader> = {},
+) {
   const { source, reader, bytes } = await sourceFixture();
+  const sourceReader = { ...reader, ...readerOverrides };
   const destroyed: string[] = [];
   const restored: number[] = [];
   const adapter: CpuSandboxAdapter = {
@@ -86,7 +91,7 @@ async function setup(now: () => number, overrides: Partial<CpuSandboxAdapter> = 
   const manager = createWorkspaceSandboxManager({
     enabled: true,
     adapter,
-    sourceReader: reader,
+    sourceReader,
     authorizer: {
       async assertCanExecute(_scope, signal) {
         signal.throwIfAborted();
@@ -186,6 +191,40 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     expect(outcome).toBe('settled');
     expect(destroyed).toEqual([sandboxId]);
   });
+
+  it.each(['resolve', 'read'] as const)(
+    'settles promptly when private source %s ignores cancellation',
+    async (method) => {
+      let markStarted = () => {};
+      const started = new Promise<void>((resolve) => {
+        markStarted = () => resolve();
+      });
+      const readerOverrides: Partial<WorkspaceSandboxSourceReader> = method === 'resolve'
+        ? {
+            async resolve() {
+              markStarted();
+              return new Promise<PrivateArtifact>(() => {});
+            },
+          }
+        : {
+            async read() {
+              markStarted();
+              return new Promise<ArrayBuffer>(() => {});
+            },
+          };
+      const { manager, input } = await setup(() => 1_000, {}, readerOverrides);
+      const abort = new AbortController();
+      const opening = manager.open(input, abort.signal);
+      await started;
+      abort.abort(new Error('source cancelled'));
+      const outcome = await Promise.race([
+        opening.then(() => 'settled' as const, () => 'settled' as const),
+        new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 25)),
+      ]);
+      expect(outcome).toBe('settled');
+      await expect(opening).rejects.toThrow('source cancelled');
+    },
+  );
 
   it('prevents a second active session for one user and reaps idle sessions', async () => {
     let time = 1_000;
