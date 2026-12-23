@@ -138,17 +138,24 @@ export async function readStudioCpuProbeResult(database: Pick<Database, 'select'
     throw new Error('CPU probe result integrity mismatch.');
   }
 
+  if (row.job.state.status === 'failed') {
+    if (row.stored.result !== null && row.stored.result !== undefined) {
+      throw new Error('Failed CPU probe job has a stored result.');
+    }
+    return { state: 'failed' as const };
+  }
   if (row.job.state.status !== 'completed') {
     if (row.stored.result !== null && row.stored.result !== undefined) {
       throw new Error('CPU probe result is not attached to a completed job.');
     }
-    return null;
+    return { state: 'pending' as const };
   }
   if (!row.stored.result || !row.stored.completedAt) {
     throw new Error('Completed CPU probe result is unavailable.');
   }
 
   return {
+    state: 'completed' as const,
     contractId: prepared.plan.contractId,
     tenantId: prepared.plan.tenantId,
     projectId: prepared.plan.projectId,
