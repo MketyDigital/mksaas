@@ -2,7 +2,7 @@
 
 import { createBuilderRevision } from '@/features/projects/workspaces/ai/builder-revision';
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
-import { type CpuSandboxAdapter, type SandboxHandle, DEFAULT_SANDBOX_LIMITS } from './contracts';
+import { type CpuSandboxAdapter, DEFAULT_SANDBOX_LIMITS, type SandboxHandle } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
 import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 

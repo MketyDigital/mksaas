@@ -78,6 +78,18 @@ function waitForAbort(signal: AbortSignal): { promise: Promise<never>; dispose()
   };
 }
 
+async function runUntilAborted<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const aborted = waitForAbort(signal);
+  try {
+    return await Promise.race([Promise.resolve().then(operation), aborted.promise]);
+  } finally {
+    aborted.dispose();
+  }
+}
+
+const SANDBOX_CLEANUP_TIMEOUT_MS = 15_000;
+
 function sameSource(left: PrivateArtifact, right: PrivateArtifact): boolean {
   return (
     left.revision.product === right.revision.product &&
@@ -260,10 +272,17 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
         }
         signal.throwIfAborted();
         onProviderCreateStarted?.();
-        const handle = await provider.create(request, signal);
+        const creation = Promise.resolve().then(() => provider.create(request, signal));
+        void creation.then((lateHandle) => {
+          if (!signal.aborted) return;
+          const cleanupSignal = AbortSignal.timeout(SANDBOX_CLEANUP_TIMEOUT_MS);
+          void runUntilAborted(cleanupSignal, () => provider.destroy(lateHandle, cleanupSignal)).catch(() => {});
+        }, () => {});
+        const handle = await runUntilAborted(signal, () => creation);
         session.handle = handle;
         assertSandboxHandle(request, provider, handle);
         assertSandboxActive(handle, currentTime());
+        signal.throwIfAborted();
         if (handle.expiresAt > session.lastActivityAt + request.limits.sessionSeconds * 1000) {
           throw new Error('Sandbox session exceeds its configured lifetime.');
         }
