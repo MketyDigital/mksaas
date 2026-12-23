@@ -60,11 +60,13 @@ function request(method: 'GET' | 'POST', url = 'https://example.test/api/sandbox
 }
 function enable() {
   process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED = 'true';
+  process.env.MKETY_WORKSPACE_BUILDER_ENABLED = 'true';
   process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED = 'true';
   process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED = 'true';
 }
 function disable() {
   delete process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED;
+  delete process.env.MKETY_WORKSPACE_BUILDER_ENABLED;
   delete process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED;
   delete process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED;
 }
@@ -74,6 +76,7 @@ describe('workspace sandbox task API', () => {
     api: process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED,
     worker: process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED,
     originals: process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED,
+    builder: process.env.MKETY_WORKSPACE_BUILDER_ENABLED,
   };
   const mutableEnv = env as { ENABLE_AI_FEATURES: boolean };
 
@@ -102,6 +105,7 @@ describe('workspace sandbox task API', () => {
     restore('MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED', previous.api);
     restore('MKETY_WORKSPACE_SANDBOX_TASK_ENABLED', previous.worker);
     restore('MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED', previous.originals);
+    restore('MKETY_WORKSPACE_BUILDER_ENABLED', previous.builder);
   });
 
   it('fails closed if the route gate or AI feature flag is off', async () => {
@@ -125,7 +129,7 @@ describe('workspace sandbox task API', () => {
 
   it('exports an authorized immutable revision into private storage and queues the pinned task', async () => {
     const response = await POST(request('POST', undefined, JSON.stringify({
-      revisionId: revision.id, task: 'build',
+      operationKey: '77777777-7777-4777-8777-777777777777', revisionId: revision.id, task: 'build',
     }), { 'content-type': 'application/json' }), context());
     expect(response.status).toBe(202);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');

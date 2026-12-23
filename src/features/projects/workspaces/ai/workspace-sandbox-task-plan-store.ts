@@ -32,6 +32,7 @@ const planSchema = z.strictObject({
   scope: z.strictObject({
     product: z.literal('ai-workspace'), tenantId: uuid, projectId: uuid, userId: z.string().min(1).max(128),
   }),
+  operationKey: uuid,
   source: artifactSchema,
   task: z.enum(['run', 'build', 'test']),
   limits: limitsSchema,
@@ -66,7 +67,7 @@ export async function prepareWorkspaceSandboxTaskPlan(raw: unknown) {
   const admission = {
     scope: { product: 'ai-workspace' as const, tenantId: plan.scope.tenantId, projectId: plan.scope.projectId },
     operation: 'workspace-sandbox-task-v1',
-    idempotencyKey: 'sandbox-' + planSha256,
+    idempotencyKey: 'sandbox-' + hash([plan.scope.userId, plan.operationKey]),
     requestSha256,
   };
   return { plan, planSha256, requestSha256, inputs, admission };

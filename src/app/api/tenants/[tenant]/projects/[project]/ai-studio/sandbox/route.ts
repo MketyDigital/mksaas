@@ -18,7 +18,7 @@ import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
 export const maxDuration = 30;
 
 type Context = { params: Promise<{ tenant: string; project: string }> };
-const requestSchema = z.strictObject({ revisionId: z.uuid(), task: z.enum(['run', 'build', 'test']) });
+const requestSchema = z.strictObject({ operationKey: z.uuid(), revisionId: z.uuid(), task: z.enum(['run', 'build', 'test']) });
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 
 function json(value: unknown, status = 200) {
@@ -28,6 +28,7 @@ function json(value: unknown, status = 200) {
 function enabled() {
   return env.ENABLE_AI_FEATURES &&
     process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED === 'true' &&
+    process.env.MKETY_WORKSPACE_BUILDER_ENABLED === 'true' &&
     process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true' &&
     process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED === 'true';
 }
@@ -122,6 +123,7 @@ export async function POST(request: Request, context: Context) {
       }
       const plan: WorkspaceSandboxTaskPlan = {
         scope: { product: 'ai-workspace', ...scope },
+        operationKey: parsed.data.operationKey,
         source,
         task: parsed.data.task,
         limits: DEFAULT_SANDBOX_LIMITS,

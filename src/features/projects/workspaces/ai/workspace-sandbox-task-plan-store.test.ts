@@ -17,6 +17,7 @@ const source = {
   byteLength: 2048,
   contentType: 'application/zip',
 };
+const operationKey = '77777777-7777-4777-8777-777777777777';
 const scope = {
   product: 'ai-workspace' as const,
   tenantId: source.revision.tenantId,
@@ -26,13 +27,19 @@ const scope = {
 
 describe('durable AI Workspace sandbox task plans', () => {
   it('binds task and user into a stable idempotency key and pins the source manifest', async () => {
-    const build = await prepareWorkspaceSandboxTaskPlan({ scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS });
-    const repeated = await prepareWorkspaceSandboxTaskPlan({ scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS });
-    const test = await prepareWorkspaceSandboxTaskPlan({ scope, source, task: 'test', limits: DEFAULT_SANDBOX_LIMITS });
+    const build = await prepareWorkspaceSandboxTaskPlan({ operationKey, scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS });
+    const repeated = await prepareWorkspaceSandboxTaskPlan({ operationKey, scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS });
+    const test = await prepareWorkspaceSandboxTaskPlan({ operationKey, scope, source, task: 'test', limits: DEFAULT_SANDBOX_LIMITS });
     expect(build.planSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(build.planSha256).toBe(repeated.planSha256);
     expect(build.admission.idempotencyKey).toBe(repeated.admission.idempotencyKey);
-    expect(build.admission.idempotencyKey).not.toBe(test.admission.idempotencyKey);
+    expect(build.admission.idempotencyKey).toBe(test.admission.idempotencyKey);
+    expect(build.planSha256).not.toBe(test.planSha256);
+    const newOperation = await prepareWorkspaceSandboxTaskPlan({
+      operationKey: '88888888-8888-4888-8888-888888888888',
+      scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS,
+    });
+    expect(build.admission.idempotencyKey).not.toBe(newOperation.admission.idempotencyKey);
     expect(build.inputs.artifacts).toEqual([{
       role: 'source', artifactId: source.revision.artifactId,
       revisionId: source.revision.revisionId, sha256: source.sha256,
