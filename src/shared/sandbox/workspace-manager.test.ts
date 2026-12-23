@@ -226,6 +226,39 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     },
   );
 
+  it('bounds provider cleanup and retries a closing session', async () => {
+    let destroyCalls = 0;
+    const confirmedDestroyed: string[] = [];
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) =>
+      originalTimeout(Math.min(milliseconds, 15)),
+    );
+    try {
+      const { manager, input } = await setup(() => 1_000, {
+        async destroy(handle, signal) {
+          destroyCalls += 1;
+          if (destroyCalls === 1) return new Promise<void>(() => {});
+          signal.throwIfAborted();
+          confirmedDestroyed.push(handle.sandboxId);
+        },
+      });
+      const opened = await manager.open(input, new AbortController().signal);
+      const closing = manager.close(scope, opened.sessionId);
+      const outcome = await Promise.race([
+        closing.then(() => 'settled' as const, () => 'settled' as const),
+        new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 25)),
+      ]);
+      expect(outcome).toBe('settled');
+      await expect(closing).rejects.toThrow();
+      expect(destroyCalls).toBe(1);
+      await expect(manager.reapExpired()).resolves.toBe(1);
+      expect(destroyCalls).toBe(2);
+      expect(confirmedDestroyed).toEqual([opened.sessionId]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it('prevents a second active session for one user and reaps idle sessions', async () => {
     let time = 1_000;
     const { manager, input, destroyed } = await setup(() => time);
