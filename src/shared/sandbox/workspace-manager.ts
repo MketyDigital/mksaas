@@ -126,11 +126,17 @@ export interface WorkspaceSandboxSourceReader {
 
 const MAX_SANDBOX_SOURCE_BYTES = 50_000_000;
 
+export interface WorkspaceSandboxAuthorizer {
+  /** Resolve project membership and the workspace execution entitlement from trusted server identity. */
+  assertCanExecute(scope: SandboxScope, signal: AbortSignal): Promise<void>;
+}
+
 export interface WorkspaceSandboxManagerOptions {
   /** Provider calls are rejected until an explicitly accepted adapter is enabled. */
   enabled?: boolean;
   adapter?: CpuSandboxAdapter;
   sourceReader?: WorkspaceSandboxSourceReader;
+  authorizer?: WorkspaceSandboxAuthorizer;
   expectedPreviewOrigin: string;
   now?: () => number;
 }
@@ -145,18 +151,21 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
   const enabled = options.enabled === true;
   const adapter = options.adapter;
   const sourceReader = options.sourceReader;
+  const authorizer = options.authorizer;
   const now = options.now ?? Date.now;
   const sessions = new Map<string, Session>();
   const previewOrigin = new URL(options.expectedPreviewOrigin);
   if (previewOrigin.protocol !== 'https:' || previewOrigin.origin !== options.expectedPreviewOrigin) {
     throw new Error('Sandbox preview origin must be a canonical HTTPS origin.');
   }
-  if (enabled && (!adapter || !sourceReader)) {
-    throw new Error('Enabled sandbox requires a provider adapter and private source reader.');
+  if (enabled && (!adapter || !sourceReader || !authorizer)) {
+    throw new Error('Enabled sandbox requires an adapter, private source reader and server authorizer.');
   }
 
   function assertEnabled(): asserts adapter is CpuSandboxAdapter {
-    if (!enabled || !adapter || !sourceReader) throw new Error('Workspace execution is unavailable.');
+    if (!enabled || !adapter || !sourceReader || !authorizer) {
+      throw new Error('Workspace execution is unavailable.');
+    }
   }
 
   function currentTime(): number {
@@ -204,6 +213,9 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const sessionId = crypto.randomUUID().toLowerCase();
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
+      const canExecute = authorizer;
+      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
+      await canExecute.assertCanExecute(request.scope, signal);
       if (request.source.contentType !== 'application/zip' || request.source.byteLength > MAX_SANDBOX_SOURCE_BYTES) {
         throw new Error('Workspace source archive exceeds the restore limit.');
       }
@@ -270,6 +282,12 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       signal: AbortSignal,
     ): Promise<SandboxTaskResult> {
       assertEnabled();
+      const canExecute = authorizer;
+      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
+      await canExecute.assertCanExecute(scope, signal);
+      const canExecute = authorizer;
+      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
+      await canExecute.assertCanExecute(scope, signal);
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
       const at = currentTime();
