@@ -36,6 +36,9 @@ jobs:
         ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_menu_labels) ||
         (github.event_name == 'push' && github.event.head_commit.message == 'ops(assist): correct StarPips menu update workflow syntax') }}
       APPLY_TESTIMONIALS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_testimonials }}
+      AUTO_CHECK_TESTIMONIALS: >-
+        ${{ github.event_name == 'push' && github.event.head_commit.message ==
+        'ops(assist): verify StarPips testimonials configuration securely' }}
       REVIEWS_INVITE: ${{ secrets.STAR_PIPS_TESTIMONIALS_INVITE }}
     steps:
       - uses: actions/setup-node@v4
@@ -47,13 +50,17 @@ jobs:
           set -euo pipefail
           node --input-type=module <<'NODE'
           import { appendFileSync } from "node:fs";
-          import { randomUUID } from "node:crypto";
+          import { createHash, randomUUID } from "node:crypto";
 
-          const apply = process.env.APPLY_TESTIMONIALS === "true";
+          const explicitApply = process.env.APPLY_TESTIMONIALS === "true";
+          const autoCheck = process.env.AUTO_CHECK_TESTIMONIALS === "true";
           const applyLabels = process.env.APPLY_MENU_LABELS === "true";
           const account = process.env.CLOUDFLARE_ACCOUNT_ID || "";
           if (!/^[a-f0-9]{32}$/i.test(account)) throw Error("Missing Cloudflare account");
           const invite = (process.env.REVIEWS_INVITE || "").trim();
+          const digest = value => createHash("sha256").update(value).digest("hex");
+          const expectedInviteDigest = "3bd326bd8043e0b32014d861ac735c83b0ec06a609b61c97a1428d44e5dbb8a4";
+          const apply = explicitApply || (autoCheck && Boolean(invite) && digest(invite) === expectedInviteDigest);
           if (apply && !/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(invite)) {
             throw Error("Set the STAR_PIPS_TESTIMONIALS_INVITE repository Actions secret to the Telegram group invitation first");
           }
@@ -149,10 +156,21 @@ jobs:
               outcome = "Testimonials resource saved and verified; direct-opening runtime must be deployed.";
             }
           }
+          const currentReviews = await query("SELECT config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?", [...ids,t.id]);
+          const currentReviewConfig = JSON.parse(currentReviews[0]?.config_json || "{}");
+          const matchesRequested = typeof currentReviewConfig.resourceLink?.url === "string" && digest(currentReviewConfig.resourceLink.url) === expectedInviteDigest;
+          const reviewsStatus = matchesRequested && currentReviewConfig.openResourceDirectly === true
+            ? "Requested testimonials invitation and direct-opening preference verified in production."
+            : autoCheck && !invite
+              ? "Testimonials still pending: STAR_PIPS_TESTIMONIALS_INVITE secret is missing."
+              : autoCheck && digest(invite) !== expectedInviteDigest
+                ? "Testimonials still pending: stored secret does not match the requested invitation; no automatic replacement made."
+                : "Requested testimonials direct-opening configuration is not yet verified.";
           // VIP start link is intended for public channel distribution. Never output the private group invitation.
-          const summary = "## StarPips current VIP action\n\n" + vipLink + "\n\n" + outcome + "\n\n" + labelOutcome + "\n";
+          const summary = "## StarPips current VIP action\n\n" + vipLink + "\n\n" + outcome + "\n\n" + labelOutcome + "\n\n" + reviewsStatus + "\n";
           appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary);
           console.log("Current VIP direct link: " + vipLink);
           console.log(outcome);
           console.log(labelOutcome);
+          console.log(reviewsStatus);
           NODE
