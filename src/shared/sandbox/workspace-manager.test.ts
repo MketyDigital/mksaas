@@ -1,6 +1,6 @@
+import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 import { DEFAULT_SANDBOX_LIMITS, type CpuSandboxAdapter } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
-import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 
 const scope = {
   product: 'ai-workspace' as const,
@@ -79,6 +79,11 @@ async function setup(now: () => number, overrides: Partial<CpuSandboxAdapter> = 
     enabled: true,
     adapter,
     sourceReader: reader,
+    authorizer: {
+      async assertCanExecute(_scope, signal) {
+        signal.throwIfAborted();
+      },
+    },
     expectedPreviewOrigin: previewOrigin,
     now,
   });
