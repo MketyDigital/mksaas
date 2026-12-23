@@ -110,11 +110,10 @@ function boundedOutput(result: SandboxTaskResult, maxBytes: number): SandboxTask
   }
   const bytes = new TextEncoder().encode(result.output);
   if (bytes.byteLength <= maxBytes) return result;
-  return {
-    ...result,
-    output: new TextDecoder().decode(bytes.subarray(0, maxBytes)),
-    outputTruncated: true,
-  };
+  const encoder = new TextEncoder();
+  let output = new TextDecoder().decode(bytes.subarray(0, maxBytes));
+  while (encoder.encode(output).byteLength > maxBytes) output = output.slice(0, -1);
+  return { ...result, output, outputTruncated: true };
 }
 
 export interface WorkspaceSandboxSourceReader {
@@ -351,19 +350,33 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       }
       signal.throwIfAborted();
       session.busy = true;
-      const linked = linkSignals(signal, session.abort.signal);
+      const timeout = new AbortController();
+      const timeoutMs = Math.min(15_000, Math.max(1, session.handle.expiresAt - at));
+      const timer = setTimeout(
+        () => timeout.abort(new DOMException('Sandbox preview timed out.', 'TimeoutError')),
+        timeoutMs,
+      );
+      const linked = linkSignals(signal, session.abort.signal, timeout.signal);
+      const aborted = waitForAbort(linked.signal);
       try {
-        const preview = await adapter.preview(session.handle, port, linked.signal);
+        const previewPromise = adapter.preview(session.handle, port, linked.signal);
+        const preview = await Promise.race([previewPromise, aborted.promise]);
         const url = new URL(preview.url);
         if (url.search || url.hash) throw new Error('Sandbox preview URL must not carry credentials.');
         assertSandboxPreview(session.handle, preview, previewOrigin.origin, currentTime());
         session.lastActivityAt = currentTime();
         return preview;
       } catch (error) {
-        if (signal.aborted) await destroy(sessionId, session);
+        if (timeout.signal.aborted) {
+          await destroy(sessionId, session);
+          throw new Error('Sandbox preview timed out.');
+        }
+        if (signal.aborted || session.abort.signal.aborted) await destroy(sessionId, session);
         throw error;
       } finally {
+        clearTimeout(timer);
         linked.dispose();
+        aborted.dispose();
         session.busy = false;
       }
     },
@@ -383,7 +396,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       for (const [sessionId, session] of sessions) {
         if (session.state === 'opening' || !session.handle) continue;
         if (session.state === 'closing' || at >= session.handle.expiresAt ||
-            at - session.lastActivityAt >= session.request.limits.idleSeconds * 1000) {
+            (!session.busy && at - session.lastActivityAt >= session.request.limits.idleSeconds * 1000)) {
           try {
             await destroy(sessionId, session);
             cleaned += 1;
