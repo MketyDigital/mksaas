@@ -115,7 +115,9 @@ export async function POST(request: Request, context: Context) {
       );
       await authorizeScope();
       const source = await storage.content.resolve(artifactScope, artifactId, signal);
-      if (source.contentType !== 'application/zip' || source.byteLength !== zip.byteLength) {
+      if (source.revision.product !== 'ai-workspace' || source.revision.tenantId !== scope.tenantId ||
+          source.revision.projectId !== scope.projectId || source.contentType !== 'application/zip' ||
+          source.byteLength !== zip.byteLength) {
         throw new Error('Stored builder source does not match its exported revision.');
       }
       const plan: WorkspaceSandboxTaskPlan = {
