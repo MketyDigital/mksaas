@@ -259,12 +259,16 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       };
       sessions.set(sessionId, session);
       try {
-        const resolved = await reader.resolve(request.scope, request.source.revision.artifactId, signal);
+        const resolved = await runUntilAborted(signal, () =>
+          reader.resolve(request.scope, request.source.revision.artifactId, signal),
+        );
         if (!sameSource(request.source, resolved)) throw new Error('Pinned workspace source revision is unavailable.');
         if (resolved.byteLength > request.limits.maxSourceBytes) {
           throw new Error('Workspace source archive exceeds the restore limit.');
         }
-        const bytes = await reader.read(resolved, request.limits.maxSourceBytes, signal);
+        const bytes = await runUntilAborted(signal, () =>
+          reader.read(resolved, request.limits.maxSourceBytes, signal),
+        );
         await verifyArtifactBytes(resolved, bytes);
         assertWorkspaceSourceArchive(new Uint8Array(bytes), request.limits);
         if (bytes.byteLength !== request.source.byteLength) {
