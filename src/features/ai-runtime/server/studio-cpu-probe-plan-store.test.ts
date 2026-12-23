@@ -76,6 +76,7 @@ describe('readStudioCpuProbeResult', () => {
       contractId: raw.contractId,
       tenantId: raw.tenantId,
       projectId: raw.projectId,
+      state: 'completed',
       source: raw.source,
       inspection,
       completedAt: new Date('2026-12-22T12:00:00Z'),
@@ -88,7 +89,14 @@ describe('readStudioCpuProbeResult', () => {
       jobId: '88888888-8888-4888-8888-888888888888',
       tenantId: raw.tenantId,
       projectId: raw.projectId,
-    })).resolves.toBeNull();
+    })).resolves.toEqual({ state: 'pending' });
+
+    const failed = await databaseFor('failed');
+    await expect(readStudioCpuProbeResult(failed.database, {
+      jobId: '88888888-8888-4888-8888-888888888888',
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+    })).resolves.toEqual({ state: 'failed' });
   });
 
   test('rejects completed rows with missing result or plan integrity mismatch', async () => {
