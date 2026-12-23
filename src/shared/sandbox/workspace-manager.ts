@@ -217,6 +217,18 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       if (request.source.contentType !== 'application/zip' || request.source.byteLength > request.limits.maxSourceBytes) {
         throw new Error('Workspace source archive exceeds the restore limit.');
       }
+      const at = currentTime();
+      for (const [existingId, existing] of sessions) {
+        if (
+          existing.request.scope.userId === request.scope.userId &&
+          existing.state === 'active' &&
+          existing.handle &&
+          (at >= existing.handle.expiresAt ||
+            (!existing.busy && at - existing.lastActivityAt >= existing.request.limits.idleSeconds * 1000))
+        ) {
+          await destroy(existingId, existing);
+        }
+      }
       const activeForUser = [...sessions.values()].filter(
         (session) => session.request.scope.userId === request.scope.userId,
       );
@@ -226,7 +238,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
         request,
         handle: null,
         state: 'opening',
-        lastActivityAt: currentTime(),
+        lastActivityAt: at,
         busy: true,
         abort: new AbortController(),
       };
