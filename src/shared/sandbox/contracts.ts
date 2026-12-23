@@ -43,7 +43,10 @@ export interface SandboxPreview {
 export interface CpuSandboxAdapter {
   readonly provider: string;
   readonly version: string;
+  /** Create an isolated session without copying ambient platform credentials. */
   create(request: SandboxRequest, signal: AbortSignal): Promise<SandboxHandle>;
+  /** Restore verified ZIP bytes for the exact request.source revision; reject unsafe paths, links and expansion. */
+  restore(handle: SandboxHandle, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void>;
   execute(handle: SandboxHandle, task: SandboxTask, signal: AbortSignal): Promise<SandboxTaskResult>;
   preview(handle: SandboxHandle, port: number, signal: AbortSignal): Promise<SandboxPreview>;
   /** Revoke preview access and destroy the session. Retrying an already destroyed session succeeds. */
