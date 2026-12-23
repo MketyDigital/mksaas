@@ -45,6 +45,7 @@ describe('createStudioCpuRenderWorker', () => {
     });
     const authorizeOutput = jest.fn().mockResolvedValue(undefined);
     const storeOutput = jest.fn().mockResolvedValue('77777777-7777-4777-8777-777777777777');
+    const persistOutput = jest.fn().mockResolvedValue(undefined);
     const worker = createStudioCpuRenderWorker({
       enabled: () => true,
       load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'd'.repeat(64), request }),
@@ -53,7 +54,7 @@ describe('createStudioCpuRenderWorker', () => {
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
       storeOutput,
-      persistOutput: jest.fn().mockResolvedValue(undefined),
+      persistOutput,
       execute: execute as never,
     });
     if (typeof worker !== 'function') throw new Error('Expected CPU handler.');
@@ -70,12 +71,16 @@ describe('createStudioCpuRenderWorker', () => {
       }),
       output: expect.objectContaining({ mimeType: 'video/mp4' }),
     }));
+    expect(persistOutput).toHaveBeenCalledWith(expect.objectContaining({
+      jobId: job.id, leaseToken: job.state.token, requestSha256: job.requestSha256,
+      planSha256: 'd'.repeat(64), result: expect.objectContaining({ artifactId: '77777777-7777-4777-8777-777777777777' }),
+    }));
   });
 
   test('does not run when disabled or the pinned input does not match', async () => {
     const execute = jest.fn();
     const base = {
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, request }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'd'.repeat(64), request }),
       currentLease: jest.fn().mockResolvedValue(true),
       authorizeOutput: jest.fn(),
       authorizeSource: jest.fn(),
