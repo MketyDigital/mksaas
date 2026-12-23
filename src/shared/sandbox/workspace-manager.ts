@@ -1,4 +1,9 @@
 import {
+  type ArtifactScope,
+  type PrivateArtifact,
+  verifyArtifactBytes,
+} from '../infrastructure/private-artifacts';
+import {
   assertSandboxActive,
   assertSandboxHandle,
   assertSandboxPreview,
@@ -72,6 +77,20 @@ function waitForAbort(signal: AbortSignal): { promise: Promise<never>; dispose()
   };
 }
 
+function sameSource(left: PrivateArtifact, right: PrivateArtifact): boolean {
+  return (
+    left.revision.product === right.revision.product &&
+    left.revision.tenantId === right.revision.tenantId &&
+    left.revision.projectId === right.revision.projectId &&
+    left.revision.artifactId === right.revision.artifactId &&
+    left.revision.revisionId === right.revision.revisionId &&
+    left.storage === right.storage &&
+    left.sha256 === right.sha256 &&
+    left.byteLength === right.byteLength &&
+    left.contentType === right.contentType
+  );
+}
+
 function sameScope(left: SandboxScope, right: SandboxScope): boolean {
   return (
     left.product === right.product &&
@@ -98,10 +117,20 @@ function boundedOutput(result: SandboxTaskResult, maxBytes: number): SandboxTask
   };
 }
 
+export interface WorkspaceSandboxSourceReader {
+  /** Resolve only a ready artifact revision inside this authorized project. */
+  resolve(scope: ArtifactScope, artifactId: string, signal: AbortSignal): Promise<PrivateArtifact>;
+  /** Read exact bytes from the artifact's recorded private storage provider. */
+  read(artifact: PrivateArtifact, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer>;
+}
+
+const MAX_SANDBOX_SOURCE_BYTES = 50_000_000;
+
 export interface WorkspaceSandboxManagerOptions {
   /** Provider calls are rejected until an explicitly accepted adapter is enabled. */
   enabled?: boolean;
   adapter?: CpuSandboxAdapter;
+  sourceReader?: WorkspaceSandboxSourceReader;
   expectedPreviewOrigin: string;
   now?: () => number;
 }
@@ -115,16 +144,19 @@ export interface WorkspaceSandboxManagerOptions {
 export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOptions) {
   const enabled = options.enabled === true;
   const adapter = options.adapter;
+  const sourceReader = options.sourceReader;
   const now = options.now ?? Date.now;
   const sessions = new Map<string, Session>();
   const previewOrigin = new URL(options.expectedPreviewOrigin);
   if (previewOrigin.protocol !== 'https:' || previewOrigin.origin !== options.expectedPreviewOrigin) {
     throw new Error('Sandbox preview origin must be a canonical HTTPS origin.');
   }
-  if (enabled && !adapter) throw new Error('Enabled sandbox requires a provider adapter.');
+  if (enabled && (!adapter || !sourceReader)) {
+    throw new Error('Enabled sandbox requires a provider adapter and private source reader.');
+  }
 
   function assertEnabled(): asserts adapter is CpuSandboxAdapter {
-    if (!enabled || !adapter) throw new Error('Workspace execution is unavailable.');
+    if (!enabled || !adapter || !sourceReader) throw new Error('Workspace execution is unavailable.');
   }
 
   function currentTime(): number {
@@ -172,10 +204,13 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const sessionId = crypto.randomUUID().toLowerCase();
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
+      if (request.source.contentType !== 'application/zip' || request.source.byteLength > MAX_SANDBOX_SOURCE_BYTES) {
+        throw new Error('Workspace source archive exceeds the restore limit.');
+      }
+      const reader = sourceReader;
+      if (!reader) throw new Error('Private workspace source storage is unavailable.');
       const activeForUser = [...sessions.values()].filter(
-        (session) =>
-          session.state !== 'closing' &&
-          session.request.scope.userId === request.scope.userId,
+        (session) => session.request.scope.userId === request.scope.userId,
       );
       if (activeForUser.length >= 1) throw new Error('A workspace sandbox is already active for this user.');
 
@@ -189,6 +224,17 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       };
       sessions.set(sessionId, session);
       try {
+        const resolved = await reader.resolve(request.scope, request.source.revision.artifactId, signal);
+        if (!sameSource(request.source, resolved)) throw new Error('Pinned workspace source revision is unavailable.');
+        if (resolved.byteLength > MAX_SANDBOX_SOURCE_BYTES) {
+          throw new Error('Workspace source archive exceeds the restore limit.');
+        }
+        const bytes = await reader.read(resolved, MAX_SANDBOX_SOURCE_BYTES, signal);
+        await verifyArtifactBytes(resolved, bytes);
+        if (bytes.byteLength !== request.source.byteLength) {
+          throw new Error('Workspace source size does not match its pinned revision.');
+        }
+        signal.throwIfAborted();
         const handle = await adapter.create(request, signal);
         session.handle = handle;
         assertSandboxHandle(request, adapter, handle);
@@ -196,6 +242,8 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
         if (handle.expiresAt > session.lastActivityAt + request.limits.sessionSeconds * 1000) {
           throw new Error('Sandbox session exceeds its configured lifetime.');
         }
+        await adapter.restore(handle, new Uint8Array(bytes), signal);
+        assertSandboxActive(handle, currentTime());
         signal.throwIfAborted();
         session.state = 'active';
         session.lastActivityAt = currentTime();
