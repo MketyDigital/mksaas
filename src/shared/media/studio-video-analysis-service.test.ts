@@ -39,6 +39,20 @@ describe('createStudioVideoAnalysisService', () => {
     expect(explain).not.toHaveBeenCalled();
   });
 
+  test.each(['pending', 'failed'] as const)('does not index or explain while source probing is %s', async (state) => {
+    const advance = jest.fn();
+    const explain = jest.fn();
+    const run = createStudioVideoAnalysisService({
+      resolveSource: jest.fn().mockResolvedValue({ state }),
+      advance,
+      explain,
+    });
+
+    await expect(run(command, signal)).resolves.toEqual({ state });
+    expect(advance).not.toHaveBeenCalled();
+    expect(explain).not.toHaveBeenCalled();
+  });
+
   test('forwards bounded completed evidence to the central explanation capability with operation identity', async () => {
     const evidence = {
       sourceSha256: scope.sourceSha256, sourceDurationMs: scope.sourceDurationMs, preset: scope.preset,
