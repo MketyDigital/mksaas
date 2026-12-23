@@ -75,6 +75,7 @@ export function createStudioCpuRenderWorker(config: {
     };
     let workerStarted = false;
     let outputStored = false;
+    let outputStoreStarted = false;
     try {
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
       const result = await executeAndStoreCpuRender(prepared.request, scope, {
@@ -85,7 +86,10 @@ export function createStudioCpuRenderWorker(config: {
           await config.authorizeOutput(candidate, signal);
         },
         authorizeSource: (source) => config.authorizeSource(source, scope, signal),
-        storeOutput: config.storeOutput,
+        storeOutput: async (input) => {
+          outputStoreStarted = true;
+          return config.storeOutput(input);
+        },
         execute: async (...args) => {
           workerStarted = true;
           return (config.execute ?? executeCpuProcessing)(...args);
@@ -102,7 +106,7 @@ export function createStudioCpuRenderWorker(config: {
       });
       return 'completed';
     } catch {
-      return signal.aborted || outputStored ? 'unknown' : workerStarted ? 'failed' : 'not-dispatched';
+      return signal.aborted || outputStored || outputStoreStarted ? 'unknown' : workerStarted ? 'failed' : 'not-dispatched';
     }
   };
   return handler;
