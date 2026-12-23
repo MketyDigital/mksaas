@@ -65,8 +65,9 @@ async function setup(now: () => number, overrides: Partial<CpuSandboxAdapter> = 
         expiresAt: now() + request.limits.sessionSeconds * 1000,
       };
     },
-    async restore(_handle, archive, signal) {
+    async restore(_handle, archive, limits, signal) {
       signal.throwIfAborted();
+      expect(limits.maxExtractedBytes).toBe(DEFAULT_SANDBOX_LIMITS.maxExtractedBytes);
       restored.push(archive.byteLength);
     },
     async execute(_handle, task, signal) {
