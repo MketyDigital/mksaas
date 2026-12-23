@@ -251,7 +251,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
         if (handle.expiresAt > session.lastActivityAt + request.limits.sessionSeconds * 1000) {
           throw new Error('Sandbox session exceeds its configured lifetime.');
         }
-        await provider.restore(handle, new Uint8Array(bytes), signal);
+        await provider.restore(handle, new Uint8Array(bytes), request.limits, signal);
         assertSandboxActive(handle, currentTime());
         signal.throwIfAborted();
         session.state = 'active';
