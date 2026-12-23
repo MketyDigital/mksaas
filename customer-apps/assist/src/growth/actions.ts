@@ -1,8 +1,8 @@
 import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { growthProofCommand, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthVipMenuMembership, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
+import { growthProofCommand, growthDirectResourceUrl, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -19,7 +19,7 @@ export async function withdrawGrowthConsent(db:D1Database,customerId:string,assi
  const result=await db.prepare("UPDATE growth_contacts SET consent_state='withdrawn',consent_source='telegram_opt_out',consent_at=?,updated_at=? WHERE customer_id=? AND assistant_id=? AND telegram_user_id=? AND (consent_at IS NULL OR consent_at<=?)").bind(at,now(),customerId,assistantId,userId,at).run();
  return Number(result.meta.changes||0)>0;
 }
-const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.general_invite_url,g.admin_chat_url,g.name AS campaign_name,
+const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.vip_chat_id,g.general_invite_url,g.admin_chat_url,g.name AS campaign_name,
  s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.first_name,ct.reachability,ct.private_chat_id,ct.consent_state
  FROM growth_actions ga
  JOIN growth_campaigns g ON g.id=ga.campaign_id AND g.customer_id=ga.customer_id AND g.assistant_id=ga.assistant_id AND g.status='active'
@@ -46,7 +46,13 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
  if(key)return Boolean((await findAction(db,customerId,assistantId,userId,key,null))?.contact_id);
  const campaignKey=/^\/start (?:gc|gf|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(campaignKey)return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND g.id=? LIMIT 1").bind(customerId,assistantId,campaignKey).first());
- if(/^\/subscribe(?:\s+[A-Za-z0-9_-]{1,48})?$/i.test(text)||["Get campaign updates","Join Free Channel + updates","Join Free Channel","/start"].includes(text)||isGrowthOptOut(text)){
+ // A replacement campaign has no old contact row after a hard delete.
+ // Let explicit /start reach the normal membership and interaction checks.
+ if(text==="/start"){
+  const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? LIMIT 2").bind(customerId,assistantId).all<any>();
+  return rows.results?.length===1;
+ }
+ if(/^\/subscribe(?:\s+[A-Za-z0-9_-]{1,48})?$/i.test(text)||["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(text)||isGrowthOptOut(text)){
   return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=?) LIMIT 1").bind(customerId,assistantId,userId).first());
  }
  if(Array.isArray(message.photo)&&message.photo.length||growthProofCommand(text)||/^\/(?:verify|cancelvip)(?:\s|$)/i.test(text)){
@@ -145,6 +151,15 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
  try{
+  const templateAction=String(row.action_key).startsWith("tpl")&&isVipTemplateWelcome(row);
+  const membership=templateAction?await growthVipMenuMembership(db,row,userId,deps.token,call):null;
+  if(templateAction&&/^tpl(?:vip|yes|no)_/.test(row.action_key)&&membership!==null&&membership!=="left"){
+   const markup=await actionMarkup(db,row,false,membership);
+   if(markup?.inline_keyboard&&row.welcome_mode==="reply")await call(deps.token,"sendMessage",{chat_id:chatId,text:"Your menu has been updated.",reply_markup:{remove_keyboard:true}});
+   const text=membership==="joined"?"You are already a VIP member.":"We could not verify your VIP membership right now. Please try again shortly.";
+   await call(deps.token,"sendMessage",{chat_id:chatId,text,...(markup?{reply_markup:markup}:{})});
+   await finish(db,row,claimed,"handled");return true;
+  }
   if(String(row.action_key).startsWith('tpl'))await ensureVipTemplateCommands(row,chatId,deps);
   if(row.kind==="vip"){
    const handled=await deps.onVip?.(row,String(config.methodId??""),chatId,userId);
@@ -159,16 +174,14 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
   }
   let payload;
   if(isVipTemplateWelcome(row)&&String(row.action_key).startsWith("tpl")){
-   const keys=JSON.parse(row.welcome_action_keys_json) as string[];
-   const list=await db.prepare("SELECT action_key,label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
-   const options=keys.map(key=>({key,label:String(list.results?.find(x=>x.action_key===key)?.label||"")}));
-   if(options.every(x=>x.label))await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:growthActionMarkup("reply",row.verified_bot_username,options)});
+   const markup=await actionMarkup(db,row,false,membership);
+   if(markup)await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:markup});
   }
   if(row.kind==="menu"){
    const keys=config.actionKeys;
    if(!Array.isArray(keys)||keys.length<1||keys.length>8)throw Error("invalid_menu");
    const result=await db.prepare("SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN ("+keys.map(()=>"?").join(",")+")").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
-   const choices=keys.map((key:string)=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("menu_action_missing");let url:string|undefined;if(a.kind==="url")url=normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||""));return {key,label:String(a.label),url}});
+   const choices=keys.map((key:string)=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("menu_action_missing");let url:string|undefined;if(a.kind==="url")url=normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||""));return {key,label:String(a.label),url,directResourceUrl:growthDirectResourceUrl(a)}});
    const markup=growthActionMarkup("callback",row.verified_bot_username,choices) as {inline_keyboard:any[][]};
    const menu=mainMenuButton(row);if(menu)markup.inline_keyboard.push([menu]);
    payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeChannelMarkup(row,markup),row.first_name??null);

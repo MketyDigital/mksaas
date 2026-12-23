@@ -1,6 +1,6 @@
 /** Deterministic Telegram growth primitives. No network, AI, billing or storage effects. */
 export type GrowthMode = "reply" | "callback" | "deep_link";
-export type GrowthAction = { key: string; label: string; url?: string };
+export type GrowthAction = { key: string; label: string; url?: string; directResourceUrl?: string };
 export type GrowthAudience = "all" | "non_vip" | "vip";
 export type GrowthReachability = "unknown" | "temporary" | "eligible" | "blocked";
 
@@ -12,6 +12,7 @@ function validAction(action: GrowthAction) {
     throw new Error("invalid_growth_action");
   }
   if(action.url)normalizeGrowthAdminUrl(action.url);
+  if(action.directResourceUrl)normalizeGrowthResourceLink(action.directResourceUrl,action.label);
 }
 
 export function growthStartLink(botUsername: string, actionKey: string): string {
@@ -29,14 +30,17 @@ export function growthActionMarkup(mode: GrowthMode, botUsername: string, action
     labels.add(action.label);
     keys.add(action.key);
   }
+  // A Telegram reply keyboard can only send text. A configured direct URL
+  // opts this menu into inline buttons without changing other campaign settings.
+  if(mode==="reply"&&actions.some(a=>a.directResourceUrl))mode="callback";
   if (mode === "reply") {
     return { keyboard: actions.map(({label}) => [{text:label}]), resize_keyboard:true, one_time_keyboard:false };
   }
   if (mode === "callback") {
-    return { inline_keyboard: actions.map(({key,label,url}) => [url?{text:label,url:normalizeGrowthAdminUrl(url)}:{text:label,callback_data:`gr:${key}`}]) };
+    return { inline_keyboard: actions.map(({key,label,url,directResourceUrl}) => [directResourceUrl?{text:label,url:normalizeGrowthResourceLink(directResourceUrl,label)!.url}:url?{text:label,url:normalizeGrowthAdminUrl(url)}:{text:label,callback_data:`gr:${key}`}]) };
   }
   if (mode === "deep_link") {
-    return { inline_keyboard: actions.map(({key,label,url}) => [{text:label,url:url?normalizeGrowthAdminUrl(url):growthStartLink(botUsername,key)}]) };
+    return { inline_keyboard: actions.map(({key,label,url,directResourceUrl}) => [{text:label,url:directResourceUrl?normalizeGrowthResourceLink(directResourceUrl,label)!.url:url?normalizeGrowthAdminUrl(url):growthStartLink(botUsername,key)}]) };
   }
   throw new Error("invalid_growth_mode");
 }
@@ -157,4 +161,14 @@ export function growthProofCommand(text:string):boolean{
 export function growthProofLink(botUsername:string,campaignId:string){
  if(!BOT_USERNAME.test(botUsername)||!ACTION_KEY.test(campaignId))throw Error("invalid_growth_proof_link");
  return "https://t.me/"+botUsername+"?start=gp_"+campaignId;
+}
+
+/** Only explicitly opted-in content actions expose their stored resource as a URL button. */
+export function growthDirectResourceUrl(action:{kind?:unknown;config_json?:unknown}):string|undefined{
+ if(action.kind!=="content")return undefined;
+ const cfg=JSON.parse(String(action.config_json||"{}"));
+ if(cfg.openResourceDirectly!==true)return undefined;
+ const link=normalizeGrowthResourceLink(cfg.resourceLink?.url,cfg.resourceLink?.label);
+ if(!link)throw Error("invalid_growth_resource_link");
+ return link.url;
 }

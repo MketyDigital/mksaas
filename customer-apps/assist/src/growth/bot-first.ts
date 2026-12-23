@@ -1,5 +1,5 @@
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthVipMenuMembership, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
 import { ensureVipTemplateCommands } from "./actions.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -49,12 +49,29 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  const fresh=await load(db,customerId,assistantId,id);
  if(!fresh){await db.prepare("UPDATE growth_start_events SET welcome_status='failed',invite_status='not_needed',updated_at=? WHERE id=?").bind(clock(),claimId).run();return true}
  const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(customerId,assistantId,id,fresh.welcome_content_id,fresh.verified_bot_id).first<any>();
+ // Resolve the active campaign's current buttons independently of its media.
+ // A missing or invalid welcome asset must not leave a deleted campaign's keyboard.
+ let markup:any;
+ try{markup=growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id},false,await growthVipMenuMembership(db,{...fresh,campaign_id:id},userId,deps.token,call)))}catch{}
  let payload;
+ const fallback=()=>growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)},markup??{remove_keyboard:true},message.from.first_name??null);
  try{
   if(!content)throw Error("missing_content");
-  payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id})),message.from.first_name??null);
- }catch{payload=growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)},undefined,message.from.first_name??null)}
- const response=await call(deps.token,payload.method,payload.body);
+  payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},markup??{remove_keyboard:true},message.from.first_name??null);
+ }catch{payload=fallback()}
+ // A direct URL switches a reply menu to inline buttons. Telegram cannot
+ // remove a persistent reply keyboard and attach inline buttons in one message.
+ if(fresh.welcome_mode==="reply"&&markup?.inline_keyboard){
+  await call(deps.token,"sendMessage",{chat_id:chatId,text:"The menu has been updated. Choose an option below.",reply_markup:{remove_keyboard:true}});
+ }
+ let response=await call(deps.token,payload.method,payload.body);
+ // Only a definitive rejection can safely fall back to text; unknown sends are not repeated.
+ if(payload.method!=="sendMessage"&&growthTelegramOutcome(response)==="failed"&&response.error_code===400){
+  const currentCampaign=await load(db,customerId,assistantId,id);
+  if(currentCampaign&&currentCampaign.welcome_action_keys_json===fresh.welcome_action_keys_json&&currentCampaign.welcome_mode===fresh.welcome_mode){
+   const plain=fallback();response=await call(deps.token,plain.method,plain.body);
+  }
+ }
  await ensureVipTemplateCommands(fresh,chatId,deps);
 
  await db.prepare("UPDATE growth_start_events SET welcome_status=?,updated_at=? WHERE id=? AND welcome_status='processing'").bind(status(response),clock(),claimId).run();
