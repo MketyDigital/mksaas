@@ -16,14 +16,16 @@ async function archive() {
 
 describe('canonical workspace source archive', () => {
   it('accepts the exact stored ZIP produced from a verified builder revision', async () => {
-    expect(() => assertWorkspaceSourceArchive(await archive(), DEFAULT_SANDBOX_LIMITS)).not.toThrow();
+    const bytes = await archive();
+    expect(() => assertWorkspaceSourceArchive(bytes, DEFAULT_SANDBOX_LIMITS)).not.toThrow();
   });
 
   it('rejects malformed data and payload checksum changes', async () => {
     const bytes = await archive();
     expect(() => assertWorkspaceSourceArchive(bytes.subarray(0, bytes.byteLength - 1), DEFAULT_SANDBOX_LIMITS)).toThrow();
     const corrupted = bytes.slice();
-    corrupted[30 + 'index.html'.length] ^= 1;
+    const payloadOffset = 30 + 'index.html'.length;
+    corrupted[payloadOffset] = (corrupted[payloadOffset] ?? 0) ^ 1;
     expect(() => assertWorkspaceSourceArchive(corrupted, DEFAULT_SANDBOX_LIMITS)).toThrow();
   });
 
