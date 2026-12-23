@@ -38,6 +38,18 @@ export interface PrivateArtifactIndex {
 
 const mediaTypes = new Set(['image/png', 'audio/wav', 'audio/mpeg']);
 
+function isAllowedWorkspaceArtifact(scope: WriteScope, mimeType: string): boolean {
+  if (scope.product !== 'ai-workspace') return false;
+  if (mimeType === 'application/octet-stream') {
+    return /^workspace-original:[a-f0-9]{64}$/.test(scope.idempotencyKey) &&
+      process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED === 'true';
+  }
+  return mimeType === 'application/zip' &&
+    /^workspace-builder-source:[a-f0-9]{64}$/.test(scope.idempotencyKey) &&
+    process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED === 'true';
+}
+
+
 export function createPrivateArtifactContent(input: {
   index: PrivateArtifactIndex;
   stores: ReadonlyMap<PrivateArtifact['storage'], PrivateObjectContent>;
@@ -95,7 +107,7 @@ export function createPrivateArtifactContent(input: {
       signal.throwIfAborted();
       if (
         scope.idempotencyKey.startsWith(CLIENT_UPLOAD_KEY_PREFIX) ||
-        (!mediaTypes.has(output.mimeType) && !(output.mimeType === 'application/octet-stream' && scope.product === 'ai-workspace' && /^workspace-original:[a-f0-9]{64}$/.test(scope.idempotencyKey) && process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED === 'true') && !(output.mimeType === 'video/mp4' && scope.product === 'studio' && /^studio-output:[a-f0-9-]{36}:[a-f0-9]{64}$/.test(scope.idempotencyKey)) && !(output.mimeType === 'application/json' &&
+        (!mediaTypes.has(output.mimeType) && isAllowedWorkspaceArtifact(scope, output.mimeType) && !(output.mimeType === 'video/mp4' && scope.product === 'studio' && /^studio-output:[a-f0-9-]{36}:[a-f0-9]{64}$/.test(scope.idempotencyKey)) && !(output.mimeType === 'application/json' &&
           /^derived-result:[a-f0-9-]{36}$/.test(scope.idempotencyKey))) ||
         output.bytes.byteLength < 1 ||
         output.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES

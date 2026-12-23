@@ -117,3 +117,47 @@ it('uses the configured Azure container, conditional writes and bounded reads', 
   fetcher.mockResolvedValueOnce(new Response(new TextEncoder().encode('hallo')));
   await expect(store.verify!(key, artifact, signal)).rejects.toThrow('checksum');
 });
+
+
+it('stores a builder ZIP only behind the sandbox task API flag', async () => {
+  const previous = process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED;
+  const zip = new TextEncoder().encode('builder archive');
+  const builderArtifact: PrivateArtifact = {
+    revision: {
+      product: 'ai-workspace', tenantId: 'tenant-a', projectId: 'project-a',
+      artifactId: 'builder-a', revisionId: 'builder-revision-a',
+    },
+    storage: 'azure-blob',
+    byteLength: zip.byteLength,
+    contentType: 'application/zip',
+    sha256: 'a'.repeat(64),
+  };
+  const store: PrivateObjectContent & { read: jest.Mock; putIfAbsent: jest.Mock } = {
+    provider: 'azure-blob',
+    read: jest.fn().mockResolvedValue(zip.buffer),
+    putIfAbsent: jest.fn().mockResolvedValue('created'),
+  };
+  const index = {
+    findReady: jest.fn().mockResolvedValue(builderArtifact),
+    reserveOutput: jest.fn().mockResolvedValue(builderArtifact),
+    markReady: jest.fn().mockResolvedValue(undefined),
+  };
+  const content = createPrivateArtifactContent({ index, stores: new Map([[store.provider, store]]), active: 'azure-blob' });
+  const builderScope = {
+    product: 'ai-workspace' as const, tenantId: 'tenant-a', projectId: 'project-a',
+    idempotencyKey: 'workspace-builder-source:' + 'b'.repeat(64),
+  };
+  try {
+    delete process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED;
+    await expect(content.store(builderScope, { bytes: zip, mimeType: 'application/zip' }, signal)).rejects.toThrow('invalid');
+    process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED = 'true';
+    await expect(content.store(builderScope, { bytes: zip, mimeType: 'application/zip' }, signal)).resolves.toBe('builder-a');
+    expect(index.reserveOutput).toHaveBeenCalledWith(builderScope, expect.objectContaining({ contentType: 'application/zip' }), signal);
+    expect(store.putIfAbsent).toHaveBeenCalledWith(
+      'private/v1/ai-workspace/tenant-a/project-a/builder-a/builder-revision-a', zip, 'application/zip', signal,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED;
+    else process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED = previous;
+  }
+});
