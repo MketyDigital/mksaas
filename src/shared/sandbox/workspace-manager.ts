@@ -10,6 +10,7 @@ import {
   type SandboxTask,
   type SandboxTaskResult,
 } from './contracts';
+import { assertWorkspaceSourceArchive } from './workspace-archive';
 import {
   type ArtifactScope,
   type PrivateArtifact,
@@ -237,6 +238,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
         }
         const bytes = await reader.read(resolved, request.limits.maxSourceBytes, signal);
         await verifyArtifactBytes(resolved, bytes);
+        assertWorkspaceSourceArchive(new Uint8Array(bytes), request.limits);
         if (bytes.byteLength !== request.source.byteLength) {
           throw new Error('Workspace source size does not match its pinned revision.');
         }
