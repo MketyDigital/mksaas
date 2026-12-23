@@ -110,3 +110,51 @@ export async function persistStudioCpuProbeResult(database: Pick<Database, 'tran
     if (!updated) throw new Error('CPU probe result write conflict.');
   });
 }
+
+
+/** Read the durable FFprobe result only after the shared job settles. Returning
+ * null for queued/leased work lets a caller report pending without trusting
+ * worker timing or accepting a partial result. A completed job without its
+ * write-once result is an integrity error.
+ */
+export async function readStudioCpuProbeResult(database: Pick<Database, 'select'>, input: {
+  jobId: string;
+  tenantId: string;
+  projectId: string;
+}) {
+  const [row] = await database.select({ stored: studioCpuProbePlans, job: sharedJobs })
+    .from(studioCpuProbePlans)
+    .innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuProbePlans.jobId))
+    .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
+      eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'studio'),
+      eq(sharedJobs.operation, 'studio-cpu-probe-v1')));
+  if (!row) return null;
+
+  const prepared = await prepareStudioCpuProbePlan(row.stored.plan);
+  if (row.stored.contractId !== prepared.plan.contractId ||
+      row.stored.planSha256 !== prepared.planSha256 ||
+      row.job.requestSha256 !== prepared.requestSha256 ||
+      row.job.idempotencyKey !== prepared.admission.idempotencyKey) {
+    throw new Error('CPU probe result integrity mismatch.');
+  }
+
+  if (row.job.state.status !== 'completed') {
+    if (row.stored.result !== null && row.stored.result !== undefined) {
+      throw new Error('CPU probe result is not attached to a completed job.');
+    }
+    return null;
+  }
+  if (!row.stored.result || !row.stored.completedAt) {
+    throw new Error('Completed CPU probe result is unavailable.');
+  }
+
+  return {
+    contractId: prepared.plan.contractId,
+    tenantId: prepared.plan.tenantId,
+    projectId: prepared.plan.projectId,
+    source: prepared.plan.source,
+    planSha256: prepared.planSha256,
+    inspection: inspectionSchema.parse(row.stored.result),
+    completedAt: row.stored.completedAt,
+  };
+}
