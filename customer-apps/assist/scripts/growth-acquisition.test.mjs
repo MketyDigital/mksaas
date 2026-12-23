@@ -530,7 +530,7 @@ test("replacement campaign welcome retains current template buttons when media c
  db.exec(`UPDATE growth_campaigns SET acquisition_mode='bot_first';
  INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('new-action','c','a','g','newvip','I want to join VIP','ai','{}',1);
  UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["newvip"]';
- UPDATE growth_content SET text='' WHERE id='content';`);
+ UPDATE growth_content SET text=' ' WHERE id='content';`);
  const msg={chat:{type:"private",id:456},from:{id:456},date:1000,text:"/start"};
  const deps={now:()=>1001,token:"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"member"}:{message_id:5}}}};
  assert.equal(await handleGrowthCampaignStart(adapter,"c","a",msg,"49",deps),true);
