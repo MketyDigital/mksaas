@@ -963,3 +963,12 @@ A temporary isolated harness exercised the actual manager source at the pre-fix 
 The preceding documentation-only head `a6f3189da43f6c4e38b81f015392f6c1dd2c47be` passed main CI #51413511259 and its listed side checks. The later GitHub connector-created commits did not start the main CI workflow; latest exact-head Jest, lint and type-check evidence for this source-cancellation change is therefore still outstanding. Do not count the earlier run as verification of these commits.
 
 P5.01 remains IN_PROGRESS. Durable cross-process session recovery/reaping, an actual configured sandbox adapter, and the user-facing execution/preview lifecycle remain open. Keep P5.02 and P6.00 gated in order. No live sandbox, staging transition, provider provisioning, customer code execution or production deployment occurred.
+
+
+### P5.01 bounded sandbox cleanup retries — 2026-12-23
+
+Test-first commit `b6a1913bb8221af4522fa07bad4747c86cac9688` adds a regression for a provider destroy call that ignores cancellation. Commit `472f82263abf2c8f3c7f6676b73effbc16394474` bounds cleanup with the existing 15-second timeout. A timeout leaves the session in closing state and clears the failed promise, allowing the existing reaper to retry the idempotent destroy operation.
+
+The isolated source harness ran the actual manager at the source-read fix and at the cleanup fix (with only the temporary copy's 15-second timeout shortened to 15 ms). Before the cleanup fix, `node --import tsx source-cancel/check.mts after` reported `destroy: pending`. After the fix, `node --import tsx source-cancel/check.mts cleanup-fixed` reported `destroy: settled` and `cleanup retry: 1 / 2 / sandbox-cleanup`. The focused harness does not replace project Jest, lint or type-check.
+
+Exact-head project CI remains outstanding: the GitHub API-created source/test commits have no main CI workflow run. Keep P5.01 IN_PROGRESS with the existing durable recovery, adapter and user-facing preview gaps open. P5.02/P6.00 remain gated in order; no provider resource, staging, customer execution or production deployment occurred.
