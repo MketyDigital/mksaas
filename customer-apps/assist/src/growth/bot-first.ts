@@ -59,6 +59,11 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
   if(!content)throw Error("missing_content");
   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text??"",fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},markup??{remove_keyboard:true},message.from.first_name??null);
  }catch{payload=fallback()}
+ // A direct URL switches a reply menu to inline buttons. Telegram cannot
+ // remove a persistent reply keyboard and attach inline buttons in one message.
+ if(fresh.welcome_mode==="reply"&&markup?.inline_keyboard){
+  await call(deps.token,"sendMessage",{chat_id:chatId,text:"The menu has been updated. Choose an option below.",reply_markup:{remove_keyboard:true}});
+ }
  let response=await call(deps.token,payload.method,payload.body);
  // Only a definitive rejection can safely fall back to text; unknown sends are not repeated.
  if(payload.method!=="sendMessage"&&growthTelegramOutcome(response)==="failed"&&response.error_code===400){
