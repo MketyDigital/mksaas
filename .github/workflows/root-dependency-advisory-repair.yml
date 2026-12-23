@@ -34,12 +34,18 @@ jobs:
           delete o['postcss-selector-parser@>=6.0.0 <7.1.6'];
           o['postcss-selector-parser@>=6.0.0 <7.1.8']='^7.1.8';
           o['@types/jsdom>parse5@>=7.0.0 <8.1.1']='8.1.1';
+          o['jsdom>parse5@>=7.0.0 <8.1.1']='8.1.1';
           o['recharts>es-toolkit@>=1.26.0 <1.53.1']='1.53.1';
           writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');
           NODE
           pnpm install --lockfile-only --ignore-scripts
       - name: Confirm audit with existing repository threshold
         run: pnpm audit --audit-level low
+      - name: Install patched dependencies and check compatibility
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm type-check
+          pnpm test
       - name: Save reviewable patch
         if: always()
         run: |
