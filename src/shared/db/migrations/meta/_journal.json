@@ -582,6 +582,13 @@
       "when": 1797667200020,
       "tag": "0082_studio_cpu_probe_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797667200030,
+      "tag": "0083_studio_cpu_render_plans",
+      "breakpoints": true
     }
   ]
 }
