@@ -130,7 +130,7 @@ describe('createStudioCpuRenderWorker', () => {
     });
     const worker = createStudioCpuRenderWorker({
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, request }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'd'.repeat(64), request }),
       currentLease: jest.fn().mockResolvedValue(true),
       authorizeOutput: jest.fn().mockResolvedValue(undefined),
       authorizeSource: jest.fn().mockResolvedValue(undefined),
