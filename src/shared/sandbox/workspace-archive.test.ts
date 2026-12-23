@@ -24,7 +24,7 @@ describe('canonical workspace source archive', () => {
     const bytes = await archive();
     expect(() => assertWorkspaceSourceArchive(bytes.subarray(0, bytes.byteLength - 1), DEFAULT_SANDBOX_LIMITS)).toThrow();
     const corrupted = bytes.slice();
-    const payloadOffset = 30 + 'index.html'.length;
+    const payloadOffset = 30 + 'assets/site.css'.length;
     corrupted[payloadOffset] = (corrupted[payloadOffset] ?? 0) ^ 1;
     expect(() => assertWorkspaceSourceArchive(corrupted, DEFAULT_SANDBOX_LIMITS)).toThrow();
   });
