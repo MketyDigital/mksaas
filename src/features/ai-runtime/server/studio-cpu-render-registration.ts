@@ -111,9 +111,15 @@ export function createStudioCpuRenderWorkerRegistration(
         worker: {
           ffmpeg: process.env.MKETY_STUDIO_FFMPEG_PATH ?? '/usr/bin/ffmpeg',
           ffprobe: process.env.MKETY_STUDIO_FFPROBE_PATH ?? '/usr/bin/ffprobe',
-          readSource: async (_source, artifact, _scope, stop) => new Uint8Array(await media.content.read(artifact, 24_000_000, stop)),
+          readSource: async (source, stop) => {
+            const artifact = [...inputs.values()].find((candidate) =>
+              candidate.revision.artifactId === source.artifactId && candidate.revision.revisionId === source.revisionId &&
+              candidate.sha256 === source.sha256);
+            if (!artifact) throw new Error('Pinned CPU render source unavailable.');
+            return new Uint8Array(await media.content.read(artifact, 24_000_000, stop));
+          },
         },
-        storeOutput: media.content.store,
+        storeOutput: ({ scope, output, signal: stop }) => media.content.store(scope, output, stop),
         persistOutput: async (input) => {
           await persistStudioCpuRenderResult(database, input);
           knownOutcome = { status: 'completed', result: input.result };
