@@ -4,13 +4,12 @@ import {
   assertSandboxPreview,
   assertSandboxRequest,
   type CpuSandboxAdapter,
-  type SandboxLimits,
+  type SandboxHandle,
   type SandboxRequest,
   type SandboxScope,
   type SandboxTask,
   type SandboxTaskResult,
 } from './contracts';
-import type { PrivateArtifact } from '../infrastructure/private-artifacts';
 
 export interface WorkspaceSandboxOpenResult {
   sessionId: string;
@@ -19,13 +18,15 @@ export interface WorkspaceSandboxOpenResult {
 
 interface Session {
   request: SandboxRequest;
-  handle: SandboxRequest extends never ? never : import('./contracts').SandboxHandle;
-  state: 'active' | 'closing';
+  handle: SandboxHandle | null;
+  state: 'opening' | 'active' | 'closing';
   lastActivityAt: number;
   busy: boolean;
   abort: AbortController;
   destroyPromise?: Promise<void>;
 }
+
+type ActiveSession = Session & { handle: SandboxHandle; state: 'active' };
 
 interface LinkedSignal {
   signal: AbortSignal;
@@ -97,32 +98,6 @@ function boundedOutput(result: SandboxTaskResult, maxBytes: number): SandboxTask
   };
 }
 
-function validLimits(limits: SandboxLimits): void {
-  assertSandboxRequest({
-    sandboxId: 'sandbox-validation',
-    scope: {
-      product: 'ai-workspace',
-      tenantId: 'tenant-validation',
-      projectId: 'project-validation',
-      userId: 'user-validation',
-    },
-    source: {
-      revision: {
-        product: 'ai-workspace',
-        tenantId: 'tenant-validation',
-        projectId: 'project-validation',
-        artifactId: 'artifact-validation',
-        revisionId: 'revision-validation',
-      },
-      storage: 'azure-blob',
-      sha256: 'a'.repeat(64),
-      byteLength: 1,
-      contentType: 'application/zip',
-    },
-    limits,
-  });
-}
-
 export interface WorkspaceSandboxManagerOptions {
   /** Provider calls are rejected until an explicitly accepted adapter is enabled. */
   enabled?: boolean;
@@ -158,15 +133,16 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     return value;
   }
 
-  function ownedSession(scope: SandboxScope, sessionId: string): Session {
+  function ownedSession(scope: SandboxScope, sessionId: string): ActiveSession {
     const session = sessions.get(sessionId);
     if (!session || !sameScope(scope, session.request.scope)) throw new Error('Sandbox session is unavailable.');
-    if (session.state !== 'active') throw new Error('Sandbox session is closing.');
-    return session;
+    if (session.state !== 'active' || !session.handle) throw new Error('Sandbox session is closing.');
+    return session as ActiveSession;
   }
 
   async function destroy(sessionId: string, session: Session): Promise<void> {
     assertEnabled();
+    if (!session.handle) throw new Error('Sandbox session is unavailable.');
     session.state = 'closing';
     session.abort.abort(new Error('Sandbox session is closing.'));
     session.destroyPromise ??= adapter.destroy(session.handle, new AbortController().signal);
@@ -198,15 +174,15 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       assertSandboxRequest(request);
       const activeForUser = [...sessions.values()].filter(
         (session) =>
-          session.state === 'active' &&
+          session.state !== 'closing' &&
           session.request.scope.userId === request.scope.userId,
       );
       if (activeForUser.length >= 1) throw new Error('A workspace sandbox is already active for this user.');
 
       const session: Session = {
         request,
-        handle: undefined as unknown as Session['handle'],
-        state: 'active',
+        handle: null,
+        state: 'opening',
         lastActivityAt: currentTime(),
         busy: true,
         abort: new AbortController(),
@@ -221,6 +197,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
           throw new Error('Sandbox session exceeds its configured lifetime.');
         }
         signal.throwIfAborted();
+        session.state = 'active';
         session.lastActivityAt = currentTime();
         session.busy = false;
         return { sessionId, expiresAt: handle.expiresAt };
@@ -328,7 +305,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     async close(scope: SandboxScope, sessionId: string): Promise<boolean> {
       assertEnabled();
       const session = sessions.get(sessionId);
-      if (!session || !sameScope(scope, session.request.scope)) return false;
+      if (!session || !sameScope(scope, session.request.scope) || session.state === 'opening') return false;
       await destroy(sessionId, session);
       return true;
     },
@@ -338,6 +315,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const at = currentTime();
       let cleaned = 0;
       for (const [sessionId, session] of sessions) {
+        if (session.state === 'opening' || !session.handle) continue;
         if (session.state === 'closing' || at >= session.handle.expiresAt ||
             at - session.lastActivityAt >= session.request.limits.idleSeconds * 1000) {
           try {
@@ -353,9 +331,3 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
   };
 }
 
-export function workspaceSandboxSource(artifact: PrivateArtifact): PrivateArtifact {
-  if (artifact.revision.product !== 'ai-workspace') {
-    throw new Error('Workspace sandbox source must be an AI Workspace artifact.');
-  }
-  return artifact;
-}
