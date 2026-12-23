@@ -1,6 +1,6 @@
-import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
-import { DEFAULT_SANDBOX_LIMITS, type CpuSandboxAdapter } from './contracts';
+import { type CpuSandboxAdapter, DEFAULT_SANDBOX_LIMITS } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
+import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 
 const scope = {
   product: 'ai-workspace' as const,
