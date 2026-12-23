@@ -98,6 +98,30 @@ describe('createStudioCpuRenderWorker', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  test('keeps a stored artifact unresolved when durable result linkage fails', async () => {
+    const worker = createStudioCpuRenderWorker({
+      enabled: () => true,
+      load: jest.fn().mockResolvedValue({
+        contractId: '33333333-3333-4333-8333-333333333333',
+        requestSha256: job.requestSha256,
+        planSha256: 'd'.repeat(64),
+        request,
+      }),
+      currentLease: jest.fn().mockResolvedValue(true),
+      authorizeOutput: jest.fn().mockResolvedValue(undefined),
+      authorizeSource: jest.fn().mockResolvedValue(undefined),
+      worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
+      storeOutput: jest.fn().mockResolvedValue('77777777-7777-4777-8777-777777777777'),
+      persistOutput: jest.fn().mockRejectedValue(new Error('result write unavailable')),
+      execute: jest.fn().mockResolvedValue({
+        bytes: new Uint8Array([1, 2, 3]), sha256: 'b'.repeat(64), contentType: 'video/mp4',
+        durationMs: 1000, version: 'cpu-processing-v1', compute: 'cpu',
+      }),
+    });
+    if (typeof worker !== 'function') throw new Error('Expected CPU handler.');
+    await expect(worker(job, signal, new Map([['source', artifact as never]]))).resolves.toBe('unknown');
+  });
+
   test('keeps an aborted in-flight render unresolved for lease reconciliation', async () => {
     const controller = new AbortController();
     const execute = jest.fn().mockImplementation(async (_request, options) => {
