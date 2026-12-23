@@ -586,5 +586,14 @@ test("opted-in VIP template hides joining action and protects existing members u
  member=false;calls.length=0;
  assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+2},"52",deps),true);
  assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
+ // Reopening the same link in a new update must not turn a prospect into a member.
+ calls.length=0;
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+3},"53",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.reply_markup?.inline_keyboard?.some(r=>r.some(x=>x.text===labels[0]))));
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_entitlements").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_applications").get().n,0);
  db.close();
 });
