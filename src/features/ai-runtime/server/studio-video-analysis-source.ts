@@ -36,9 +36,7 @@ const probeResultSchema = z.discriminatedUnion('state', [
 
 type Request = z.infer<typeof requestSchema>;
 type Source = z.infer<typeof sourceSchema>;
-export type StudioVideoAnalysisSourceResult =
-  | { state: 'pending' | 'failed'; jobId: string }
-  | { state: 'completed'; scope: VideoIndexScope };
+export type StudioVideoAnalysisSourceResult = VideoIndexScope | { state: 'pending' | 'failed'; jobId: string };
 
 /** Compose server-approved artifact rights with the durable isolated FFprobe
  * result. No duration, preset, revision, digest, or rights decision comes from
@@ -82,9 +80,7 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
 
     await dependencies.authorize(input, signal);
     signal.throwIfAborted();
-    return {
-      state: 'completed',
-      scope: videoIndexScopeSchema.parse({
+    return videoIndexScopeSchema.parse({
         product: 'studio',
         tenantId: input.tenantId,
         projectId: input.projectId,
@@ -96,7 +92,6 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
         sourceDurationMs: probe.inspection.durationMs,
         preset: probe.inspection.preset,
         version: dependencies.version,
-      }),
-    };
+      });
   };
 }
