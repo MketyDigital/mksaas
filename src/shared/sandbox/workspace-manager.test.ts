@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
+import { createBuilderRevision } from '@/features/projects/workspaces/ai/builder-revision';
 import { type CpuSandboxAdapter, DEFAULT_SANDBOX_LIMITS } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
 import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
@@ -13,7 +15,10 @@ const scope = {
 const previewOrigin = 'https://sandbox.example.test';
 
 async function sourceFixture() {
-  const bytes = new TextEncoder().encode('canonical workspace archive');
+  const revision = await createBuilderRevision([
+    { path: 'index.html', content: '<!doctype html><html><body><h1>Fixture</h1></body></html>' },
+  ]);
+  const bytes = await exportBuilderZip(revision, revision.sha256);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
   const source: PrivateArtifact = {
