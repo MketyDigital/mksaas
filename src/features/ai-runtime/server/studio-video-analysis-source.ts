@@ -36,7 +36,6 @@ const probeResultSchema = z.discriminatedUnion('state', [
 
 type Request = z.infer<typeof requestSchema>;
 type Source = z.infer<typeof sourceSchema>;
-type ProbeResult = z.infer<typeof probeResultSchema>;
 export type StudioVideoAnalysisSourceResult =
   | { state: 'pending' | 'failed'; jobId: string }
   | { state: 'completed'; scope: VideoIndexScope };
