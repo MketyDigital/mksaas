@@ -538,3 +538,28 @@ test("replacement campaign welcome retains current template buttons when media c
  assert.equal(sent[1].reply_markup.keyboard[0][0].text,"I want to join VIP");
  db.close();
 });
+
+test("saved direct testimonials resource is editable and scoped to its campaign",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const {actionMarkup}=await import("../src/growth/acquisition.ts");
+ const {growthStartLink}=await import("../src/growth/telegram.ts");
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const invoke=(body,method="POST")=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/actions",{method,body:JSON.stringify(body)}),adapter,owner,deps);
+ const suffix="a".repeat(32),vip="tplvip_"+suffix,reviews="tplreviews_"+suffix;
+ assert.equal((await invoke({key:vip,label:"I want to join VIP",kind:"ai"})).status,201);
+ const input={key:reviews,label:"Testimonials / Reviews",kind:"content",contentId:"content",resourceUrl:"https://t.me/+exampleInvite123",resourceLabel:"Open reviews",openResourceDirectly:true};
+ assert.equal((await invoke(input)).status,201);
+ const row={customer_id:"c",assistant_id:"a",campaign_id:"g",welcome_mode:"reply",verified_bot_username:"ExampleBot",welcome_action_keys_json:JSON.stringify([vip,reviews])};
+ let markup=await actionMarkup(adapter,row);
+ assert.equal(markup.inline_keyboard[1][0].url,input.resourceUrl);
+ assert.equal(markup.inline_keyboard[0][0].callback_data,"gr:"+vip);
+ assert.equal(growthStartLink(row.verified_bot_username,vip),"https://t.me/ExampleBot?start=g_"+vip);
+ const expected=db.prepare("SELECT label,kind,config_json FROM growth_actions WHERE action_key=?").get(reviews);
+ assert.equal((await invoke({...input,openResourceDirectly:false,expected},"PATCH")).status,200);
+ markup=await actionMarkup(adapter,row);
+ assert.equal(markup.keyboard[1][0].text,input.label);
+ assert.equal(JSON.parse(db.prepare("SELECT config_json FROM growth_actions WHERE action_key=?").get(reviews).config_json).resourceLink.url,input.resourceUrl);
+ db.close();
+});
