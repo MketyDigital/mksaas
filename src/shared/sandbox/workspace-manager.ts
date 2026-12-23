@@ -155,7 +155,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     }
   }
 
-  function assertUsable(session: Session, at: number): void {
+  function assertUsable(session: ActiveSession, at: number): void {
     assertSandboxActive(session.handle, at);
     if (at - session.lastActivityAt >= session.request.limits.idleSeconds * 1000) {
       throw new Error('Sandbox session has expired.');
