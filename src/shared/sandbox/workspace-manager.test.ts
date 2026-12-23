@@ -147,7 +147,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
   it('destroys the sandbox when an active task is cancelled', async () => {
     let markStarted = () => {};
     const started = new Promise<void>((resolve) => {
-      markStarted = resolve;
+      markStarted = () => resolve();
     });
     const { manager, input, destroyed } = await setup(() => 1_000, {
       async execute(_handle, _task, signal) {
