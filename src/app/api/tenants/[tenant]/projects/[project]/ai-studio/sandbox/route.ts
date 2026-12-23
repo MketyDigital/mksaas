@@ -121,10 +121,23 @@ export async function POST(request: Request, context: Context) {
           source.byteLength !== zip.byteLength) {
         throw new Error('Stored builder source does not match its exported revision.');
       }
+      const sourceForPlan = {
+        revision: {
+          product: 'ai-workspace' as const,
+          tenantId: source.revision.tenantId,
+          projectId: source.revision.projectId,
+          artifactId: source.revision.artifactId,
+          revisionId: source.revision.revisionId,
+        },
+        storage: source.storage,
+        sha256: source.sha256,
+        byteLength: source.byteLength,
+        contentType: source.contentType,
+      };
       const plan: WorkspaceSandboxTaskPlan = {
         scope: { product: 'ai-workspace', ...scope },
         operationKey: parsed.data.operationKey,
-        source,
+        source: sourceForPlan,
         task: parsed.data.task,
         limits: DEFAULT_SANDBOX_LIMITS,
       };
@@ -133,15 +146,15 @@ export async function POST(request: Request, context: Context) {
           candidate.scope.tenantId !== owner.tenantId ||
           candidate.scope.projectId !== owner.projectId ||
           candidate.scope.userId !== owner.userId ||
-          candidate.source.revision.artifactId !== source.revision.artifactId ||
-          candidate.source.revision.revisionId !== source.revision.revisionId ||
-          candidate.source.sha256 !== source.sha256
+          candidate.source.revision.artifactId !== sourceForPlan.revision.artifactId ||
+          candidate.source.revision.revisionId !== sourceForPlan.revision.revisionId ||
+          candidate.source.sha256 !== sourceForPlan.sha256
         ) throw new Error('Sandbox task plan changed.');
         await authorizeScope();
-        const currentSource = await storage.content.resolve(artifactScope, source.revision.artifactId, signal);
+        const currentSource = await storage.content.resolve(artifactScope, sourceForPlan.revision.artifactId, signal);
         if (
-          currentSource.revision.revisionId !== source.revision.revisionId ||
-          currentSource.sha256 !== source.sha256
+          currentSource.revision.revisionId !== sourceForPlan.revision.revisionId ||
+          currentSource.sha256 !== sourceForPlan.sha256
         ) throw new Error('Pinned builder source is unavailable.');
       };
       await authorize(plan);

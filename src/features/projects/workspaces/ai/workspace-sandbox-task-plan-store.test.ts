@@ -37,7 +37,6 @@ describe('durable AI Workspace sandbox task plans', () => {
     expect(build.planSha256).not.toBe(test.planSha256);
     const newOperation = await prepareWorkspaceSandboxTaskPlan({
       operationKey: '88888888-8888-4888-8888-888888888888',
-      operationKey,
       scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS,
     });
     expect(build.admission.idempotencyKey).not.toBe(newOperation.admission.idempotencyKey);
