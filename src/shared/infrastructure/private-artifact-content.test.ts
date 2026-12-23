@@ -130,7 +130,7 @@ it('stores a builder ZIP only behind the sandbox task API flag', async () => {
     storage: 'azure-blob',
     byteLength: zip.byteLength,
     contentType: 'application/zip',
-    sha256: 'a'.repeat(64),
+    sha256: 'b136adcac7b8f219c1b415741e9285aa055a9223fb3a3d67ced797d8e7f702e2',
   };
   const store: PrivateObjectContent & { read: jest.Mock; putIfAbsent: jest.Mock } = {
     provider: 'azure-blob',
