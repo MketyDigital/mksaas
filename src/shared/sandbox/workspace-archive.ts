@@ -114,11 +114,9 @@ export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, lim
     const identity = path.toLowerCase();
     if (identities.has(identity)) reject();
     identities.add(identity);
-    for (const ancestor of path.split('/').slice(0, -1).reduce<string[]>((items, _segment, part) => {
-      items.push(path.split('/').slice(0, part + 1).join('/'));
-      return items;
-    }, [])) {
-      if (identities.has(ancestor.toLowerCase())) reject();
+    const segments = path.split('/');
+    for (let part = 1; part < segments.length; part++) {
+      if (identities.has(segments.slice(0, part).join('/').toLowerCase())) reject();
     }
 
     if (compressedSize > MAX_FILE_BYTES) reject();
