@@ -47,8 +47,13 @@ export interface CpuSandboxAdapter {
   readonly version: string;
   /** Create an isolated session without copying ambient platform credentials. */
   create(request: SandboxRequest, signal: AbortSignal): Promise<SandboxHandle>;
-  /** Restore verified ZIP bytes for request.source. Reject traversal, links, collisions and expansion beyond request.limits.maxExtractedBytes. */
-  restore(handle: SandboxHandle, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void>;
+  /** Restore verified ZIP bytes. Reject traversal, links, collisions and expansion beyond limits.maxExtractedBytes. */
+  restore(
+    handle: SandboxHandle,
+    bytes: Uint8Array<ArrayBuffer>,
+    limits: SandboxLimits,
+    signal: AbortSignal,
+  ): Promise<void>;
   execute(handle: SandboxHandle, task: SandboxTask, signal: AbortSignal): Promise<SandboxTaskResult>;
   preview(handle: SandboxHandle, port: number, signal: AbortSignal): Promise<SandboxPreview>;
   /** Revoke preview access and destroy the session. Retrying an already destroyed session succeeds. */
