@@ -145,8 +145,13 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
   });
 
   it('destroys the sandbox when an active task is cancelled', async () => {
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const { manager, input, destroyed } = await setup(() => 1_000, {
       async execute(_handle, _task, signal) {
+        markStarted();
         return new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
@@ -155,6 +160,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     const opened = await manager.open(input, new AbortController().signal);
     const abort = new AbortController();
     const pending = manager.execute(scope, opened.sessionId, 'test', abort.signal);
+    await started;
     abort.abort(new Error('cancelled by caller'));
     await expect(pending).rejects.toThrow('cancelled by caller');
     expect(destroyed).toEqual([opened.sessionId]);
