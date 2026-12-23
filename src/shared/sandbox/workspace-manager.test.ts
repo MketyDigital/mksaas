@@ -1,3 +1,5 @@
+/** @jest-environment node */
+
 import { type CpuSandboxAdapter, DEFAULT_SANDBOX_LIMITS } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
 import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
