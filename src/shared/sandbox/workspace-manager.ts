@@ -213,6 +213,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
       await canExecute.assertCanExecute(request.scope, signal);
+      signal.throwIfAborted();
       if (request.source.contentType !== 'application/zip' || request.source.byteLength > request.limits.maxSourceBytes) {
         throw new Error('Workspace source archive exceeds the restore limit.');
       }
@@ -279,6 +280,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     ): Promise<SandboxTaskResult> {
       const { adapter: provider, authorizer: canExecute } = requireRuntime();
       await canExecute.assertCanExecute(scope, signal);
+      signal.throwIfAborted();
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
       const at = currentTime();
