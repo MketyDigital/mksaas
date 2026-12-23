@@ -123,9 +123,7 @@ export interface WorkspaceSandboxSourceReader {
   read(artifact: PrivateArtifact, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer>;
 }
 
-const MAX_SANDBOX_SOURCE_BYTES = 50_000_000;
-
-export interface WorkspaceSandboxAuthorizer {
+ export interface WorkspaceSandboxAuthorizer {
   /** Resolve project membership and the workspace execution entitlement from trusted server identity. */
   assertCanExecute(scope: SandboxScope, signal: AbortSignal): Promise<void>;
 }
@@ -214,7 +212,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
       await canExecute.assertCanExecute(request.scope, signal);
-      if (request.source.contentType !== 'application/zip' || request.source.byteLength > MAX_SANDBOX_SOURCE_BYTES) {
+      if (request.source.contentType !== 'application/zip' || request.source.byteLength > request.limits.maxSourceBytes) {
         throw new Error('Workspace source archive exceeds the restore limit.');
       }
       const activeForUser = [...sessions.values()].filter(
@@ -234,10 +232,10 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       try {
         const resolved = await reader.resolve(request.scope, request.source.revision.artifactId, signal);
         if (!sameSource(request.source, resolved)) throw new Error('Pinned workspace source revision is unavailable.');
-        if (resolved.byteLength > MAX_SANDBOX_SOURCE_BYTES) {
+        if (resolved.byteLength > request.limits.maxSourceBytes) {
           throw new Error('Workspace source archive exceeds the restore limit.');
         }
-        const bytes = await reader.read(resolved, MAX_SANDBOX_SOURCE_BYTES, signal);
+        const bytes = await reader.read(resolved, request.limits.maxSourceBytes, signal);
         await verifyArtifactBytes(resolved, bytes);
         if (bytes.byteLength !== request.source.byteLength) {
           throw new Error('Workspace source size does not match its pinned revision.');
