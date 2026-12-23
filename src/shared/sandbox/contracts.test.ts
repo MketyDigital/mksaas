@@ -81,6 +81,7 @@ describe('offline CPU sandbox lifecycle', () => {
       },
     };
     const handle = await adapter.create(request, signal);
+    await adapter.restore(handle, new Uint8Array(request.source.byteLength), request.limits, signal);
     for (const task of ['run', 'build', 'test'] as const) {
       await expect(adapter.execute(handle, task, signal)).resolves.toMatchObject({ status: 'succeeded' });
     }
