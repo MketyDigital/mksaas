@@ -1,6 +1,5 @@
 import type { SandboxLimits } from './contracts';
 
-const encoder = new TextEncoder();
 const MAX_FILES = 40;
 const MAX_TOTAL_BYTES = 1_000_000;
 const MAX_FILE_BYTES = 256_000;
@@ -168,5 +167,4 @@ export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, lim
       if (identities.has(parts.slice(0, index).join('/').toLowerCase())) reject();
     }
   }
-  if (encoder.encode(paths.join('\n')).byteLength < 0) reject();
 }
