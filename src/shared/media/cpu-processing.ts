@@ -78,5 +78,5 @@ export function planCpuProcessing(raw: unknown) {
       break;
     }
   }
-  return { version: 'cpu-processing-v1', compute: 'cpu' as const, sources, probes, args, output, expectedDurationMs, maxOutputBytes: 128_000_000, timeoutMs: 300_000 };
+  return { version: 'cpu-processing-v1', compute: 'cpu' as const, sources, probes, args, output, expectedDurationMs, maxOutputBytes: 24_000_000, timeoutMs: 300_000 };
 }
