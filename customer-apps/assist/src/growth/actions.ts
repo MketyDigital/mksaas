@@ -46,7 +46,13 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
  if(key)return Boolean((await findAction(db,customerId,assistantId,userId,key,null))?.contact_id);
  const campaignKey=/^\/start (?:gc|gf|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(campaignKey)return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND g.id=? LIMIT 1").bind(customerId,assistantId,campaignKey).first());
- if(/^\/subscribe(?:\s+[A-Za-z0-9_-]{1,48})?$/i.test(text)||["Get campaign updates","Join Free Channel + updates","Join Free Channel","/start"].includes(text)||isGrowthOptOut(text)){
+ // A replacement campaign has no old contact row after a hard delete.
+ // Let explicit /start reach the normal membership and interaction checks.
+ if(text==="/start"){
+  const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? LIMIT 2").bind(customerId,assistantId).all<any>();
+  return rows.results?.length===1;
+ }
+ if(/^\/subscribe(?:\s+[A-Za-z0-9_-]{1,48})?$/i.test(text)||["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(text)||isGrowthOptOut(text)){
   return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND EXISTS(SELECT 1 FROM growth_contacts ct WHERE ct.customer_id=g.customer_id AND ct.assistant_id=g.assistant_id AND ct.campaign_id=g.id AND ct.telegram_user_id=?) LIMIT 1").bind(customerId,assistantId,userId).first());
  }
  if(Array.isArray(message.photo)&&message.photo.length||growthProofCommand(text)||/^\/(?:verify|cancelvip)(?:\s|$)/i.test(text)){
