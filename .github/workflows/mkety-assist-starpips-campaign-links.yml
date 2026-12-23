@@ -3,6 +3,10 @@ name: Mkety Assist StarPips Campaign Links
 on:
   workflow_dispatch:
     inputs:
+      apply_menu_labels:
+        description: "Apply the requested StarPips labels and enable existing-VIP hiding"
+        type: boolean
+        default: false
       apply_testimonials:
         description: "Update only the current StarPips template reviews action using STAR_PIPS_TESTIMONIALS_INVITE"
         type: boolean
@@ -28,6 +32,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       MKETY_ASSIST_CF_SAAS_TOKEN: ${{ secrets.MKETY_ASSIST_CF_SAAS_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      APPLY_MENU_LABELS: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_menu_labels) || (github.event_name == 'push' && github.event.head_commit.message == 'ops(assist): apply requested StarPips menu labels and VIP visibility') }}
       APPLY_TESTIMONIALS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_testimonials }}
       REVIEWS_INVITE: ${{ secrets.STAR_PIPS_TESTIMONIALS_INVITE }}
     steps:
@@ -43,6 +48,7 @@ jobs:
           import { randomUUID } from "node:crypto";
 
           const apply = process.env.APPLY_TESTIMONIALS === "true";
+          const applyLabels = process.env.APPLY_MENU_LABELS === "true";
           const account = process.env.CLOUDFLARE_ACCOUNT_ID || "";
           if (!/^[a-f0-9]{32}$/i.test(account)) throw Error("Missing Cloudflare account");
           const invite = (process.env.REVIEWS_INVITE || "").trim();
@@ -88,7 +94,7 @@ jobs:
           const g = candidates[0];
           const [vip,info,reviews] = JSON.parse(g.welcome_action_keys_json);
           const ids = [g.customer_id,g.assistant_id,g.id];
-          const actions = await query("SELECT id,action_key,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)", [...ids,vip,info,reviews]);
+          const actions = await query("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)", [...ids,vip,info,reviews]);
           const v = actions.find(x => x.action_key === vip && x.kind === "menu");
           const t = actions.find(x => x.action_key === reviews && x.kind === "content");
           if (actions.length !== 3 || !v || !t || !actions.some(x=>x.action_key===info&&x.kind==="content")) throw Error("The saved template actions no longer match; no changes made");
@@ -100,6 +106,29 @@ jobs:
           if (typeof config.contentId !== "string" || !config.contentId) throw Error("Existing review content missing");
           const vipLink = "https://t.me/" + g.verified_bot_username + "?start=g_" + vip;
           let outcome = "Read-only; no campaign changes made.";
+          let labelOutcome = "Menu labels unchanged.";
+          if (applyLabels) {
+            const educational = actions.find(x=>x.action_key===info);
+            const desired = [
+              {...v,newLabel:"I Want To Join The VIP Now 💰",newConfig:JSON.stringify({...vipConfig,hideForVipMembers:true})},
+              {...t,newLabel:"See Testimonials & Reviews 🤝",newConfig:t.config_json},
+              {...educational,newLabel:"What Are Synthetic Indices 🤔",newConfig:educational.config_json}
+            ];
+            if (desired.some(x=>x.label!==x.newLabel||x.config_json!==x.newConfig)) {
+              // Materialize the exact three expected rows before changing any of them.
+              // A single statement applies all three or none.
+              const guard = "EXISTS(SELECT 1 FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id WHERE g.customer_id=? AND g.assistant_id=? AND g.id=? AND lower(c.slug)='starpips' AND g.status='active' AND lower(s.verified_bot_username)='starpips_support_bot' AND s.verified_bot_id=? AND s.verified_at IS NOT NULL AND s.welcome_action_keys_json=?)";
+              const busy = ["growth_action_events","growth_deliveries","growth_join_requests","growth_start_events"].map((table,i)=>"NOT EXISTS(SELECT 1 FROM "+table+" b WHERE b.customer_id=? AND b.assistant_id=? AND b.campaign_id=? AND b."+(i<2?"status":"welcome_status")+"='processing')").join(" AND ");
+              const sql = "WITH expected(id,old_label,old_config,new_label,new_config) AS (VALUES (?,?,?,?,?),(?,?,?,?,?),(?,?,?,?,?)), matched AS MATERIALIZED (SELECT e.* FROM expected e JOIN growth_actions a ON a.id=e.id AND a.label=e.old_label AND a.config_json=e.old_config WHERE a.customer_id=? AND a.assistant_id=? AND a.campaign_id=? AND "+guard+" AND "+busy+") UPDATE growth_actions SET label=(SELECT new_label FROM matched WHERE matched.id=growth_actions.id),config_json=(SELECT new_config FROM matched WHERE matched.id=growth_actions.id) WHERE id IN (SELECT id FROM matched) AND (SELECT COUNT(*) FROM matched)=3 RETURNING id";
+              const changed = await query(sql,[...desired.flatMap(x=>[x.id,x.label,x.config_json,x.newLabel,x.newConfig]),...ids,...ids,g.verified_bot_id,g.welcome_action_keys_json,...Array.from({length:4},()=>ids).flat()]);
+              if(changed.length!==3)throw Error("Campaign changed or delivery in progress; no label update applied");
+              await query("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) VALUES (?,'system',?,?,'growth.action.updated','growth_campaign',?,unixepoch())",[randomUUID(),"github:"+process.env.GITHUB_ACTOR,g.customer_id,g.id]);
+              const verified=await query("SELECT id,label,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)",[...ids,vip,info,reviews]);
+              if(!desired.every(x=>verified.some(y=>y.id===x.id&&y.label===x.newLabel&&y.config_json===x.newConfig)))throw Error("Menu label verification failed");
+              labelOutcome="Three requested labels and existing-VIP visibility setting saved and verified.";
+            } else labelOutcome="Requested labels and existing-VIP visibility setting already saved.";
+            outcome="Menu settings checked; direct-link membership protection requires updated runtime.";
+          }
           if (apply) {
             const label = typeof config.resourceLink?.label === "string" && config.resourceLink.label.trim() ? config.resourceLink.label : "Open reviews";
             if (label.length > 120) throw Error("Existing resource label invalid");
@@ -119,8 +148,9 @@ jobs:
             }
           }
           // VIP start link is intended for public channel distribution. Never output the private group invitation.
-          const summary = "## StarPips current VIP action\n\n" + vipLink + "\n\n" + outcome + "\n";
+          const summary = "## StarPips current VIP action\n\n" + vipLink + "\n\n" + outcome + "\n\n" + labelOutcome + "\n";
           appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary);
           console.log("Current VIP direct link: " + vipLink);
           console.log(outcome);
+          console.log(labelOutcome);
           NODE
