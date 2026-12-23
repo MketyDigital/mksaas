@@ -1,9 +1,4 @@
 import {
-  type ArtifactScope,
-  type PrivateArtifact,
-  verifyArtifactBytes,
-} from '../infrastructure/private-artifacts';
-import {
   assertSandboxActive,
   assertSandboxHandle,
   assertSandboxPreview,
@@ -15,6 +10,11 @@ import {
   type SandboxTask,
   type SandboxTaskResult,
 } from './contracts';
+import {
+  type ArtifactScope,
+  type PrivateArtifact,
+  verifyArtifactBytes,
+} from '../infrastructure/private-artifacts';
 
 export interface WorkspaceSandboxOpenResult {
   sessionId: string;
