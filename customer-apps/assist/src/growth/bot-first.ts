@@ -1,5 +1,5 @@
 import { growthTelegramCall } from "./config.ts";
-import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
+import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthVipMenuMembership, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
 import { ensureVipTemplateCommands } from "./actions.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -52,7 +52,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  // Resolve the active campaign's current buttons independently of its media.
  // A missing or invalid welcome asset must not leave a deleted campaign's keyboard.
  let markup:any;
- try{markup=growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id}))}catch{}
+ try{markup=growthWelcomeChannelMarkup({...fresh,campaign_id:id},await actionMarkup(db,{...fresh,campaign_id:id},false,await growthVipMenuMembership(db,{...fresh,campaign_id:id},userId,deps.token,call)))}catch{}
  let payload;
  const fallback=()=>growthTelegramPayload(chatId,{kind:"text",text:String(fresh.fallback_text||"Welcome! How can we help you?").slice(0,4096)},markup??{remove_keyboard:true},message.from.first_name??null);
  try{
