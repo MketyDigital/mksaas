@@ -62,3 +62,17 @@ test("failed reanalysis reports exact reason and scoped saved portal draft witho
  assert.match(notifications,/Boolean\(eventId\).*input\.allowSend/);
  assert.match(notifications,/draft && !savedOpportunity && codePoints<=256/);
 });
+
+test("Telegram only escalates actionable follow-up failures", async () => {
+  const { followUpTelegramAlertScope } = await import("../src/conversation/followups.ts");
+  for (const reason of ["automatic_sending_disabled","low_confidence_review","default_follow_up_window_expired","business_reply_window_expired","recipient_opted_out","provider_temporarily_unavailable","invalid_model_response","insufficient_mkredit","telegram_rate_limited","telegram_delivery_rejected","telegram_rate_limited_after_retries","human_handoff_open"]) {
+    assert.equal(followUpTelegramAlertScope(reason), null, reason);
+  }
+  assert.equal(followUpTelegramAlertScope("delivery_outcome_unknown"), "event");
+  assert.equal(followUpTelegramAlertScope("business_reply_right_missing"), "assistant");
+  assert.equal(followUpTelegramAlertScope("assistant_telegram_token_unavailable"), "assistant");
+  assert.equal(followUpTelegramAlertScope("telegram_delivery_rejected", true), "event");
+  assert.match(notifications, /if\(!alertScope\) return/);
+  assert.match(notifications, /INSERT OR IGNORE INTO audit_events/);
+  assert.match(notifications, /if\(!Number\(alertClaim\.meta\.changes\|\|0\)\) return/);
+});
