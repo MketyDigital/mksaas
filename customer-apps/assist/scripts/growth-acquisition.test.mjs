@@ -563,3 +563,28 @@ test("saved direct testimonials resource is editable and scoped to its campaign"
  assert.equal(JSON.parse(db.prepare("SELECT config_json FROM growth_actions WHERE action_key=?").get(reviews).config_json).resourceLink.url,input.resourceUrl);
  db.close();
 });
+
+test("opted-in VIP template hides joining action and protects existing members using a direct link",async()=>{
+ const {db,adapter}=await fixture(),calls=[],at=Math.floor(Date.now()/1000)-10;
+ const keys=["tplvip_","tplinfo_","tplreviews_","tplyes_","tplno_"].map(x=>x+"b".repeat(32));
+ const labels=["Join VIP","About indices","Reviews","Existing account","New account"];
+ const kinds=["menu","content","content","vip","vip"],configs=[{actionKeys:keys.slice(3),message:"Choose account",hideForVipMembers:true},{contentId:"content"},{contentId:"content",resourceLink:{url:"https://t.me/+exampleInvite123",label:"Reviews"},openResourceDirectly:true},{methodId:"m"},{methodId:"m"}];
+ db.exec("INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) VALUES ('m','c','a','g','partner_signup','Verification','Send screenshot',1,0,1)");
+ for(const i of [1,2,3,4,0])db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,?,?,1)").run("action"+i,keys[i],labels[i],kinds[i],JSON.stringify(configs[i]));
+ db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify(keys.slice(0,3)));
+ let member=true;
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:member?"member":"left"}:m==="getMyCommands"?[]:m==="sendMessage"?{message_id:5}:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ const welcome=calls.find(([m])=>m==="sendMessage")[1];
+ assert.deepEqual(welcome.reply_markup.inline_keyboard.map(x=>x[0].text),labels.slice(1,3));
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/start g_"+keys[0]};
+ calls.length=0;
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="You are already a VIP member."));
+ assert.ok(!calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ member=false;calls.length=0;
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+2},"52",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ db.close();
+});
