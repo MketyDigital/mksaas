@@ -145,6 +145,16 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     expect(destroyed).toEqual([opened.sessionId]);
   });
 
+  it('cleans an idle user session before opening the next one', async () => {
+    let time = 1_000;
+    const { manager, input, destroyed } = await setup(() => time);
+    const first = await manager.open(input, new AbortController().signal);
+    time += DEFAULT_SANDBOX_LIMITS.idleSeconds * 1000;
+    const second = await manager.open(input, new AbortController().signal);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(destroyed).toEqual([first.sessionId]);
+  });
+
   it('destroys the sandbox when an active task is cancelled', async () => {
     let markStarted = () => {};
     const started = new Promise<void>((resolve) => {
