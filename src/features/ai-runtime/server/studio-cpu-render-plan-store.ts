@@ -157,7 +157,12 @@ export async function readStudioCpuRenderResult(database: Pick<Database, 'select
       row.job.idempotencyKey !== prepared.admission.idempotencyKey) {
     throw new Error('CPU render result integrity mismatch.');
   }
-  if (row.job.state.status === 'failed') return { state: 'failed' as const };
+  if (row.job.state.status === 'failed') {
+    if (row.stored.result !== null && row.stored.result !== undefined) {
+      throw new Error('Failed CPU render job has a stored output.');
+    }
+    return { state: 'failed' as const };
+  }
   if (row.job.state.status !== 'completed') return { state: 'pending' as const };
   if (!row.stored.result || !row.stored.completedAt) throw new Error('Completed CPU render output is unavailable.');
   return { state: 'completed' as const, result: resultSchema.parse(row.stored.result), completedAt: row.stored.completedAt };
