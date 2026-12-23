@@ -183,12 +183,12 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
   else if(!permanent&&!welcomeWindowOpen(Number(row.requested_at),clock(),false)){await finishWelcome(db,row,"expired",clock(),"temporary_window_expired")}
   else {
    const target=String(permanent?row.private_chat_id:row.temporary_chat_id);
-   let payload;let fallback=false;
+   let payload;let fallback=false;let markup:any;
+   try{markup=growthWelcomeChannelMarkup(row,await actionMarkup(db,row,!permanent))}catch{}
    try{
-    const markup=growthWelcomeChannelMarkup(row,await actionMarkup(db,row,!permanent));
     const content={kind:row.content_kind,text:String(row.content_text??""),fileId:row.telegram_file_id??undefined,entities:JSON.parse(row.entities_json||"[]")};
     payload=growthTelegramPayload(target,content,markup,row.first_name??null);
-   }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)},undefined,row.first_name??null)}
+   }catch{fallback=true;payload=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)},markup,row.first_name??null)}
    const stillWelcome=async()=>{
     const fresh=await loadJoin(db,customerId,assistantId,joinId);
     return fresh&&fresh.verified_bot_id===botId&&fresh.welcome_status==="processing"&&fresh.approval_status==="pending"&&fresh.claimed_at===row.claimed_at&&fresh.reachability!=="blocked"&&fresh.consent_state!=="withdrawn"&&String(fresh.reachability==="eligible"&&fresh.private_chat_id?fresh.private_chat_id:fresh.temporary_chat_id)===target&&(permanent||welcomeWindowOpen(Number(fresh.requested_at),clock(),false));
@@ -198,7 +198,7 @@ export async function processGrowthJoin(db:D1Database,customerId:string,assistan
    let outcome=growthTelegramOutcome(sent);
    if(outcome==="failed"&&!fallback&&sent.error_code===400&&welcomeWindowOpen(Number(row.requested_at),clock(),false)){
     // A definite 400 means Telegram did not accept the media. A plain fallback is safe.
-    const plain=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)},undefined,row.first_name??null);
+    const plain=growthTelegramPayload(target,{kind:"text",text:String(row.fallback_text||"Welcome! Your request has been received.").slice(0,4096)},markup,row.first_name??null);
     if(!await stillWelcome()){await finishWelcome(db,row,"skipped",clock(),"welcome_state_changed");return}
     sent=await call(token,plain.method,plain.body);outcome=growthTelegramOutcome(sent);
    }
