@@ -1,6 +1,6 @@
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall, type TelegramResult } from "./config.ts";
-import { isVipTemplateWelcome, growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
+import { isVipTemplateWelcome, growthDirectResourceUrl, growthActionMarkup, growthTelegramPayload, welcomeWindowOpen, type GrowthMode } from "./telegram.ts";
 
 const seconds=()=>Math.floor(Date.now()/1000);
 const validUser=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -122,7 +122,7 @@ export async function actionMarkup(db:D1Database,row:any,onboarding=false){
  if(!keys.length)return undefined;
  const rows=await db.prepare(`SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (${keys.map(()=>"?").join(",")})`)
   .bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
- const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");let url: string|undefined; if(action.kind==="url"&&!onboarding){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}} return {key,label:String(action.label),url}});
+ const actions=keys.map(key=>{const action=rows.results?.find(a=>a.action_key===key);if(!action)throw new Error("growth_action_missing");let url: string|undefined; if(action.kind==="url"&&!onboarding){try{url=String(JSON.parse(action.config_json||"{}").url||"")||undefined}catch{}} return {key,label:String(action.label),url,directResourceUrl:growthDirectResourceUrl(action)}});
  return growthActionMarkup(onboarding?"deep_link":row.welcome_mode as GrowthMode,row.verified_bot_username,actions);
 }
 
