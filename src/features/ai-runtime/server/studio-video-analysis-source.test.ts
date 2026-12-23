@@ -22,8 +22,10 @@ describe('createStudioVideoAnalysisSourceResolver', () => {
     const resolveApprovedSource = jest.fn().mockResolvedValue(source);
     const ensureCpuProbe = jest.fn().mockResolvedValue({ jobId: '88888888-8888-4888-8888-888888888888' });
     const readCpuProbeResult = jest.fn().mockResolvedValue({
-      state: 'completed', source,
+      state: 'completed', contractId: input.contractId, tenantId: input.tenantId, projectId: input.projectId,
+      planSha256: 'c'.repeat(64), source,
       inspection: { durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' },
+      completedAt: new Date('2026-12-22T12:00:00Z'),
     });
     const resolve = createStudioVideoAnalysisSourceResolver({
       authorize, resolveApprovedSource, ensureCpuProbe, readCpuProbeResult, version: 'video-index-v1',
@@ -66,12 +68,14 @@ describe('createStudioVideoAnalysisSourceResolver', () => {
     });
     const signal = new AbortController().signal;
     await expect(createResolve({
-      state: 'completed',
+      state: 'completed', contractId: input.contractId, tenantId: input.tenantId, projectId: input.projectId,
+      planSha256: 'c'.repeat(64), completedAt: new Date('2026-12-22T12:00:00Z'),
       source: { ...source, sha256: 'c'.repeat(64) },
       inspection: { durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' },
     })(input, signal)).rejects.toThrow('CPU probe result does not match the approved source.');
     await expect(createResolve({
-      state: 'completed', source,
+      state: 'completed', contractId: input.contractId, tenantId: input.tenantId, projectId: input.projectId,
+      planSha256: 'c'.repeat(64), completedAt: new Date('2026-12-22T12:00:00Z'), source,
       inspection: { durationMs: 1234, preset: 'standard-audio', version: 'cpu-probe-v1' },
     })(input, signal)).rejects.toThrow('CPU probe preset mismatch.');
   });
