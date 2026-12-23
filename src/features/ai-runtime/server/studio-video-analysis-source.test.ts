@@ -33,13 +33,10 @@ describe('createStudioVideoAnalysisSourceResolver', () => {
     const signal = new AbortController().signal;
 
     await expect(resolve(input, signal)).resolves.toEqual({
-      state: 'completed',
-      scope: {
-        product: 'studio', ...input,
-        revisionId: source.revisionId, rightsDecisionId: source.rightsDecisionId,
-        sourceSha256: source.sha256, sourceDurationMs: 1234,
-        preset: 'standard-video', version: 'video-index-v1',
-      },
+      product: 'studio', ...input,
+      revisionId: source.revisionId, rightsDecisionId: source.rightsDecisionId,
+      sourceSha256: source.sha256, sourceDurationMs: 1234,
+      preset: 'standard-video', version: 'video-index-v1',
     });
     expect(authorize).toHaveBeenCalledTimes(2);
     expect(ensureCpuProbe).toHaveBeenCalledWith(source, signal);
