@@ -2,7 +2,7 @@
 
 import { createBuilderRevision } from '@/features/projects/workspaces/ai/builder-revision';
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
-import { type CpuSandboxAdapter, DEFAULT_SANDBOX_LIMITS } from './contracts';
+import { type CpuSandboxAdapter, type SandboxHandle, DEFAULT_SANDBOX_LIMITS } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
 import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 
@@ -149,6 +149,42 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     expect(opened.sessionId).toBe(sandboxId);
     expect(providerCreateStarted).toBe(true);
     await expect(manager.close(scope, sandboxId)).resolves.toBe(true);
+  });
+
+  it('settles promptly when provider creation ignores cancellation and destroys its late handle', async () => {
+    let finishCreate: ((handle: SandboxHandle) => void) | undefined;
+    let markCreateStarted = () => {};
+    const createStarted = new Promise<void>((resolve) => {
+      markCreateStarted = resolve;
+    });
+    const { manager, input, destroyed } = await setup(() => 1_000, {
+      async create() {
+        markCreateStarted();
+        return new Promise<SandboxHandle>((resolve) => {
+          finishCreate = resolve;
+        });
+      },
+    });
+    const sandboxId = '00000000-0000-4000-8000-000000000003';
+    const abort = new AbortController();
+    const opening = manager.open({ ...input, sandboxId }, abort.signal);
+    await createStarted;
+    abort.abort(new Error('open cancelled'));
+    const outcome = await Promise.race([
+      opening.then(() => 'settled' as const, () => 'settled' as const),
+      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 25)),
+    ]);
+    finishCreate?.({
+      sandboxId,
+      scope: input.scope,
+      provider: 'fixture',
+      providerVersion: 'v1',
+      expiresAt: 601_000,
+    });
+    await expect(opening).rejects.toThrow('open cancelled');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(outcome).toBe('settled');
+    expect(destroyed).toEqual([sandboxId]);
   });
 
   it('prevents a second active session for one user and reaps idle sessions', async () => {
