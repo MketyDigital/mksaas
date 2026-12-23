@@ -1,4 +1,4 @@
-import { prepareStudioCpuProbePlan } from './studio-cpu-probe-plan-store';
+import { prepareStudioCpuProbePlan, readStudioCpuProbeResult } from './studio-cpu-probe-plan-store';
 
 const raw = {
   contractId: '33333333-3333-4333-8333-333333333333',
@@ -31,5 +31,79 @@ describe('prepareStudioCpuProbePlan', () => {
     await expect(prepareStudioCpuProbePlan({ ...raw, source: { ...raw.source, byteLength: 0 } })).rejects.toThrow();
     await expect(prepareStudioCpuProbePlan({ ...raw, source: { ...raw.source, contentType: 'text/plain' } })).rejects.toThrow();
     await expect(prepareStudioCpuProbePlan({ ...raw, projectId: 'bad' })).rejects.toThrow();
+  });
+});
+
+
+describe('readStudioCpuProbeResult', () => {
+  async function databaseFor(status: string, result: unknown = null, completedAt: Date | null = null) {
+    const prepared = await prepareStudioCpuProbePlan(raw);
+    const row = {
+      stored: {
+        contractId: raw.contractId,
+        planSha256: prepared.planSha256,
+        plan: raw,
+        result,
+        completedAt,
+      },
+      job: {
+        id: '88888888-8888-4888-8888-888888888888',
+        tenantId: raw.tenantId,
+        projectId: raw.projectId,
+        product: 'studio',
+        operation: 'studio-cpu-probe-v1',
+        idempotencyKey: prepared.admission.idempotencyKey,
+        requestSha256: prepared.requestSha256,
+        state: { status, attempts: 1 },
+      },
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      innerJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockResolvedValue([row]),
+    };
+    return { database: { select: jest.fn().mockReturnValue(query) } as never, row };
+  }
+
+  test('returns only a persisted result tied to a completed, matching job', async () => {
+    const inspection = { durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' };
+    const { database } = await databaseFor('completed', inspection, new Date('2026-12-22T12:00:00Z'));
+    await expect(readStudioCpuProbeResult(database, {
+      jobId: '88888888-8888-4888-8888-888888888888',
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+    })).resolves.toEqual(expect.objectContaining({
+      contractId: raw.contractId,
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+      source: raw.source,
+      inspection,
+      completedAt: new Date('2026-12-22T12:00:00Z'),
+    }));
+  });
+
+  test('returns pending for work that has not completed', async () => {
+    const { database } = await databaseFor('queued');
+    await expect(readStudioCpuProbeResult(database, {
+      jobId: '88888888-8888-4888-8888-888888888888',
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+    })).resolves.toBeNull();
+  });
+
+  test('rejects completed rows with missing result or plan integrity mismatch', async () => {
+    const missing = await databaseFor('completed');
+    await expect(readStudioCpuProbeResult(missing.database, {
+      jobId: '88888888-8888-4888-8888-888888888888',
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+    })).rejects.toThrow('Completed CPU probe result is unavailable.');
+
+    missing.row.stored.planSha256 = 'f'.repeat(64);
+    await expect(readStudioCpuProbeResult(missing.database, {
+      jobId: '88888888-8888-4888-8888-888888888888',
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+    })).rejects.toThrow('CPU probe result integrity mismatch.');
   });
 });
