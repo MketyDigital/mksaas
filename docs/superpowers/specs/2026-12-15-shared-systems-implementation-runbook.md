@@ -952,3 +952,14 @@ A test-first regression added in `6ba18e4e2331d98c5b344e386329d44d95f66006` repr
 
 P5.01 remains IN_PROGRESS. The durable queue, task plan/result records and feature-gated API/worker registration do not provide a concrete sandbox adapter or an active worker handler. The manager's live session map is still process-local; durable session recovery and a scheduled reaper for orphaned provider resources remain open. Provider isolation, egress and credential receipts remain P6.00 evidence. No live sandbox was provisioned, customer code executed, staging transition made, paid resource provisioned or production deployment performed. P5.02 remains NOT_STARTED and P6.00 stays gated behind P5.01 and P5.02.
 
+
+
+### P5.01 cancellation while reading a pinned source — 2026-12-23
+
+Test-first commit `1d752b7528c1eddded1b4585f386b322078a46a0` adds regressions for source revision resolution and private-byte reads that ignore AbortSignal. Commit `db6d564fba9b5ff2ffb94a4d167614a11b219ec3` races both operations against the caller signal through the existing bounded cancellation helper, so an opening task settles and drops its process-local opening record even when a reader does not cooperate.
+
+A temporary isolated harness exercised the actual manager source at the pre-fix and fixed revisions. Command: `node --import tsx source-cancel/check.mts before` and `node --import tsx source-cancel/check.mts after` from the harness directory. The pre-fix result was `resolve: pending`, `read: pending`; the fix returned `resolve: settled`, `read: settled`. The harness stubs archive verification and the provider because neither is reached by these cancellation cases. It is narrow behavioral evidence, not a project type-check or full Jest run.
+
+The preceding documentation-only head `a6f3189da43f6c4e38b81f015392f6c1dd2c47be` passed main CI #51413511259 and its listed side checks. The later GitHub connector-created commits did not start the main CI workflow; latest exact-head Jest, lint and type-check evidence for this source-cancellation change is therefore still outstanding. Do not count the earlier run as verification of these commits.
+
+P5.01 remains IN_PROGRESS. Durable cross-process session recovery/reaping, an actual configured sandbox adapter, and the user-facing execution/preview lifecycle remain open. Keep P5.02 and P6.00 gated in order. No live sandbox, staging transition, provider provisioning, customer code execution or production deployment occurred.
