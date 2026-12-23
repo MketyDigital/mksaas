@@ -98,6 +98,8 @@ describe('offline CPU sandbox lifecycle', () => {
     expect(() => assertSandboxRequest({ ...request, scope: { ...scope, tenantId: 'tenant-b' } })).toThrow();
     expect(() => assertSandboxRequest({ ...request, limits: { ...request.limits, cpuMillicores: 2001 } })).toThrow();
     expect(() => assertSandboxRequest({ ...request, limits: { ...request.limits, idleSeconds: 601 } })).toThrow();
+    expect(() => assertSandboxRequest({ ...request, limits: { ...request.limits, maxSourceBytes: 50_000_001 } })).toThrow();
+    expect(() => assertSandboxRequest({ ...request, limits: { ...request.limits, maxExtractedBytes: 200_000_001 } })).toThrow();
   });
 
   it('rejects a different user, version, expired session and untrusted preview origin', () => {
