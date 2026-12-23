@@ -47,12 +47,13 @@ describe('createStudioCpuRenderWorker', () => {
     const storeOutput = jest.fn().mockResolvedValue('77777777-7777-4777-8777-777777777777');
     const worker = createStudioCpuRenderWorker({
       enabled: () => true,
-      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, request }),
+      load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'd'.repeat(64), request }),
       currentLease: jest.fn().mockResolvedValue(true),
       authorizeOutput,
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
       storeOutput,
+      persistOutput: jest.fn().mockResolvedValue(undefined),
       execute: execute as never,
     });
     if (typeof worker !== 'function') throw new Error('Expected CPU handler.');
@@ -80,6 +81,7 @@ describe('createStudioCpuRenderWorker', () => {
       authorizeSource: jest.fn(),
       worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
       storeOutput: jest.fn(),
+      persistOutput: jest.fn(),
       execute: execute as never,
     };
     const disabled = createStudioCpuRenderWorker({ ...base, enabled: () => false });
@@ -105,6 +107,7 @@ describe('createStudioCpuRenderWorker', () => {
       authorizeSource: jest.fn().mockResolvedValue(undefined),
       worker: { ffmpeg: '/usr/bin/ffmpeg', ffprobe: '/usr/bin/ffprobe', readSource: jest.fn() },
       storeOutput: jest.fn(),
+      persistOutput: jest.fn(),
       execute: execute as never,
     });
     if (typeof worker !== 'function') throw new Error('Expected CPU handler.');
