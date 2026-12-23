@@ -119,6 +119,14 @@ it('uses the configured Azure container, conditional writes and bounded reads', 
 });
 
 
+it('rejects unapproved non-media artifact types', async () => {
+  const { index, store, content } = fixture();
+  await expect(content.store(scope, { bytes, mimeType: 'application/zip' }, signal)).rejects.toThrow('invalid');
+  await expect(content.store(scope, { bytes, mimeType: 'text/plain' }, signal)).rejects.toThrow('invalid');
+  expect(index.reserveOutput).not.toHaveBeenCalled();
+  expect(store.putIfAbsent).not.toHaveBeenCalled();
+});
+
 it('stores a builder ZIP only behind the sandbox task API flag', async () => {
   const previous = process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED;
   const zip = new TextEncoder().encode('builder archive');
