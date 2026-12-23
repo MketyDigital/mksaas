@@ -491,7 +491,8 @@ test("template resource links stay behind the Start action and support external 
  const payload=growthTelegramPayload("123",{kind:"text",text:"Read reviews"},{inline_keyboard:[[{text:link.label,url:link.url}]]});
  assert.deepEqual(payload.body.reply_markup.inline_keyboard,[[{text:"View reviews",url:"https://t.me/example_reviews/123"}]]);
  assert.equal(normalizeGrowthResourceLink("https://example.com/watch?v=abc","Watch").url,"https://example.com/watch?v=abc");
- for(const bad of ["javascript:alert(1)","http://example.com","https://user:password@example.com","https://example.com/a b"])assert.throws(()=>normalizeGrowthResourceLink(bad,"Open"));
+ const credentialUrl=new URL("https://example.com");credentialUrl.username="fixture-user";credentialUrl.password="fixture-password";
+ for(const bad of ["javascript:alert(1)","http://example.com",credentialUrl.href,"https://example.com/a b"])assert.throws(()=>normalizeGrowthResourceLink(bad,"Open"));
  assert.throws(()=>normalizeGrowthResourceLink("https://example.com",""));
  assert.equal(normalizeGrowthResourceLink("",""),undefined);
 });
