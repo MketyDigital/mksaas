@@ -267,6 +267,7 @@ test("owner exception is read-only and limited to actual campaign actions or exp
  const check=patch=>isExplicitOwnerGrowthInteraction(adapter,"c","a",{...msg,...patch});
  assert.equal(await check({}),false);
  assert.equal(await check({text:"/start g_info"}),false);
+ assert.equal(await check({text:"/start"}),true);
  assert.equal(await check({text:"/start gc_g"}),true);
  assert.equal(await check({text:"/start gc_other"}),false);
  assert.equal(await check({text:"/stop"}),false);
@@ -521,5 +522,19 @@ test("template child actions are consumed before AI, while normal questions fall
  assert.equal(vipCalls.length,2);
  assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...message,date:at+4,text:"Can you explain the process?"},"55",deps),false);
  assert.equal(db.prepare("SELECT first_name FROM growth_contacts").get().first_name,"Daniel");
+ db.close();
+});
+
+test("replacement campaign welcome retains current template buttons when media cannot load",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec(`UPDATE growth_campaigns SET acquisition_mode='bot_first';
+ INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('new-action','c','a','g','newvip','I want to join VIP','ai','{}',1);
+ UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["newvip"]';
+ UPDATE growth_content SET text='' WHERE id='content';`);
+ const msg={chat:{type:"private",id:456},from:{id:456},date:1000,text:"/start"};
+ const deps={now:()=>1001,token:"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"member"}:{message_id:5}}}};
+ assert.equal(await handleGrowthCampaignStart(adapter,"c","a",msg,"49",deps),true);
+ const sent=calls.find(x=>x[0]==="sendMessage");
+ assert.equal(sent[1].reply_markup.keyboard[0][0].text,"I want to join VIP");
  db.close();
 });
