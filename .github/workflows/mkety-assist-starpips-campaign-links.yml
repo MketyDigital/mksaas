@@ -32,7 +32,9 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       MKETY_ASSIST_CF_SAAS_TOKEN: ${{ secrets.MKETY_ASSIST_CF_SAAS_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      APPLY_MENU_LABELS: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_menu_labels) || (github.event_name == 'push' && github.event.head_commit.message == 'ops(assist): apply requested StarPips menu labels and VIP visibility') }}
+      APPLY_MENU_LABELS: >-
+        ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_menu_labels) ||
+        (github.event_name == 'push' && github.event.head_commit.message == 'ops(assist): correct StarPips menu update workflow syntax') }}
       APPLY_TESTIMONIALS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_testimonials }}
       REVIEWS_INVITE: ${{ secrets.STAR_PIPS_TESTIMONIALS_INVITE }}
     steps:
