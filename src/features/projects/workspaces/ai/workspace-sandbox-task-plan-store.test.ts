@@ -37,6 +37,7 @@ describe('durable AI Workspace sandbox task plans', () => {
     expect(build.planSha256).not.toBe(test.planSha256);
     const newOperation = await prepareWorkspaceSandboxTaskPlan({
       operationKey: '88888888-8888-4888-8888-888888888888',
+      operationKey,
       scope, source, task: 'build', limits: DEFAULT_SANDBOX_LIMITS,
     });
     expect(build.admission.idempotencyKey).not.toBe(newOperation.admission.idempotencyKey);
@@ -48,6 +49,7 @@ describe('durable AI Workspace sandbox task plans', () => {
 
   it('rejects a project scope that does not own the immutable source revision', async () => {
     await expect(prepareWorkspaceSandboxTaskPlan({
+      operationKey,
       scope: { ...scope, projectId: '55555555-5555-4555-8555-555555555555' },
       source, task: 'run', limits: DEFAULT_SANDBOX_LIMITS,
     })).rejects.toThrow('scope mismatch');
@@ -55,10 +57,12 @@ describe('durable AI Workspace sandbox task plans', () => {
 
   it('rejects out of bounds source and resource values before admission', async () => {
     await expect(prepareWorkspaceSandboxTaskPlan({
+      operationKey,
       scope, source: { ...source, byteLength: DEFAULT_SANDBOX_LIMITS.maxSourceBytes + 1 },
       task: 'run', limits: DEFAULT_SANDBOX_LIMITS,
     })).rejects.toThrow();
     await expect(prepareWorkspaceSandboxTaskPlan({
+      operationKey,
       scope, source, task: 'run', limits: { ...DEFAULT_SANDBOX_LIMITS, memoryMiB: 8192 },
     })).rejects.toThrow();
   });
