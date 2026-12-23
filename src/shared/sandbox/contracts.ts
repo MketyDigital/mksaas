@@ -45,9 +45,13 @@ export interface SandboxPreview {
 export interface CpuSandboxAdapter {
   readonly provider: string;
   readonly version: string;
-  /** Create one isolated session per sandboxId without copying platform credentials. */
+  /** Create or return one session for this sandboxId and exact request.
+   * Replays must not allocate another session or copy ambient platform credentials.
+   */
   create(request: SandboxRequest, signal: AbortSignal): Promise<SandboxHandle>;
-  /** Restore the verified ZIP as the complete workspace on retries. Reject traversal, links, collisions and oversized expansion. */
+  /** Restore verified ZIP bytes as the complete workspace on retries.
+   * Reject traversal, links, collisions and expansion beyond limits.maxExtractedBytes.
+   */
   restore(
     handle: SandboxHandle,
     bytes: Uint8Array<ArrayBuffer>,
