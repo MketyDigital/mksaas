@@ -51,6 +51,7 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
     }
 
     let sessionId: string | undefined;
+    let providerCreateStarted = false;
     let outcome: 'completed' | 'failed' | 'not-dispatched' | 'unknown' = 'unknown';
     let cleanupFailed = false;
     try {
@@ -59,7 +60,11 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
         scope: prepared.plan.scope as SandboxScope,
         source: prepared.plan.source,
         limits: prepared.plan.limits,
-      }, signal);
+        sandboxId: job.id,
+      }, signal, () => {
+        providerCreateStarted = true;
+        sessionId = job.id;
+      });
       sessionId = opened.sessionId;
       signal.throwIfAborted();
       const startedAt = Date.now();
@@ -75,7 +80,7 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
       });
       outcome = result.status === 'succeeded' ? 'completed' : 'failed';
     } catch {
-      outcome = sessionId ? 'unknown' : 'not-dispatched';
+      outcome = providerCreateStarted ? 'unknown' : 'not-dispatched';
     } finally {
       if (sessionId) {
         try {

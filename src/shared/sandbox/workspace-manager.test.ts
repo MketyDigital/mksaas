@@ -135,6 +135,22 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     await expect(manager.close(scope, opened.sessionId)).resolves.toBe(true);
   });
 
+  it('uses a stable task identity and reports the provider dispatch boundary', async () => {
+    const { manager, input } = await setup(() => 1_000);
+    let providerCreateStarted = false;
+    const sandboxId = '00000000-0000-4000-8000-000000000001';
+    const opened = await manager.open(
+      { ...input, sandboxId },
+      new AbortController().signal,
+      () => {
+        providerCreateStarted = true;
+      },
+    );
+    expect(opened.sessionId).toBe(sandboxId);
+    expect(providerCreateStarted).toBe(true);
+    await expect(manager.close(scope, sandboxId)).resolves.toBe(true);
+  });
+
   it('prevents a second active session for one user and reaps idle sessions', async () => {
     let time = 1_000;
     const { manager, input, destroyed } = await setup(() => time);

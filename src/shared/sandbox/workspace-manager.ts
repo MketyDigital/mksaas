@@ -204,12 +204,13 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
 
   return {
     async open(
-      input: Omit<SandboxRequest, 'sandboxId'>,
+      input: Omit<SandboxRequest, 'sandboxId'> & { sandboxId?: string },
       signal: AbortSignal,
+      onProviderCreateStarted?: () => void,
     ): Promise<WorkspaceSandboxOpenResult> {
       const { adapter: provider, sourceReader: reader, authorizer: canExecute } = requireRuntime();
       signal.throwIfAborted();
-      const sessionId = crypto.randomUUID().toLowerCase();
+      const sessionId = input.sandboxId ?? crypto.randomUUID().toLowerCase();
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
       await canExecute.assertCanExecute(request.scope, signal);
@@ -234,6 +235,8 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       );
       if (activeForUser.length >= 1) throw new Error('A workspace sandbox is already active for this user.');
 
+      if (sessions.has(sessionId)) throw new Error('Sandbox session identity is already in use.');
+
       const session: Session = {
         request,
         handle: null,
@@ -256,6 +259,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
           throw new Error('Workspace source size does not match its pinned revision.');
         }
         signal.throwIfAborted();
+        onProviderCreateStarted?.();
         const handle = await provider.create(request, signal);
         session.handle = handle;
         assertSandboxHandle(request, provider, handle);
