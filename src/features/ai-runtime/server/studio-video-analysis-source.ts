@@ -24,8 +24,13 @@ const probeResultSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('failed') }),
   z.strictObject({
     state: z.literal('completed'),
+    contractId: id,
+    tenantId: id,
+    projectId: id,
+    planSha256: digest,
     source: sourceSchema,
     inspection: inspectionSchema,
+    completedAt: z.date(),
   }),
 ]);
 
@@ -65,6 +70,10 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
 
     const probe = probeResultSchema.parse(await dependencies.readCpuProbeResult(probeJob.jobId, input, signal));
     if (probe.state !== 'completed') return { state: probe.state, jobId: probeJob.jobId };
+    if (probe.contractId !== input.contractId || probe.tenantId !== input.tenantId ||
+        probe.projectId !== input.projectId) {
+      throw new Error('CPU probe result is outside the requested contract scope.');
+    }
     if (JSON.stringify(probe.source) !== JSON.stringify(source)) {
       throw new Error('CPU probe result does not match the approved source.');
     }
