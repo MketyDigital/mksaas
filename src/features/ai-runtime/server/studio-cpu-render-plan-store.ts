@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
 import { sharedJobs, studioCpuRenderPlans } from '@/shared/db/schema';
-import { jobInputsDigest, type JobInputs } from '@/shared/infrastructure/job-inputs';
+import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 import { cpuProcessingSchema, planCpuProcessing } from '@/shared/media/cpu-processing';
 
