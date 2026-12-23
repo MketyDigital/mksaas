@@ -17,7 +17,7 @@ const artifactSchema = z.strictObject({
   storage: z.enum(['azure-blob', 'cloudflare-r2']),
   sha256: digest,
   byteLength: z.number().int().positive().max(DEFAULT_SANDBOX_LIMITS.maxSourceBytes),
-  contentType: z.string().regex(/^[\\\\w.+-]+\\\\/[\\\\w.+-]+$/).max(128),
+  contentType: z.string().regex(/^[\w.+-]+\/[\w.+-]+$/).max(128),
 });
 const limitsSchema = z.strictObject({
   cpuMillicores: z.number().int().positive().max(2000),
