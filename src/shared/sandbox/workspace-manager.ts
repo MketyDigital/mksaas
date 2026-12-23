@@ -161,10 +161,11 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     throw new Error('Enabled sandbox requires an adapter, private source reader and server authorizer.');
   }
 
-  function assertEnabled(): asserts adapter is CpuSandboxAdapter {
+  function requireRuntime() {
     if (!enabled || !adapter || !sourceReader || !authorizer) {
       throw new Error('Workspace execution is unavailable.');
     }
+    return { adapter, sourceReader, authorizer };
   }
 
   function currentTime(): number {
@@ -181,11 +182,11 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
   }
 
   async function destroy(sessionId: string, session: Session): Promise<void> {
-    assertEnabled();
+    const { adapter: provider } = requireRuntime();
     if (!session.handle) throw new Error('Sandbox session is unavailable.');
     session.state = 'closing';
     session.abort.abort(new Error('Sandbox session is closing.'));
-    session.destroyPromise ??= adapter.destroy(session.handle, new AbortController().signal);
+    session.destroyPromise ??= provider.destroy(session.handle, new AbortController().signal);
     try {
       await session.destroyPromise;
       sessions.delete(sessionId);
@@ -207,19 +208,15 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       input: Omit<SandboxRequest, 'sandboxId'>,
       signal: AbortSignal,
     ): Promise<WorkspaceSandboxOpenResult> {
-      assertEnabled();
+      const { adapter: provider, sourceReader: reader, authorizer: canExecute } = requireRuntime();
       signal.throwIfAborted();
       const sessionId = crypto.randomUUID().toLowerCase();
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
-      const canExecute = authorizer;
-      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
       await canExecute.assertCanExecute(request.scope, signal);
       if (request.source.contentType !== 'application/zip' || request.source.byteLength > MAX_SANDBOX_SOURCE_BYTES) {
         throw new Error('Workspace source archive exceeds the restore limit.');
       }
-      const reader = sourceReader;
-      if (!reader) throw new Error('Private workspace source storage is unavailable.');
       const activeForUser = [...sessions.values()].filter(
         (session) => session.request.scope.userId === request.scope.userId,
       );
@@ -246,14 +243,14 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
           throw new Error('Workspace source size does not match its pinned revision.');
         }
         signal.throwIfAborted();
-        const handle = await adapter.create(request, signal);
+        const handle = await provider.create(request, signal);
         session.handle = handle;
-        assertSandboxHandle(request, adapter, handle);
+        assertSandboxHandle(request, provider, handle);
         assertSandboxActive(handle, currentTime());
         if (handle.expiresAt > session.lastActivityAt + request.limits.sessionSeconds * 1000) {
           throw new Error('Sandbox session exceeds its configured lifetime.');
         }
-        await adapter.restore(handle, new Uint8Array(bytes), signal);
+        await provider.restore(handle, new Uint8Array(bytes), signal);
         assertSandboxActive(handle, currentTime());
         signal.throwIfAborted();
         session.state = 'active';
@@ -280,9 +277,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       task: SandboxTask,
       signal: AbortSignal,
     ): Promise<SandboxTaskResult> {
-      assertEnabled();
-      const canExecute = authorizer;
-      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
+      const { adapter: provider, authorizer: canExecute } = requireRuntime();
       await canExecute.assertCanExecute(scope, signal);
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
@@ -305,7 +300,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const linked = linkSignals(signal, session.abort.signal, timeout.signal);
       const aborted = waitForAbort(linked.signal);
       try {
-        const execution = adapter.execute(session.handle, task, linked.signal);
+        const execution = provider.execute(session.handle, task, linked.signal);
         const result = await Promise.race([execution, aborted.promise]);
         session.lastActivityAt = currentTime();
         return boundedOutput(result, session.request.limits.maxOutputBytes);
@@ -332,9 +327,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       port: number,
       signal: AbortSignal,
     ) {
-      assertEnabled();
-      const canExecute = authorizer;
-      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
+      const { adapter: provider, authorizer: canExecute } = requireRuntime();
       await canExecute.assertCanExecute(scope, signal);
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
@@ -359,7 +352,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const linked = linkSignals(signal, session.abort.signal, timeout.signal);
       const aborted = waitForAbort(linked.signal);
       try {
-        const previewPromise = adapter.preview(session.handle, port, linked.signal);
+        const previewPromise = provider.preview(session.handle, port, linked.signal);
         const preview = await Promise.race([previewPromise, aborted.promise]);
         const url = new URL(preview.url);
         if (url.search || url.hash) throw new Error('Sandbox preview URL must not carry credentials.');
@@ -382,7 +375,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     },
 
     async close(scope: SandboxScope, sessionId: string): Promise<boolean> {
-      assertEnabled();
+      requireRuntime();
       const session = sessions.get(sessionId);
       if (!session || !sameScope(scope, session.request.scope) || session.state === 'opening') return false;
       await destroy(sessionId, session);
@@ -390,7 +383,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     },
 
     async reapExpired(): Promise<number> {
-      assertEnabled();
+      requireRuntime();
       const at = currentTime();
       let cleaned = 0;
       for (const [sessionId, session] of sessions) {
