@@ -285,9 +285,6 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const canExecute = authorizer;
       if (!canExecute) throw new Error('Workspace authorization is unavailable.');
       await canExecute.assertCanExecute(scope, signal);
-      const canExecute = authorizer;
-      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
-      await canExecute.assertCanExecute(scope, signal);
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
       const at = currentTime();
@@ -337,6 +334,9 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       signal: AbortSignal,
     ) {
       assertEnabled();
+      const canExecute = authorizer;
+      if (!canExecute) throw new Error('Workspace authorization is unavailable.');
+      await canExecute.assertCanExecute(scope, signal);
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
       if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) {
