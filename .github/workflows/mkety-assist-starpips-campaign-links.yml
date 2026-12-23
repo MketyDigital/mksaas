@@ -1,0 +1,126 @@
+name: Mkety Assist StarPips Campaign Links
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply_testimonials:
+        description: "Update only the current StarPips template reviews action using STAR_PIPS_TESTIMONIALS_INVITE"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mkety-assist-starpips-campaign-links.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mkety-assist-starpips-campaign-links
+  cancel-in-progress: false
+
+jobs:
+  campaign-links:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MKETY_ASSIST_CF_SAAS_TOKEN: ${{ secrets.MKETY_ASSIST_CF_SAAS_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      APPLY_TESTIMONIALS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_testimonials }}
+      REVIEWS_INVITE: ${{ secrets.STAR_PIPS_TESTIMONIALS_INVITE }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve current VIP link and optionally edit reviews action
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+          import { randomUUID } from "node:crypto";
+
+          const apply = process.env.APPLY_TESTIMONIALS === "true";
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID || "";
+          if (!/^[a-f0-9]{32}$/i.test(account)) throw Error("Missing Cloudflare account");
+          const invite = (process.env.REVIEWS_INVITE || "").trim();
+          if (apply && !/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/.test(invite)) {
+            throw Error("Set the STAR_PIPS_TESTIMONIALS_INVITE repository Actions secret to the Telegram group invitation first");
+          }
+          const base = "https://api.cloudflare.com/client/v4/accounts/" + account + "/d1/database";
+          let token = "", database = "";
+          for (const candidate of new Set([process.env.CLOUDFLARE_API_TOKEN, process.env.MKETY_ASSIST_CF_SAAS_TOKEN])) {
+            if (!candidate) continue;
+            try {
+              const r = await fetch(base + "?name=mkety-assist-prod", {headers:{Authorization:"Bearer "+candidate},signal:AbortSignal.timeout(15000)});
+              const x = await r.json();
+              if (r.ok && x.success && x.result?.length === 1 && x.result[0].name === "mkety-assist-prod" && /^[a-f0-9-]{36}$/i.test(x.result[0].uuid)) {
+                token = candidate;
+                database = x.result[0].uuid;
+                break;
+              }
+            } catch {}
+          }
+          if (!database) throw Error("Production Assist D1 unavailable");
+          async function query(sql, params = []) {
+            const r = await fetch(base + "/" + database + "/query", {
+              method:"POST",
+              headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+              body:JSON.stringify({sql,params}),
+              signal:AbortSignal.timeout(20000)
+            });
+            const x = await r.json();
+            // Never print API response bodies or SQL parameters.
+            if (!r.ok || !x.success || !x.result?.[0]?.success) throw Error("Scoped D1 statement failed");
+            return x.result[0].results || [];
+          }
+          const scope = " FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id JOIN assistants a ON a.customer_id=g.customer_id AND a.id=g.assistant_id JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id WHERE lower(c.slug)='starpips' AND c.status='active' AND a.status='active' AND g.status='active' AND g.acquisition_mode='channel_first' AND lower(s.verified_bot_username)='starpips_support_bot' AND s.verified_at IS NOT NULL";
+          const campaigns = await query("SELECT DISTINCT g.id,g.customer_id,g.assistant_id,s.verified_bot_username,s.verified_bot_id,s.welcome_action_keys_json" + scope + " LIMIT 3");
+          const candidates = campaigns.filter(g => {
+            try {
+              const k = JSON.parse(g.welcome_action_keys_json);
+              return Array.isArray(k) && k.length === 3 && /^tplvip_[a-f0-9]{32}$/.test(k[0]) && k[1] === "tplinfo_"+k[0].slice(7) && k[2] === "tplreviews_"+k[0].slice(7);
+            } catch { return false; }
+          });
+          if (campaigns.length !== 1 || candidates.length !== 1) throw Error("Expected exactly one active StarPips campaign on the verified bot with the current VIP template; no changes made");
+          const g = candidates[0];
+          const [vip,info,reviews] = JSON.parse(g.welcome_action_keys_json);
+          const ids = [g.customer_id,g.assistant_id,g.id];
+          const actions = await query("SELECT id,action_key,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN (?,?,?)", [...ids,vip,info,reviews]);
+          const v = actions.find(x => x.action_key === vip && x.kind === "menu");
+          const t = actions.find(x => x.action_key === reviews && x.kind === "content");
+          if (actions.length !== 3 || !v || !t || !actions.some(x=>x.action_key===info&&x.kind==="content")) throw Error("The saved template actions no longer match; no changes made");
+          const vipConfig = JSON.parse(v.config_json);
+          if (!Array.isArray(vipConfig.actionKeys) || vipConfig.actionKeys.length !== 2 || vipConfig.actionKeys[0] !== "tplyes_"+vip.slice(7) || vipConfig.actionKeys[1] !== "tplno_"+vip.slice(7)) throw Error("VIP menu does not match this template");
+          const children = await query("SELECT action_key FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND kind='vip' AND action_key IN (?,?)",[...ids,...vipConfig.actionKeys]);
+          if (children.length !== 2) throw Error("VIP qualification actions are missing");
+          const config = JSON.parse(t.config_json);
+          if (typeof config.contentId !== "string" || !config.contentId) throw Error("Existing review content missing");
+          const vipLink = "https://t.me/" + g.verified_bot_username + "?start=g_" + vip;
+          let outcome = "Read-only; no campaign changes made.";
+          if (apply) {
+            const label = typeof config.resourceLink?.label === "string" && config.resourceLink.label.trim() ? config.resourceLink.label : "Open reviews";
+            if (label.length > 120) throw Error("Existing resource label invalid");
+            const updated = {...config,resourceLink:{...config.resourceLink,url:invite,label},openResourceDirectly:true};
+            if (config.resourceLink?.url === invite && config.openResourceDirectly === true) {
+              outcome = "Testimonials already configured; no change needed.";
+            } else {
+              // A narrowly scoped operator edit, with optimistic comparison and no in-flight campaign sends.
+              const sql = "UPDATE growth_actions SET config_json=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND action_key=? AND kind='content' AND config_json=? AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id WHERE g.customer_id=growth_actions.customer_id AND g.assistant_id=growth_actions.assistant_id AND g.id=growth_actions.campaign_id AND lower(c.slug)='starpips' AND g.status='active' AND g.acquisition_mode='channel_first' AND lower(s.verified_bot_username)='starpips_support_bot' AND s.verified_bot_id=? AND s.verified_at IS NOT NULL AND s.welcome_action_keys_json=?) AND NOT EXISTS(SELECT 1 FROM growth_action_events b WHERE b.customer_id=growth_actions.customer_id AND b.assistant_id=growth_actions.assistant_id AND b.campaign_id=growth_actions.campaign_id AND b.status='processing') AND NOT EXISTS(SELECT 1 FROM growth_deliveries b WHERE b.customer_id=growth_actions.customer_id AND b.assistant_id=growth_actions.assistant_id AND b.campaign_id=growth_actions.campaign_id AND b.status='processing') AND NOT EXISTS(SELECT 1 FROM growth_join_requests b WHERE b.customer_id=growth_actions.customer_id AND b.assistant_id=growth_actions.assistant_id AND b.campaign_id=growth_actions.campaign_id AND b.welcome_status='processing') AND NOT EXISTS(SELECT 1 FROM growth_start_events b WHERE b.customer_id=growth_actions.customer_id AND b.assistant_id=growth_actions.assistant_id AND b.campaign_id=growth_actions.campaign_id AND b.welcome_status='processing') RETURNING id";
+              const changed = await query(sql,[JSON.stringify(updated),...ids,t.id,reviews,t.config_json,g.verified_bot_id,g.welcome_action_keys_json]);
+              if (changed.length !== 1) throw Error("Campaign changed or delivery in progress; no update applied");
+              await query("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) VALUES (?,'system',?,?,'growth.action.updated','growth_campaign',?,unixepoch())",[randomUUID(),"github:"+process.env.GITHUB_ACTOR,g.customer_id,g.id]);
+              const check = await query("SELECT config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?", [...ids,t.id]);
+              const actual = JSON.parse(check[0]?.config_json || "{}");
+              if (check.length !== 1 || actual.openResourceDirectly !== true || actual.resourceLink?.url !== invite || actual.contentId !== config.contentId) throw Error("Post-write review configuration verification failed");
+              outcome = "Testimonials resource saved and verified; direct-opening runtime must be deployed.";
+            }
+          }
+          // VIP start link is intended for public channel distribution. Never output the private group invitation.
+          const summary = "## StarPips current VIP action\n\n" + vipLink + "\n\n" + outcome + "\n";
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary);
+          console.log("Current VIP direct link: " + vipLink);
+          console.log(outcome);
+          NODE
