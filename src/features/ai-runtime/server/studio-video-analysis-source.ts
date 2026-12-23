@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { videoIndexScopeSchema, type VideoIndexScope } from '@/shared/media/video-index-lifecycle';
+import { type VideoIndexScope, videoIndexScopeSchema } from '@/shared/media/video-index-lifecycle';
 
 const id = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
