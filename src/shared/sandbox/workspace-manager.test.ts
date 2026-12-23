@@ -1,5 +1,6 @@
 import { DEFAULT_SANDBOX_LIMITS, type CpuSandboxAdapter } from './contracts';
 import { createWorkspaceSandboxManager } from './workspace-manager';
+import type { ArtifactScope, PrivateArtifact } from '../infrastructure/private-artifacts';
 
 const scope = {
   product: 'ai-workspace' as const,
@@ -7,24 +8,44 @@ const scope = {
   projectId: 'project-a',
   userId: 'user-a',
 };
-const source = {
-  revision: {
-    product: scope.product,
-    tenantId: scope.tenantId,
-    projectId: scope.projectId,
-    artifactId: 'source-a',
-    revisionId: 'revision-a',
-  },
-  storage: 'azure-blob' as const,
-  sha256: 'a'.repeat(64),
-  byteLength: 1024,
-  contentType: 'application/zip',
-};
-const input = { scope, source, limits: DEFAULT_SANDBOX_LIMITS };
 const previewOrigin = 'https://sandbox.example.test';
 
-function fixture(now: () => number, overrides: Partial<CpuSandboxAdapter> = {}) {
+async function sourceFixture() {
+  const bytes = new TextEncoder().encode('canonical workspace archive');
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const source: PrivateArtifact = {
+    revision: {
+      product: scope.product,
+      tenantId: scope.tenantId,
+      projectId: scope.projectId,
+      artifactId: 'source-a',
+      revisionId: 'revision-a',
+    },
+    storage: 'azure-blob',
+    sha256,
+    byteLength: bytes.byteLength,
+    contentType: 'application/zip',
+  };
+  const reader = {
+    async resolve(_scope: ArtifactScope, artifactId: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (artifactId !== source.revision.artifactId) throw new Error('missing source');
+      return source;
+    },
+    async read(_artifact: PrivateArtifact, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer> {
+      signal.throwIfAborted();
+      if (bytes.byteLength > maxBytes) throw new Error('source too large');
+      return bytes.slice().buffer;
+    },
+  };
+  return { source, reader, bytes };
+}
+
+async function setup(now: () => number, overrides: Partial<CpuSandboxAdapter> = {}) {
+  const { source, reader, bytes } = await sourceFixture();
   const destroyed: string[] = [];
+  const restored: number[] = [];
   const adapter: CpuSandboxAdapter = {
     provider: 'fixture',
     version: 'v1',
@@ -36,6 +57,10 @@ function fixture(now: () => number, overrides: Partial<CpuSandboxAdapter> = {}) 
         providerVersion: this.version,
         expiresAt: now() + request.limits.sessionSeconds * 1000,
       };
+    },
+    async restore(_handle, archive, signal) {
+      signal.throwIfAborted();
+      restored.push(archive.byteLength);
     },
     async execute(_handle, task, signal) {
       signal.throwIfAborted();
@@ -50,19 +75,34 @@ function fixture(now: () => number, overrides: Partial<CpuSandboxAdapter> = {}) 
     },
     ...overrides,
   };
-  const manager = createWorkspaceSandboxManager({ enabled: true, adapter, expectedPreviewOrigin: previewOrigin, now });
-  return { manager, destroyed };
+  const manager = createWorkspaceSandboxManager({
+    enabled: true,
+    adapter,
+    sourceReader: reader,
+    expectedPreviewOrigin: previewOrigin,
+    now,
+  });
+  return {
+    manager,
+    source,
+    input: { scope, source, limits: DEFAULT_SANDBOX_LIMITS },
+    bytes,
+    destroyed,
+    restored,
+  };
 }
 
 describe('provider-neutral AI Workspace sandbox manager', () => {
   it('fails closed until explicitly enabled', async () => {
     const manager = createWorkspaceSandboxManager({ expectedPreviewOrigin: previewOrigin });
-    await expect(manager.open(input, new AbortController().signal)).rejects.toThrow('unavailable');
+    const { source } = await sourceFixture();
+    await expect(
+      manager.open({ scope, source, limits: DEFAULT_SANDBOX_LIMITS }, new AbortController().signal),
+    ).rejects.toThrow('unavailable');
   });
 
-  it('keeps provider handles private, bounds logs and checks the preview origin', async () => {
-    const now = () => 1_000;
-    const { manager } = fixture(now, {
+  it('verifies and restores the pinned archive, bounds logs and checks the preview origin', async () => {
+    const { manager, input, bytes, restored } = await setup(() => 1_000, {
       async execute(_handle, _task, signal) {
         signal.throwIfAborted();
         return { status: 'succeeded', output: 'x'.repeat(70_000), outputTruncated: false };
@@ -71,6 +111,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     const opened = await manager.open(input, new AbortController().signal);
     expect(opened.sessionId).not.toBe('');
     expect(opened.expiresAt).toBe(601_000);
+    expect(restored).toEqual([bytes.byteLength]);
     const result = await manager.execute(scope, opened.sessionId, 'build', new AbortController().signal);
     expect(result.output).toHaveLength(DEFAULT_SANDBOX_LIMITS.maxOutputBytes);
     expect(result.outputTruncated).toBe(true);
@@ -83,7 +124,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
 
   it('prevents a second active session for one user and reaps idle sessions', async () => {
     let time = 1_000;
-    const { manager, destroyed } = fixture(() => time);
+    const { manager, input, destroyed } = await setup(() => time);
     const opened = await manager.open(input, new AbortController().signal);
     await expect(manager.open(input, new AbortController().signal)).rejects.toThrow('already active');
     time += DEFAULT_SANDBOX_LIMITS.idleSeconds * 1000;
@@ -92,7 +133,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
   });
 
   it('destroys the sandbox when an active task is cancelled', async () => {
-    const { manager, destroyed } = fixture(() => 1_000, {
+    const { manager, input, destroyed } = await setup(() => 1_000, {
       async execute(_handle, _task, signal) {
         return new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -108,7 +149,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
   });
 
   it('rejects preview credentials and invalid ports', async () => {
-    const { manager } = fixture(() => 1_000, {
+    const { manager, input } = await setup(() => 1_000, {
       async preview(handle) {
         return { url: previewOrigin + '/?token=secret', expiresAt: handle.expiresAt - 1 };
       },
@@ -118,5 +159,14 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
       'credentials',
     );
     await expect(manager.preview(scope, opened.sessionId, 80, new AbortController().signal)).rejects.toThrow('port');
+  });
+
+  it('rejects a source whose verified revision does not match the requested revision', async () => {
+    const { manager, input } = await setup(() => 1_000);
+    const mismatched = {
+      ...input,
+      source: { ...input.source, revision: { ...input.source.revision, revisionId: 'other-revision' } },
+    };
+    await expect(manager.open(mismatched, new AbortController().signal)).rejects.toThrow('Pinned workspace source');
   });
 });
