@@ -81,7 +81,7 @@ async function projectScripts(root: string, paths: string[]) {
 }
 
 async function runProcess(command: string, args: string[], root: string, timeoutMs: number): Promise<void> {
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/workspace', LANG: 'C.UTF-8',
     TMPDIR: '/tmp', PORT: String(WORKSPACE_PRIVATE_PREVIEW_PORT), HOST: '127.0.0.1',
     NODE_ENV: 'production',

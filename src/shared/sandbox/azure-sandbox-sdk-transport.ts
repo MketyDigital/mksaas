@@ -11,7 +11,9 @@ import { assertWorkspaceSourceArchive } from './workspace-archive';
  * No untyped runtime import or automatic package install in a worker.
  */
 type CallOptions = { abortSignal: AbortSignal };
-type SandboxModel = { id: string; state: string };
+// The actual SDK permits an absent state. Only an explicit Running state
+// can advance to isolation verification; absent state stays in bounded polling.
+type SandboxModel = { id: string; state?: string };
 type ExecEvent =
   | { type: 'stdout' | 'stderr'; data: string | Uint8Array }
   | { type: 'exitCode'; exitCode: number }

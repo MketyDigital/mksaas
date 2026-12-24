@@ -298,6 +298,16 @@ jobs:
           node -e 'if (require("./package.json").dependencies["@azure/containerapps-sandbox"] !== "2.0.0-beta.2") process.exit(1)'
           git diff -- package.json pnpm-lock.yaml > /tmp/mkety-sandbox-sdk-evidence/dependency.patch
           pnpm install --frozen-lockfile --ignore-scripts
+      - name: Preserve exact installed SDK declarations for review
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=/tmp/mkety-sandbox-sdk-evidence
+          mkdir -p "$evidence/declarations"
+          cd "$(realpath node_modules/@azure/containerapps-sandbox)"
+          cp package.json "$evidence/sdk-package.json"
+          find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -exec cp --parents {} "$evidence/declarations/" \;
+          test -n "$(find "$evidence/declarations" -type f -print -quit)"
       - name: Check installed SDK declarations against the transport boundary
         shell: bash
         run: |
@@ -308,11 +318,19 @@ jobs:
           import type { AzureSandboxSdkClient } from './azure-sandbox-sdk-transport';
 
           // Real package declarations, no casts, no instantiation, no Azure credentials.
+          // Check every member independently so a create mismatch cannot hide
+          // errors in write/exec/tunnel/delete declarations.
           export function verifySdkShape(client: SandboxGroupClient): AzureSandboxSdkClient {
-            return client;
+            const create: AzureSandboxSdkClient['sandboxes']['create'] = client.sandboxes.create;
+            const get: AzureSandboxSdkClient['sandboxes']['get'] = client.sandboxes.get;
+            const writeFile: AzureSandboxSdkClient['sandboxes']['writeFile'] = client.sandboxes.writeFile;
+            const startExecSession: AzureSandboxSdkClient['sandboxes']['startExecSession'] = client.sandboxes.startExecSession;
+            const startPortForward: AzureSandboxSdkClient['sandboxes']['startPortForward'] = client.sandboxes.startPortForward;
+            const remove: AzureSandboxSdkClient['sandboxes']['delete'] = client.sandboxes.delete;
+            return { sandboxes: { create, get, writeFile, startExecSession, startPortForward, delete: remove } };
           }
           TS
-          pnpm type-check 2>&1 | tee /tmp/mkety-sandbox-sdk-evidence/type-check.txt
+          pnpm type-check --pretty false --noErrorTruncation 2>&1 | tee /tmp/mkety-sandbox-sdk-evidence/type-check.txt
       - name: Audit candidate dependency graph
         if: ${{ always() && hashFiles('pnpm-lock.yaml') != '' }}
         run: pnpm audit --audit-level low

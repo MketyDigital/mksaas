@@ -82,6 +82,18 @@ describe('Azure sandbox SDK-facing structural boundary', () => {
     expect(command.close).toHaveBeenCalledTimes(1);
   });
 
+  it('records a create ID with absent state but does not inspect isolation until Running', async () => {
+    const { transport, sandboxes, control, input, signal, model } = fixture();
+    sandboxes.create.mockResolvedValueOnce({ id: model.id });
+    sandboxes.get.mockResolvedValueOnce({ id: model.id });
+    await expect(transport.create(input, signal, async () => {})).resolves.toEqual({ nativeId: model.id });
+    expect(control.inspectIsolation).not.toHaveBeenCalled();
+    await expect(transport.inspectIsolation(model.id, signal)).resolves.toMatchObject({ nativeId: model.id });
+    expect(sandboxes.get).toHaveBeenCalledTimes(2);
+    expect(control.inspectIsolation).toHaveBeenCalledTimes(1);
+    expect(control.inspectIsolation).toHaveBeenCalledWith(model.id, model, expect.any(AbortSignal));
+  });
+
   it('does not turn an early stream close into a successful execution', async () => {
     const { transport, sandboxes, signal, exit } = fixture();
     await transport.inspectIsolation('native-a', signal);
