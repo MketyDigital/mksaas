@@ -123,6 +123,7 @@ export function createWorkspacePreviewGateway(options: {
       "default-src 'none'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data:", "font-src 'self'", "connect-src 'self'", "media-src 'self'",
       "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-src 'none'",
+      "worker-src 'none'", "manifest-src 'none'",
       'frame-ancestors ' + platform.origin, 'sandbox allow-scripts allow-same-origin',
     ].join('; '),
   };
@@ -135,8 +136,10 @@ export function createWorkspacePreviewGateway(options: {
       if (url.protocol !== 'https:' || url.username || url.password || url.port ||
           url.search || url.hash || !canonicalPath(url.pathname) ||
           (request.method !== 'GET' && request.method !== 'HEAD') ||
-          request.headers.has('upgrade') || request.headers.get('sec-fetch-site') === 'cross-site' &&
-            request.headers.get('sec-fetch-dest') !== 'iframe') return unavailable();
+          request.headers.has('upgrade') || request.headers.has('service-worker') ||
+          request.headers.get('sec-fetch-dest') === 'serviceworker' ||
+          (request.headers.get('sec-fetch-site') === 'cross-site' &&
+            request.headers.get('sec-fetch-dest') !== 'iframe')) return unavailable();
       if (!url.hostname.endsWith('.' + previewDomain)) return unavailable();
       const sessionId = url.hostname.slice(0, -(previewDomain.length + 1));
       if (!SESSION_ID.test(sessionId)) return unavailable();

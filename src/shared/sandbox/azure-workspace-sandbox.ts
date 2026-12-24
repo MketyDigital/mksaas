@@ -50,7 +50,10 @@ export interface AzureWorkspaceSandboxTransport {
   deletePermanently(nativeId: string, signal: AbortSignal): Promise<{ nativeId: string; deleted: true }>;
 }
 
-type Session = { request: SandboxRequest; nativeId: string; restored: boolean; revoked: boolean };
+type Session = {
+  request: SandboxRequest; nativeId: string;
+  phase: 'created' | 'restoring' | 'ready' | 'executing' | 'executed'; revoked: boolean;
+};
 
 /** Native allocation lifecycle, intentionally not composed into a deployed worker
  * until the concrete SDK transport and its isolation/deletion evidence pass.
@@ -142,27 +145,30 @@ export function createAzureWorkspaceSandboxAdapter(options: {
       await allocation.assertActive(pinned, created.nativeId);
       signal.throwIfAborted();
       assertSandboxActive(handle, now());
-      sessions.set(handle, { request: pinned, nativeId: created.nativeId, restored: false, revoked: false });
+      sessions.set(handle, { request: pinned, nativeId: created.nativeId, phase: 'created', revoked: false });
       return handle;
     },
 
     async restore(handle, archive, limits, signal) {
       const session = await active(handle, signal);
-      if (JSON.stringify(limits) !== JSON.stringify(session.request.limits) || session.restored) {
+      if (JSON.stringify(limits) !== JSON.stringify(session.request.limits) || session.phase !== 'created') {
         throw new Error('Azure sandbox restore unavailable.');
       }
       const bytes = new Uint8Array(archive);
       assertWorkspaceSourceArchive(bytes, session.request.limits);
       await verifyArtifactBytes(session.request.source, bytes.buffer);
       await active(handle, signal);
+      if (session.phase !== 'created') throw new Error('Azure sandbox restore unavailable.');
+      session.phase = 'restoring';
       await transport.restore(session.nativeId, bytes, session.request.limits, signal);
       signal.throwIfAborted();
-      session.restored = true;
+      session.phase = 'ready';
     },
 
     async execute(handle, task, signal) {
       const session = await active(handle, signal);
-      if (!session.restored || !['run', 'build', 'test'].includes(task)) throw new Error('Azure sandbox task unavailable.');
+      if (session.phase !== 'ready' || !['run', 'build', 'test'].includes(task)) throw new Error('Azure sandbox task unavailable.');
+      session.phase = 'executing';
       const result = await transport.execute(session.nativeId, task, session.request.limits.maxOutputBytes, signal);
       signal.throwIfAborted();
       if (!['succeeded', 'failed', 'timed-out', 'cancelled'].includes(result.status) ||
@@ -170,6 +176,7 @@ export function createAzureWorkspaceSandboxAdapter(options: {
           new TextEncoder().encode(result.output).byteLength > session.request.limits.maxOutputBytes) {
         throw new Error('Azure sandbox result exceeds its transport contract.');
       }
+      session.phase = 'executed';
       return result;
     },
 

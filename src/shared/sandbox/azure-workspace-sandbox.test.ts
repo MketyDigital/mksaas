@@ -56,6 +56,8 @@ describe('Azure CPU sandbox adapter (offline transport contract)', () => {
     await adapter.restore(handle, bytes, request.limits, signal);
     await expect(adapter.execute(handle, 'build', signal)).resolves.toMatchObject({ status: 'succeeded', output: 'built' });
     expect(allocation.assertActive).toHaveBeenCalledWith(request, 'native-a');
+    await expect(adapter.execute(handle, 'build', signal)).rejects.toThrow('task unavailable');
+    expect(transport.execute).toHaveBeenCalledTimes(1);
     await expect(adapter.preview(handle, 3000, signal)).rejects.toThrow('preview is unavailable');
     await adapter.destroy(handle, signal);
     await adapter.destroy(handle, signal);

@@ -38,6 +38,7 @@ describe('isolated execution preview gateway boundary', () => {
     expect(response.headers.get('access-control-allow-origin')).toBeNull();
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(response.headers.get('content-security-policy')).toContain('frame-ancestors ' + platformOrigin);
+    expect(response.headers.get('content-security-policy')).toContain("worker-src 'none'");
   });
 
   it.each(['https://app.example.com/index.html', url + '/?token=secret', url + '/%2fprivate', url + '/%5cprivate',
@@ -72,11 +73,14 @@ describe('isolated execution preview gateway boundary', () => {
     const { gateway, dependencies } = setup();
     expect((await gateway(new Request(url, { method: 'POST' }))).status).toBe(404);
     expect((await gateway(new Request(url, { headers: { upgrade: 'websocket' } }))).status).toBe(404);
+    expect((await gateway(new Request(url, { headers: { 'service-worker': 'script' } }))).status).toBe(404);
     dependencies.read.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://example.com' } }));
     expect((await gateway(new Request(url))).status).toBe(404);
     dependencies.read.mockResolvedValueOnce(new Response('oversized', {
       headers: { 'content-type': 'text/html', 'content-length': '8000001' },
     }));
+    expect((await gateway(new Request(url))).status).toBe(404);
+    dependencies.read.mockResolvedValueOnce(new Response(new Uint8Array(8_000_001), { headers: { 'content-type': 'text/plain' } }));
     expect((await gateway(new Request(url))).status).toBe(404);
   });
 });
