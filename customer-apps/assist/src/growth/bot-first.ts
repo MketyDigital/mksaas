@@ -48,7 +48,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  if(!Number(claim.meta.changes||0))return true;
  const fresh=await load(db,customerId,assistantId,id);
  if(!fresh){await db.prepare("UPDATE growth_start_events SET welcome_status='failed',invite_status='not_needed',updated_at=? WHERE id=?").bind(clock(),claimId).run();return true}
- const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(customerId,assistantId,id,fresh.welcome_content_id,fresh.verified_bot_id).first<any>();
+ const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(customerId,assistantId,id,fresh.welcome_content_id,fresh.verified_bot_id).first<any>();
  // Resolve the active campaign's current buttons independently of its media.
  // A missing or invalid welcome asset must not leave a deleted campaign's keyboard.
  let markup:any;

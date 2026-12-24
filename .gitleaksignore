@@ -34,3 +34,7 @@ b864d8051b6d476b2def7833889bfccda56ded43:customer-apps/assist/scripts/growth-acq
 138a9637e411e891b5e2e721587bb5325f0c4313:customer-apps/assist/scripts/growth-acquisition.test.mjs:generic-api-key:18
 97aeac005efb6f945342ad018d8203fa6cdfa2d2:customer-apps/assist/docs/growth-campaigns-handoff.md:generic-api-key:63
 3ff46b2296c3201c3417f7c92082ff2ff6fca9df:src/features/deploy/server/providers/cloudflare-pages.test.ts:generic-api-key:39
+
+# Individually reviewed migration filename false positives (2026-12-24).
+8d07f41171c4c9ba523249d5d84a96f8d78241f2:customer-apps/assist/scripts/growth-vip.test.mjs:generic-api-key:27
+85c2223ad7447652b77df261370c9852d80bc576:customer-apps/assist/scripts/growth-acquisition.test.mjs:generic-api-key:23

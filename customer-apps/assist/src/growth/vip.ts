@@ -68,7 +68,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
  if(current.status==="awaiting_evidence"){
   const sameMethod=current.method_id===methodId;
   if(sameMethod&&options.onboardingContentId){
-   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(scope.customerId,scope.assistantId,scope.campaignId,options.onboardingContentId,row.verified_bot_id).first<any>();
+   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(scope.customerId,scope.assistantId,scope.campaignId,options.onboardingContentId,row.verified_bot_id).first<any>();
    if(content){
     const payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},undefined,current.first_name??null);
     await (deps.call??growthTelegramCall)(token,payload.method,payload.body);
