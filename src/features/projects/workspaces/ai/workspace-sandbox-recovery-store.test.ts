@@ -143,7 +143,9 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     await expect(cancelWorkspaceSandboxTask(database, { ...owner, jobId: nativeJob.id })).resolves.toEqual({ state: 'cancelling' });
     await native.recordCreated(request, 'provider-generated-id');
     await expect(native.assertActive(request, 'provider-generated-id')).rejects.toThrow('not active');
-    await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'allocated', nativeId: 'provider-generated-id' });
+    await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'revoking', nativeId: 'provider-generated-id' });
+    await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'revoking', nativeId: 'provider-generated-id' });
+    await expect(revokeWorkspaceSandboxDispatch(database, { jobId: nativeJob.id, tenantId, projectId, leaseToken: nativeJob.state.token }, adapter, signal)).rejects.toThrow('deletion fence');
     await expect(native.confirmDeleted(request, 'wrong-id')).rejects.toThrow('receipt mismatch');
     await native.confirmDeleted(request, 'provider-generated-id');
     await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'revoked' });
@@ -204,13 +206,17 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     const stored = await pg.query('SELECT preview FROM saas_template.workspace_sandbox_recoveries WHERE job_id = $1', [previewJob.id]);
     expect(JSON.stringify(stored.rows)).not.toContain(grant.credential);
     expect(JSON.stringify(stored.rows)).not.toContain(ticket.code);
+    await expect(native.confirmDeleted(previewRequest, 'preview-native')).rejects.toThrow('receipt mismatch');
+    await expect(native.beginRevoke(previewRequest)).resolves.toEqual({ state: 'revoking', nativeId: 'preview-native' });
+    await expect(native.assertActive(previewRequest, 'preview-native')).rejects.toThrow('not active');
+    await expect(previews.authenticate(previewJob.id, grant.credential)).resolves.toBeNull();
     await expect(cancelWorkspaceSandboxTask(database, { ...owner, jobId: previewJob.id })).resolves.toEqual({ state: 'cancelling' });
     await expect(previews.authenticate(previewJob.id, grant.credential)).resolves.toBeNull();
     await expect(previews.resolveIngress(lease)).resolves.toBeNull();
     await expect(previews.issueTicket(previewScope)).resolves.toBeNull();
     await revokeWorkspaceSandboxDispatch(database, previewInput, { ...adapter, revoke: async (candidate) => {
       const target = await native.beginRevoke(candidate);
-      if (target.state === 'allocated') await native.confirmDeleted(candidate, target.nativeId);
+      if (target.state === 'revoking') await native.confirmDeleted(candidate, target.nativeId);
     } }, signal);
     const scrubbed = await pg.query('SELECT preview, active_user_id FROM saas_template.workspace_sandbox_recoveries WHERE job_id = $1', [previewJob.id]);
     expect(scrubbed.rows[0]).toEqual({ preview: null, active_user_id: null });

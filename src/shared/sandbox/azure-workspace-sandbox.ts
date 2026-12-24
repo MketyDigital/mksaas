@@ -11,7 +11,7 @@ import { verifyArtifactBytes } from '../infrastructure/private-artifacts';
 export const AZURE_WORKSPACE_SANDBOX_PROVIDER = 'azure-container-apps-sandbox';
 export const AZURE_WORKSPACE_SANDBOX_VERSION = 'mkety-cpu-v1';
 
-type NativeAllocation = { state: 'revoked' } | { state: 'allocated'; nativeId: string };
+type NativeAllocation = { state: 'revoked' } | { state: 'revoking'; nativeId: string };
 
 export interface AzureWorkspaceAllocationStore {
   beginCreate(request: SandboxRequest): Promise<void>;

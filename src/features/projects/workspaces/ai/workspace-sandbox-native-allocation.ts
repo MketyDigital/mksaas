@@ -11,6 +11,7 @@ const nativeId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
 const allocationSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('creating') }),
   z.strictObject({ state: z.literal('allocated'), nativeId }),
+  z.strictObject({ state: z.literal('revoking'), nativeId }),
   z.strictObject({ state: z.literal('revoked') }),
 ]);
 
@@ -96,7 +97,7 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
     },
 
     /** Seal an unstarted allocation against create; otherwise require its exact ID. */
-    async beginRevoke(request: SandboxRequest): Promise<{ state: 'revoked' } | { state: 'allocated'; nativeId: string }> {
+    async beginRevoke(request: SandboxRequest): Promise<{ state: 'revoked' } | { state: 'revoking'; nativeId: string }> {
       return database.transaction(async (tx) => {
         const { allocation } = await locked(tx, request);
         if (allocation === null) {
@@ -104,6 +105,11 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
           return { state: 'revoked' as const };
         }
         if (allocation.state === 'creating') throw new Error('Native sandbox allocation remains ambiguous.');
+        if (allocation.state === 'allocated') {
+          const revoking = { state: 'revoking' as const, nativeId: allocation.nativeId };
+          await write(tx, request, revoking);
+          return revoking;
+        }
         return allocation;
       });
     },
@@ -114,7 +120,7 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
       await database.transaction(async (tx) => {
         const { allocation } = await locked(tx, request);
         if (allocation?.state === 'revoked') return;
-        if (allocation?.state !== 'allocated' || allocation.nativeId !== parsed) {
+        if (allocation?.state !== 'revoking' || allocation.nativeId !== parsed) {
           throw new Error('Native sandbox deletion receipt mismatch.');
         }
         await write(tx, request, { state: 'revoked' });

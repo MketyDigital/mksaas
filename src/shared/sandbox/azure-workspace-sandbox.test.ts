@@ -25,7 +25,7 @@ async function setup() {
     beginCreate: jest.fn().mockResolvedValue(undefined),
     recordCreated: jest.fn().mockResolvedValue(undefined),
     assertActive: jest.fn().mockResolvedValue(undefined),
-    beginRevoke: jest.fn().mockResolvedValue({ state: 'allocated', nativeId: 'native-a' }),
+    beginRevoke: jest.fn().mockResolvedValue({ state: 'revoking', nativeId: 'native-a' }),
     confirmDeleted: jest.fn().mockResolvedValue(undefined),
   };
   const isolation = {

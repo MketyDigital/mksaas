@@ -174,9 +174,10 @@ export async function readWorkspaceSandboxTaskResult(
   database: Pick<Database, 'select'>,
   input: { jobId: string; tenantId: string; projectId: string; userId: string },
 ) {
-  const [row] = await database.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
+  const [row] = await database.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs, journal: workspaceSandboxRecoveries })
     .from(workspaceSandboxTaskPlans)
     .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxTaskPlans.jobId))
+    .leftJoin(workspaceSandboxRecoveries, eq(workspaceSandboxRecoveries.jobId, sharedJobs.id))
     .where(and(
       eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
       eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'ai-workspace'),
@@ -195,10 +196,12 @@ export async function readWorkspaceSandboxTaskResult(
   const state = row.job.state.status;
   if (row.stored.cancelRequestedAt) {
     if (row.stored.result || state === 'completed') throw new Error('Sandbox cancellation conflicts with its result.');
-    if (state === 'failed') return { state: 'cancelled' as const };
+    if (state === 'failed' && (!row.journal || row.journal.revokedAt)) return { state: 'cancelled' as const };
     return { state: 'cancelling' as const };
   }
-  if (state === 'reconcile') return { state: 'reconcile' as const };
+  if (state === 'reconcile' || ((state === 'completed' || state === 'failed') && row.journal && !row.journal.revokedAt)) {
+    return { state: 'reconcile' as const };
+  }
   if (state !== 'completed' && state !== 'failed') return { state: 'pending' as const };
   if (!row.stored.result && !row.stored.completedAt && state === 'failed') {
     // Retry exhaustion can fail a job without ever dispatching customer code.
@@ -240,12 +243,14 @@ export async function cancelWorkspaceSandboxTask(
       throw new Error('Sandbox cancellation plan mismatch.');
     }
     const state = job.state;
-    if (stored.cancelRequestedAt) return { state: state.status === 'failed' ? 'cancelled' : 'cancelling' };
-    if (state.status === 'completed' || state.status === 'failed') return { state: state.status };
-    // A result already written under the lease wins over a later cancellation.
-    if (stored.result || stored.completedAt) return { state: state.status === 'reconcile' ? 'reconcile' : 'pending' };
     const [journal] = await tx.select().from(workspaceSandboxRecoveries)
       .where(eq(workspaceSandboxRecoveries.jobId, job.id));
+    if (stored.cancelRequestedAt) return { state: state.status === 'failed' && (!journal || journal.revokedAt) ? 'cancelled' : 'cancelling' };
+    if (state.status === 'completed' || state.status === 'failed') {
+      return { state: journal && !journal.revokedAt ? 'reconcile' : state.status };
+    }
+    // A result already written under the lease wins over a later cancellation.
+    if (stored.result || stored.completedAt) return { state: state.status === 'reconcile' ? 'reconcile' : 'pending' };
     // A legacy/ambiguous reconciliation without a journal has no stop proof.
     if (!journal && state.status === 'reconcile') return { state: 'reconcile' };
     if (journal && ((state.status !== 'leased' && state.status !== 'reconcile') ||

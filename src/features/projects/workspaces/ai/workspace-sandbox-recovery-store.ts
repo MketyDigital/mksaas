@@ -75,6 +75,13 @@ async function revokeRecorded(
     throw new Error('Sandbox recovery identity mismatch.');
   }
   if (journal.revokedAt) return;
+  const pending = and(eq(workspaceSandboxRecoveries.jobId, job.id),
+    eq(workspaceSandboxRecoveries.leaseToken, journal.leaseToken), isNull(workspaceSandboxRecoveries.revokedAt));
+  const [attempted] = await database.update(workspaceSandboxRecoveries)
+    .set({ attemptedAt: sql`clock_timestamp()` }).where(pending)
+    .returning({ id: workspaceSandboxRecoveries.jobId });
+  if (!attempted) return;
+  // Rotate malformed records too, before attempting plan validation.
   const prepared = await prepareWorkspaceSandboxTaskPlan(journal.plan);
   if (prepared.planSha256 !== journal.planSha256 ||
       prepared.requestSha256 !== job.requestSha256 ||
@@ -83,19 +90,21 @@ async function revokeRecorded(
       journal.activeUserId !== prepared.plan.scope.userId) {
     throw new Error('Sandbox recovery plan integrity mismatch.');
   }
-  const pending = and(eq(workspaceSandboxRecoveries.jobId, job.id),
-    eq(workspaceSandboxRecoveries.leaseToken, journal.leaseToken), isNull(workspaceSandboxRecoveries.revokedAt));
-  const [attempted] = await database.update(workspaceSandboxRecoveries)
-    .set({ attemptedAt: sql`clock_timestamp()` }).where(pending)
-    .returning({ id: workspaceSandboxRecoveries.jobId });
-  if (!attempted) return;
   await recoverWorkspaceSandbox({ sandboxId: job.id, scope: prepared.plan.scope,
     source: prepared.plan.source, limits: prepared.plan.limits },
     { provider: journal.provider, version: journal.providerVersion }, adapter, signal);
   // The provider's idempotent revocation must cover in-flight creation.
   // Do not retain the copied user scope once that receipt is confirmed.
-  await database.update(workspaceSandboxRecoveries)
-    .set({ revokedAt: sql`clock_timestamp()`, plan: null, activeUserId: null, preview: null }).where(pending);
+  const [confirmed] = await database.update(workspaceSandboxRecoveries)
+    .set({ revokedAt: sql`clock_timestamp()`, plan: null, activeUserId: null, preview: null })
+    .where(and(pending, or(isNull(workspaceSandboxRecoveries.nativeAllocation),
+      sql`${workspaceSandboxRecoveries.nativeAllocation} = '{"state":"revoked"}'::jsonb`)))
+    .returning({ id: workspaceSandboxRecoveries.jobId });
+  if (!confirmed) {
+    const [current] = await database.select({ revokedAt: workspaceSandboxRecoveries.revokedAt })
+      .from(workspaceSandboxRecoveries).where(eq(workspaceSandboxRecoveries.jobId, job.id));
+    if (!current?.revokedAt) throw new Error('Native sandbox deletion fence remains unconfirmed.');
+  }
 }
 
 /** Normal one-shot worker cleanup, including ambiguous create failures. */
@@ -165,12 +174,15 @@ export async function finalizeRecoveredWorkspaceSandboxTasks(
       or(and(isNotNull(workspaceSandboxTaskPlans.result), isNotNull(workspaceSandboxTaskPlans.completedAt)),
         and(isNotNull(workspaceSandboxTaskPlans.cancelRequestedAt), isNull(workspaceSandboxTaskPlans.result),
           isNull(workspaceSandboxTaskPlans.completedAt)))))
-    .orderBy(workspaceSandboxRecoveries.revokedAt, sharedJobs.id).limit(batchSize);
+    .orderBy(sql`${workspaceSandboxRecoveries.attemptedAt} NULLS FIRST`, sharedJobs.id).limit(batchSize);
   const jobs = createPostgresJobDelivery(database, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
   let sandboxFinalized = 0;
   for (const { journal, job, stored } of rows) {
     if (signal.aborted) break;
     try {
+      // Rotate invalid receipts instead of indefinitely starving later rows.
+      await database.update(workspaceSandboxRecoveries).set({ attemptedAt: sql`clock_timestamp()` })
+        .where(and(eq(workspaceSandboxRecoveries.jobId, job.id), eq(workspaceSandboxRecoveries.leaseToken, journal.leaseToken)));
       if (job.state.status !== 'reconcile' || job.state.token !== journal.leaseToken ||
           !journal.revokedAt) continue;
       const prepared = await prepareWorkspaceSandboxTaskPlan(stored.plan);
