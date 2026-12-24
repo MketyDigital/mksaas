@@ -27,7 +27,7 @@ export async function ingestGrowthStudioPost(db:D1Database,customerId:string,ass
  AND s.verified_bot_id=ch.external_id AND s.verified_at IS NOT NULL LIMIT 20`).bind(customerId,assistantId,String(message.chat.id)).all<any>();
  if(!rows.results?.length)return false;
  const timestamp=Math.floor(Date.now()/1000);
- await db.batch(rows.results.map(row=>studioContentInsert(db,{customerId,assistantId,campaignId:row.id,botId:row.verified_bot_id},message,content,revision,timestamp,!!update.edited_channel_post)));
+ await db.batch(rows.results.flatMap(row=>studioContentInsert(db,{customerId,assistantId,campaignId:row.id,botId:row.verified_bot_id},message,content,revision,timestamp,!!update.edited_channel_post)));
  return true;
 }
 
@@ -35,12 +35,20 @@ type StudioScope={customerId:string;assistantId:string;campaignId:string;botId:s
 type StudioContent=NonNullable<ReturnType<typeof extractGrowthStudioContent>>;
 function studioContentInsert(db:D1Database,scope:StudioScope,message:any,content:StudioContent,revision:number,at:number,edited=false){
  const chat=String(message.chat.id),messageId=String(message.message_id),sourceBot=content.fileId?scope.botId:null;
- // Both the upload response and a possible channel_post may report the same original.
- // Keep edits as new immutable revisions; never duplicate an original message.
- return db.prepare(`INSERT OR IGNORE INTO growth_content
+ // Preserve every historical ID: existing actions and deliveries may reference any revision.
+ // Only the newest Telegram update may replace the payload; upload responses cannot overwrite edits.
+ return [
+ db.prepare(`INSERT OR IGNORE INTO growth_content
  (id,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id,revision,kind,text,entities_json,telegram_file_id,telegram_file_unique_id,created_at,source_bot_id)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (?=1 OR NOT EXISTS(SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=? AND source_bot_id IS ?))`)
- .bind(crypto.randomUUID(),scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,at,sourceBot,edited?1:0,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,sourceBot);
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)`)
+ .bind(crypto.randomUUID(),scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,at,sourceBot,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId),
+ db.prepare(`UPDATE growth_content SET kind=?,text=?,entities_json=?,telegram_file_id=?,telegram_file_unique_id=?,source_bot_id=?
+ WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?
+ AND ? >= (SELECT MAX(revision) FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)
+ AND ?=1`).bind(content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,sourceBot,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,edited?1:0),
+ db.prepare(`UPDATE growth_content SET revision=? WHERE id=(SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=? ORDER BY revision DESC LIMIT 1) AND revision<? AND ?=1`)
+ .bind(revision,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,edited?1:0)
+ ];
 }
 const PHOTO_LIMIT=8*1024*1024,VIDEO_LIMIT=20*1024*1024,FORM_LIMIT=VIDEO_LIMIT+64*1024;
 type TelegramRead=(token:string,method:string,body?:Record<string,unknown>)=>Promise<{ok:boolean;result?:any;transportUnknown?:boolean;error_code?:number}>;
@@ -92,7 +100,7 @@ export async function handleGrowthStudioUpload(request:Request,db:D1Database,ses
  if(!content||String(message?.chat?.id)!==chat||!Number.isSafeInteger(message?.message_id)||message.chat.type!=="channel")return json({error:"growth_upload_accepted_check_studio"},502);
  if(!await current())return json({error:"growth_upload_accepted_studio_changed"},409);
  const at=Math.floor(Date.now()/1000);
- await db.batch([studioContentInsert(db,scope,message,content,1,at),
+ await db.batch([...studioContentInsert(db,scope,message,content,1,at),
  db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) VALUES (?,'user',?,?,'growth.studio.uploaded','growth_campaign',?,?)").bind(crypto.randomUUID(),session.userId,scope.customerId,scope.campaignId,at)]);
  return json({ok:true},201);
 }
