@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
 import { sharedJobs, workspaceSandboxRecoveries, workspaceSandboxTaskPlans } from '@/shared/db/schema';
-import { WORKSPACE_PRIVATE_PREVIEW_PORT, type SandboxScope } from '@/shared/sandbox/contracts';
+import { type SandboxScope, WORKSPACE_PRIVATE_PREVIEW_PORT } from '@/shared/sandbox/contracts';
 import type { WorkspacePreviewLease } from '@/shared/sandbox/workspace-preview-gateway';
 
 import { prepareWorkspaceSandboxTaskPlan } from './workspace-sandbox-task-plan-store';

@@ -2,8 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { AZURE_WORKSPACE_SANDBOX_PROVIDER, AZURE_WORKSPACE_SANDBOX_VERSION,
   type AzureWorkspaceSandboxTransport } from './azure-workspace-sandbox';
-import { readAzureSandboxPrivateHttp, type AzureSandboxPortTunnel } from './azure-sandbox-private-http';
-import { WORKSPACE_PRIVATE_PREVIEW_PORT, type SandboxTask, type SandboxTaskResult } from './contracts';
+import { type AzureSandboxPortTunnel, readAzureSandboxPrivateHttp } from './azure-sandbox-private-http';
+import { type SandboxTask, type SandboxTaskResult, WORKSPACE_PRIVATE_PREVIEW_PORT } from './contracts';
 import { assertWorkspaceSourceArchive } from './workspace-archive';
 
 /** Structural subset of the documented @azure/containerapps-sandbox 2.x API.

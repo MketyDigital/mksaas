@@ -3,7 +3,7 @@ import { createAzureSandboxSdkTransport } from '@/shared/sandbox/azure-sandbox-s
 import type { WorkspacePreviewOrigins } from '@/shared/sandbox/workspace-preview-origin';
 import {
   AZURE_WORKSPACE_SANDBOX_PROVIDER, AZURE_WORKSPACE_SANDBOX_VERSION,
-  createAzureWorkspaceSandboxAdapter, type AzureWorkspaceSandboxTransport,
+  type AzureWorkspaceSandboxTransport, createAzureWorkspaceSandboxAdapter,
 } from '@/shared/sandbox/azure-workspace-sandbox';
 
 import { createWorkspaceSandboxNativeAllocationStore } from './workspace-sandbox-native-allocation';

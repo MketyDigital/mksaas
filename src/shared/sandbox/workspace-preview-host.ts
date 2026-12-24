@@ -1,6 +1,6 @@
 import type { SandboxScope } from './contracts';
 import { createWorkspacePreviewGateway, type WorkspacePreviewGatewayDependencies } from './workspace-preview-gateway';
-import { assertWorkspacePreviewOrigins, WORKSPACE_PREVIEW_EXCHANGE_PATH, workspacePreviewSessionId, type WorkspacePreviewOrigins } from './workspace-preview-origin';
+import { assertWorkspacePreviewOrigins, WORKSPACE_PREVIEW_EXCHANGE_PATH, type WorkspacePreviewOrigins, workspacePreviewSessionId } from './workspace-preview-origin';
 
 const cookieName = '__Host-mkety-preview';
 const token = /^[A-Za-z0-9_-]{43}$/;

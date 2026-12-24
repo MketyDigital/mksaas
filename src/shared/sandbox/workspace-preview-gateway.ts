@@ -1,5 +1,5 @@
 import type { SandboxScope } from './contracts';
-import { assertWorkspacePreviewOrigins, workspacePreviewSessionId, WORKSPACE_PREVIEW_EXCHANGE_PATH } from './workspace-preview-origin';
+import { assertWorkspacePreviewOrigins, WORKSPACE_PREVIEW_EXCHANGE_PATH, workspacePreviewSessionId } from './workspace-preview-origin';
 
 const MAX_BYTES = 8_000_000;
 const MAX_PREVIEW_REQUEST_MS = 10_000;

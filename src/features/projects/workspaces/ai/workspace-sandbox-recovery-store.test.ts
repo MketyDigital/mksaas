@@ -160,6 +160,11 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     }, { ...adapter, revoke: async (candidate) => {
       if ((await native.beginRevoke(candidate)).state !== 'revoked') throw new Error('Still allocated');
     } }, signal);
+    // A stale in-process handle can acknowledge a scrubbed terminal journal;
+    // it cannot reopen or operate on the native allocation.
+    await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'revoked' });
+    await expect(native.confirmDeleted(request, 'provider-generated-id')).resolves.toBeUndefined();
+    await expect(native.assertActive(request, 'provider-generated-id')).rejects.toThrow('journal unavailable');
     const neverCreated = await enqueueWorkspaceSandboxTask(database, {
       scope: cancelScope, source, task: 'run', operationKey: '00000000-0000-4000-8000-000000000012',
       limits: DEFAULT_SANDBOX_LIMITS,

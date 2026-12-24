@@ -104,3 +104,5 @@ P3.01: original documents and cumulative tenant storage allowance implemented (0
 2026-12-24: P5.01 offline sandbox execution and preview implementation in draft PR #551; migration 0088, private preview tickets/host, SDK-facing transport, guest image recipe and explicit worker/recovery wiring implemented. Native deletion fencing and cleanup-aware status hardened. Exact SDK compatibility, full CI and native integration remain unverified; no live provider, image push or deployment. Ordered runbook remains the authority; 19/27 DONE offline.
 
 2026-12-24: P5.01 added cleanup-aware status regression fixes, native SDK structural tests, reproducible private preview and guest checks in read-only CI. Full frozen dependency and exact-head CI acceptance still outstanding; live provider acceptance is P6.00.
+
+2026-12-24: Guest smoke ran successfully (5 grouped checks, exact seven blob hashes; isolated strict type check with local non-frozen toolchain). CI now runs both sandbox smokes and guest bundle; no exact-head workflow result. Scrubbed native deletion receipts idempotent for stale cleanup. No production changes; P5.01 remains open.

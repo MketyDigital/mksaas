@@ -4,7 +4,7 @@ import { createBuilderRevision } from '@/features/projects/workspaces/ai/builder
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
 
 import {
-  createAzureWorkspaceSandboxAdapter, type AzureWorkspaceAllocationStore, type AzureWorkspaceSandboxTransport,
+  type AzureWorkspaceAllocationStore, type AzureWorkspaceSandboxTransport, createAzureWorkspaceSandboxAdapter,
 } from './azure-workspace-sandbox';
 import { DEFAULT_SANDBOX_LIMITS, type SandboxRequest } from './contracts';
 

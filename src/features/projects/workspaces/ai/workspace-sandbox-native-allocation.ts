@@ -25,7 +25,7 @@ type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
  * A lost create response remains ambiguous: a list-by-label miss is not proof.
  */
 export function createWorkspaceSandboxNativeAllocationStore(database: Database, identity: Identity) {
-  async function locked(tx: Tx, request: SandboxRequest) {
+  async function locked(tx: Tx, request: SandboxRequest, allowConfirmedRevocation = false) {
     assertSandboxRequest(request);
     const [row] = await tx.select({ journal: workspaceSandboxRecoveries, job: sharedJobs })
       .from(workspaceSandboxRecoveries)
@@ -36,7 +36,16 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
         eq(workspaceSandboxRecoveries.provider, identity.provider),
         eq(workspaceSandboxRecoveries.providerVersion, identity.version)))
       .for('update');
-    if (!row || !row.journal.plan || row.journal.revokedAt) throw new Error('Native sandbox journal unavailable.');
+    if (!row) throw new Error('Native sandbox journal unavailable.');
+    const allocation = row.journal.nativeAllocation === null ? null : allocationSchema.parse(row.journal.nativeAllocation);
+    // A concurrent recovery sweep may already have scrubbed this exact job.
+    // Only cleanup may acknowledge this immutable terminal receipt; do not
+    // reconstruct the removed user plan or issue a second native deletion.
+    if (allowConfirmedRevocation && row.journal.revokedAt && row.journal.plan === null &&
+        row.journal.activeUserId === null && row.journal.preview === null && allocation?.state === 'revoked') {
+      return { ...row, allocation };
+    }
+    if (!row.journal.plan || row.journal.revokedAt) throw new Error('Native sandbox journal unavailable.');
     const prepared = await prepareWorkspaceSandboxTaskPlan(row.journal.plan);
     const candidate = await prepareWorkspaceSandboxTaskPlan({
       ...prepared.plan, scope: request.scope, source: request.source, limits: request.limits,
@@ -44,7 +53,6 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
     if (prepared.planSha256 !== row.journal.planSha256 || candidate.planSha256 !== prepared.planSha256 ||
         prepared.requestSha256 !== row.job.requestSha256 || prepared.admission.idempotencyKey !== row.job.idempotencyKey ||
         row.journal.activeUserId !== request.scope.userId) throw new Error('Native sandbox journal mismatch.');
-    const allocation = row.journal.nativeAllocation === null ? null : allocationSchema.parse(row.journal.nativeAllocation);
     return { ...row, allocation };
   }
 
@@ -99,7 +107,7 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
     /** Seal an unstarted allocation against create; otherwise require its exact ID. */
     async beginRevoke(request: SandboxRequest): Promise<{ state: 'revoked' } | { state: 'revoking'; nativeId: string }> {
       return database.transaction(async (tx) => {
-        const { allocation } = await locked(tx, request);
+        const { allocation } = await locked(tx, request, true);
         if (allocation === null) {
           await write(tx, request, { state: 'revoked' });
           return { state: 'revoked' as const };
@@ -118,7 +126,7 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
     async confirmDeleted(request: SandboxRequest, id: string) {
       const parsed = nativeId.parse(id);
       await database.transaction(async (tx) => {
-        const { allocation } = await locked(tx, request);
+        const { allocation } = await locked(tx, request, true);
         if (allocation?.state === 'revoked') return;
         if (allocation?.state !== 'revoking' || allocation.nativeId !== parsed) {
           throw new Error('Native sandbox deletion receipt mismatch.');
