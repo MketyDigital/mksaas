@@ -477,3 +477,13 @@ test("awaiting proof remains eligible for conversion messages but submitted proo
   db.close();
  }
 });
+
+test("archived Studio content is suppressed before any Telegram request",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_content SET source_chat_id='-100333',source_message_id='42',studio_archived_at=900; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1,'scheduled',1)");
+ await processGrowthDeliveries(adapter,{now:()=>1000,getToken:async()=>{throw Error("unexpected token read")},canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return {ok:true}}});
+ assert.equal(calls.length,0);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
+ assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"studio_source_unavailable");
+ db.close();
+});
