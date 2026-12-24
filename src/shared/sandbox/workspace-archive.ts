@@ -110,7 +110,7 @@ export function parseWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, limi
       reject();
     }
     const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLength);
-    const path = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes);
+    const path = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(nameBytes);
     if (!validPath(path) || (previousPath && path <= previousPath)) reject();
     const identity = path.toLowerCase();
     if (identities.has(identity)) reject();
@@ -150,7 +150,7 @@ export function parseWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, limi
     if (dataEnd > centralOffset) reject();
     const data = bytes.subarray(dataStart, dataEnd);
     if (crc32(data) !== checksum) reject();
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(data);
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
     if (text.includes('\0')) reject();
     if (path === 'index.html' && text.trim()) hasEntryDocument = true;
     paths.push(path);

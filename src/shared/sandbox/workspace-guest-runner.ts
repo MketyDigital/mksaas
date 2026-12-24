@@ -17,7 +17,7 @@ const safePath = /^[A-Za-z0-9_-][A-Za-z0-9._/-]{0,179}$/;
 function validPath(path: string) {
   return safePath.test(path) && path.split('/').every((part) =>
     /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(part) && !part.endsWith('.') &&
-    !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) && Boolean(mime[path.split('.').at(-1) ?? '']);
+    !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) && Boolean(mime[path.split('.').at(-1)?.toLowerCase() ?? '']);
 }
 
 function safeChild(root: string, path: string) {
@@ -90,7 +90,9 @@ async function runProcess(command: string, args: string[], root: string, timeout
   return new Promise<void>((resolvePromise, reject) => {
     const child = spawn(command, args, { cwd: join(root, 'source'), env, stdio: ['ignore', 'inherit', 'inherit'], shell: false });
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill('SIGTERM');
       killTimer = setTimeout(() => child.kill('SIGKILL'), 2_000);
     }, timeoutMs);
@@ -98,7 +100,7 @@ async function runProcess(command: string, args: string[], root: string, timeout
     child.once('error', (error) => { clear(); reject(error); });
     child.once('exit', (code) => {
       clear();
-      if (code === 0) resolvePromise();
+      if (code === 0 && !timedOut) resolvePromise();
       else reject(new Error('Guest task did not exit successfully.'));
     });
   });
@@ -121,7 +123,7 @@ export async function createGuestStaticServer(root: string): Promise<Server> {
       if (!paths.has(path) || !validPath(path)) { response.writeHead(404).end(); return; }
       const bytes = await readFile(await verifiedFile(root, path));
       if (bytes.byteLength > 256_000) { response.writeHead(404).end(); return; }
-      response.writeHead(200, { 'Content-Type': mime[path.split('.').at(-1)!],
+      response.writeHead(200, { 'Content-Type': mime[path.split('.').at(-1)!.toLowerCase()],
         'Content-Length': bytes.byteLength, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       response.end(method === 'HEAD' ? undefined : bytes);
     })().catch(() => { if (!response.headersSent) response.writeHead(404); response.end(); });
@@ -173,7 +175,7 @@ export async function runWorkspaceGuestTask(task: string, root = '/workspace') {
     return;
   }
   if (task === 'test') {
-    for (const path of paths.filter((file) => file.endsWith('.js'))) {
+    for (const path of paths.filter((file) => file.toLowerCase().endsWith('.js'))) {
       await runProcess('/usr/local/bin/node', ['--check', await verifiedFile(root, path)], root, 10_000);
     }
     console.log('Static entry and JavaScript syntax checks passed; no browser tests were run.');

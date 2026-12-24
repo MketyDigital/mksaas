@@ -4,7 +4,7 @@ import { createBuilderRevision } from '@/features/projects/workspaces/ai/builder
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
 
 import { DEFAULT_SANDBOX_LIMITS } from './contracts';
-import { assertWorkspaceSourceArchive } from './workspace-archive';
+import { assertWorkspaceSourceArchive, parseWorkspaceSourceArchive } from './workspace-archive';
 
 async function archive() {
   const revision = await createBuilderRevision([
@@ -18,6 +18,13 @@ describe('canonical workspace source archive', () => {
   it('accepts the exact stored ZIP produced from a verified builder revision', async () => {
     const bytes = await archive();
     expect(() => assertWorkspaceSourceArchive(bytes, DEFAULT_SANDBOX_LIMITS)).not.toThrow();
+  });
+
+  it('preserves a UTF-8 BOM in file contents without changing restored bytes', async () => {
+    const content = '\ufeff<!doctype html><html><body>safe</body></html>';
+    const revision = await createBuilderRevision([{ path: 'index.html', content }]);
+    const bytes = await exportBuilderZip(revision, revision.sha256);
+    expect(parseWorkspaceSourceArchive(bytes, DEFAULT_SANDBOX_LIMITS)).toEqual([{ path: 'index.html', content }]);
   });
 
   it('rejects malformed data and payload checksum changes', async () => {
