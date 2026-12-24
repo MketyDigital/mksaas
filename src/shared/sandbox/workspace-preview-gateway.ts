@@ -139,7 +139,7 @@ export function createWorkspacePreviewGateway(options: {
           request.headers.has('upgrade') || request.headers.has('service-worker') ||
           request.headers.get('sec-fetch-dest') === 'serviceworker' ||
           (request.headers.get('sec-fetch-site') === 'cross-site' &&
-            request.headers.get('sec-fetch-dest') !== 'iframe')) return unavailable();
+            !['iframe', 'document'].includes(request.headers.get('sec-fetch-dest') ?? ''))) return unavailable();
       if (!url.hostname.endsWith('.' + previewDomain)) return unavailable();
       const sessionId = url.hostname.slice(0, -(previewDomain.length + 1));
       if (!SESSION_ID.test(sessionId)) return unavailable();
@@ -169,6 +169,8 @@ export function createWorkspacePreviewGateway(options: {
       const bytes = method === 'HEAD' ? null : await readBody(upstream, signal);
       // Recheck durable state after the provider read. Cancellation or access
       // removal during the read prevents serving bytes to the browser.
+      const currentScope = await bounded(signal, () => dependencies.authenticate(request, sessionId, signal));
+      if (!currentScope || !sameScope(scope, currentScope)) return unavailable();
       const current = await assertLease();
       if (current.provider !== lease.provider || current.providerVersion !== lease.providerVersion ||
           current.port !== lease.port || current.expiresAt !== lease.expiresAt) return unavailable();

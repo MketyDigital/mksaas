@@ -11,7 +11,7 @@ import { prepareWorkspaceSandboxTaskPlan } from './workspace-sandbox-task-plan-s
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
-const MAX_PREVIEW_MS = 240_000;
+const MAX_PREVIEW_MS = 120_000;
 const ticketMs = 30_000;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
@@ -59,7 +59,7 @@ export function createWorkspaceSandboxPreviewStore(database: Database) {
     const now = Number(row.dbNow);
     if (!Number.isSafeInteger(now) || !row.job.leaseUntil || now >= row.job.leaseUntil.getTime()) return null;
     const preview = row.journal.preview === null ? null : previewSchema.parse(row.journal.preview);
-    return { ...row, scope: plan.plan.scope, now, preview, nativeId: allocated.data.nativeId };
+    return { ...row, scope: plan.plan.scope, limits: plan.plan.limits, now, preview, nativeId: allocated.data.nativeId };
   }
 
   function same(a: SandboxScope, b: SandboxScope) {
@@ -95,7 +95,8 @@ export function createWorkspaceSandboxPreviewStore(database: Database) {
             row.journal.providerVersion !== input.providerVersion || input.port !== WORKSPACE_PRIVATE_PREVIEW_PORT ||
             !Number.isSafeInteger(input.expiresAt)) throw new Error('Preview publication unavailable.');
         // Reserve cleanup time before the shared job lease expires.
-        const expiresAt = Math.min(input.expiresAt, row.now + MAX_PREVIEW_MS, row.job.leaseUntil!.getTime() - 30_000);
+        const expiresAt = Math.min(input.expiresAt, row.now + MAX_PREVIEW_MS,
+          row.now + row.limits.idleSeconds * 1000 - 5_000, row.job.leaseUntil!.getTime() - 30_000);
         if (expiresAt <= row.now) throw new Error('Preview lifetime unavailable.');
         await write(tx, input.sessionId, { port: WORKSPACE_PRIVATE_PREVIEW_PORT, expiresAt,
           ticketHash: null, ticketExpiresAt: 0, sessionHash: null });

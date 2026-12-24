@@ -1,6 +1,8 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import type { Database } from '@/shared/db';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
-import { type CpuSandboxAdapter, type SandboxScope } from '@/shared/sandbox/contracts';
+import { type CpuSandboxAdapter, type SandboxScope, type SandboxTaskResult } from '@/shared/sandbox/contracts';
 import {
   createWorkspaceSandboxManager,
   type WorkspaceSandboxAuthorizer,
@@ -18,6 +20,8 @@ import {
   revokeWorkspaceSandboxDispatch,
   WorkspaceSandboxUserBusyError,
 } from './workspace-sandbox-recovery-store';
+
+import { createWorkspaceSandboxPreviewStore } from './workspace-sandbox-preview-store';
 
 const route = 'ai-workspace:workspace-sandbox-task-v1';
 const enabled = () => process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true';
@@ -39,6 +43,7 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
     throw new Error('Workspace sandbox task dependencies are unavailable.');
   }
   const manager = createWorkspaceSandboxManager({ enabled: true, ...dependencies });
+  const previews = createWorkspaceSandboxPreviewStore(database);
 
   const handler: JobHandlerRegistration = async (job, signal, inputs) => {
     if (job.product !== 'ai-workspace' || job.operation !== 'workspace-sandbox-task-v1') {
@@ -51,6 +56,8 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
       return 'unknown';
     }
     if (!prepared) return 'not-dispatched';
+    if (prepared.plan.task === 'preview' && (process.env.MKETY_WORKSPACE_SANDBOX_PREVIEW_ENABLED !== 'true' ||
+        !dependencies.adapter.startPrivatePreview)) return 'not-dispatched';
     const source = inputs.get('source');
     if (!source || source.revision.product !== 'ai-workspace' ||
         source.revision.tenantId !== job.tenantId || source.revision.projectId !== job.projectId ||
@@ -82,9 +89,29 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
       sessionId = opened.sessionId;
       signal.throwIfAborted();
       const startedAt = Date.now();
-      const result = await manager.execute(
-        prepared.plan.scope as SandboxScope, opened.sessionId, prepared.plan.task, signal,
-      );
+      let result: SandboxTaskResult;
+      if (prepared.plan.task === 'preview') {
+        const preview = await manager.startPrivatePreview(prepared.plan.scope, opened.sessionId, signal);
+        const scope = { ...prepared.plan.scope, sessionId: opened.sessionId };
+        const expiresAt = await previews.publish({ ...scope, leaseToken: job.state.token,
+          provider: dependencies.adapter.provider, providerVersion: dependencies.adapter.version, ...preview });
+        // Keep the original queue lease and active-user reservation until close.
+        // A cancelled/revoked lease stops ingress immediately; this bounded poll
+        // then accelerates provider cleanup without extending the lease.
+        while (Date.now() < expiresAt) {
+          signal.throwIfAborted();
+          if (process.env.MKETY_WORKSPACE_SANDBOX_PREVIEW_ENABLED !== 'true') throw new Error('Preview disabled.');
+          await dependencies.authorizer.assertCanExecute(scope, signal);
+          if (!(await previews.findLease(scope))) {
+            if (Date.now() >= expiresAt) break;
+            throw new Error('Preview lease revoked.');
+          }
+          await delay(Math.min(2_000, Math.max(1, expiresAt - Date.now())), undefined, { signal });
+        }
+        result = { status: 'succeeded', output: 'Preview session expired.', outputTruncated: false };
+      } else {
+        result = await manager.execute(prepared.plan.scope, opened.sessionId, prepared.plan.task, signal);
+      }
       await persistWorkspaceSandboxTaskResult(database, {
         jobId: job.id,
         leaseToken: job.state.token,

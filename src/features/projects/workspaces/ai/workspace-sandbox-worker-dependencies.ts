@@ -7,6 +7,8 @@ import type { Database } from '@/shared/db';
 import { projects, tenantMemberships } from '@/shared/db/schema';
 import { MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';
 
+import type { WorkspaceSandboxAuthorizer } from '@/shared/sandbox/workspace-manager';
+
 import type { WorkspaceSandboxTaskWorkerDependencies } from './workspace-sandbox-task-registration';
 
 type Provider = Pick<WorkspaceSandboxTaskWorkerDependencies, 'adapter' | 'expectedPreviewOrigin'>;
@@ -20,7 +22,6 @@ export function createWorkspaceSandboxWorkerDependencies(
   provider: Provider,
 ): WorkspaceSandboxTaskWorkerDependencies {
   const storage = createWorkspaceOriginalStorage(database);
-  const entitlements = createDrizzleEntitlementSource(database);
   return {
     ...provider,
     sourceReader: {
@@ -40,22 +41,28 @@ export function createWorkspaceSandboxWorkerDependencies(
         return storage.content.read(artifact, Math.min(maxBytes, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES), signal);
       },
     },
-    authorizer: {
-      async assertCanExecute(scope, signal) {
-        signal.throwIfAborted();
-        if (scope.product !== 'ai-workspace' || process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED !== 'true') {
-          throw new Error('Workspace execution unavailable.');
-        }
-        const [membership] = await database.select({ projectId: projects.id }).from(projects)
-          .innerJoin(tenantMemberships, eq(tenantMemberships.tenantId, projects.tenantId))
-          .where(and(eq(projects.id, scope.projectId), eq(projects.tenantId, scope.tenantId),
-            eq(tenantMemberships.userId, scope.userId))).limit(1);
-        signal.throwIfAborted();
-        if (!membership || !(await hasEntitlement({
-          tenantId: scope.tenantId, entitlement: 'workspace.ai', now: new Date(),
-        }, entitlements))) throw new Error('Workspace execution unavailable.');
-        signal.throwIfAborted();
-      },
-    },
+    authorizer: createWorkspaceSandboxAuthorizer(database),
+  };
+}
+
+/** Fresh database-scoped authorization for worker and isolated preview host. */
+export function createWorkspaceSandboxAuthorizer(database: Database): WorkspaceSandboxAuthorizer {
+  const entitlements = createDrizzleEntitlementSource(database);
+  return {
+  async assertCanExecute(scope, signal) {
+    signal.throwIfAborted();
+    if (scope.product !== 'ai-workspace' || process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED !== 'true') {
+      throw new Error('Workspace execution unavailable.');
+    }
+    const [membership] = await database.select({ projectId: projects.id }).from(projects)
+      .innerJoin(tenantMemberships, eq(tenantMemberships.tenantId, projects.tenantId))
+      .where(and(eq(projects.id, scope.projectId), eq(projects.tenantId, scope.tenantId),
+        eq(tenantMemberships.userId, scope.userId))).limit(1);
+    signal.throwIfAborted();
+    if (!membership || !(await hasEntitlement({
+      tenantId: scope.tenantId, entitlement: 'workspace.ai', now: new Date(),
+    }, entitlements))) throw new Error('Workspace execution unavailable.');
+    signal.throwIfAborted();
+  },
   };
 }

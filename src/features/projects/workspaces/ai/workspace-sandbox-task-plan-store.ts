@@ -83,7 +83,8 @@ export async function enqueueWorkspaceSandboxTask(
   const prepared = await prepareWorkspaceSandboxTaskPlan(raw);
   await authorize(prepared.plan);
   return database.transaction(async (tx) => {
-    await authorize(prepared.plan);
+    // Never perform outer-connection authorization from inside this transaction.
+    // The worker independently reauthorizes immediately before provider dispatch.
     const jobs = createPostgresJobDelivery(tx, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
     const job = await jobs.submit({ ...prepared.admission, inputs: prepared.inputs });
     await tx.insert(workspaceSandboxTaskPlans).values({
@@ -128,10 +129,12 @@ export async function persistWorkspaceSandboxTaskResult(
   input: { jobId: string; leaseToken: string; requestSha256: string; planSha256: string; result: unknown },
 ) {
   const result = workspaceSandboxTaskResultSchema.parse(input.result);
+  if (new TextEncoder().encode(result.output).byteLength > 65_536) throw new Error('Sandbox result exceeds the output limit.');
   return database.transaction(async (tx) => {
-    const [row] = await tx.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
+    const [row] = await tx.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs, journal: workspaceSandboxRecoveries })
       .from(workspaceSandboxTaskPlans)
       .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxTaskPlans.jobId))
+      .innerJoin(workspaceSandboxRecoveries, eq(workspaceSandboxRecoveries.jobId, sharedJobs.id))
       .where(and(
         eq(sharedJobs.id, input.jobId), eq(sharedJobs.product, 'ai-workspace'),
         eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
@@ -141,10 +144,16 @@ export async function persistWorkspaceSandboxTaskResult(
         gt(sharedJobs.leaseUntil, sql`clock_timestamp()`),
         eq(workspaceSandboxTaskPlans.planSha256, input.planSha256),
         isNull(workspaceSandboxTaskPlans.cancelRequestedAt),
+        eq(workspaceSandboxRecoveries.leaseToken, input.leaseToken),
+        eq(workspaceSandboxRecoveries.planSha256, input.planSha256),
+        isNull(workspaceSandboxRecoveries.revokedAt),
       )).for('update');
     if (!row) throw new Error('Workspace sandbox task result scope mismatch.');
     const prepared = await prepareWorkspaceSandboxTaskPlan(row.stored.plan);
-    if (prepared.planSha256 !== input.planSha256 || prepared.requestSha256 !== input.requestSha256) {
+    if (prepared.planSha256 !== input.planSha256 || prepared.requestSha256 !== input.requestSha256 ||
+        prepared.plan.scope.userId !== row.stored.userId || prepared.plan.scope.userId !== row.journal.activeUserId ||
+        prepared.plan.scope.tenantId !== row.job.tenantId || prepared.plan.scope.projectId !== row.job.projectId ||
+        prepared.admission.idempotencyKey !== row.job.idempotencyKey) {
       throw new Error('Workspace sandbox task result plan mismatch.');
     }
     if (row.stored.result) {

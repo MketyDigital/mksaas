@@ -12,6 +12,10 @@ import {
   readWorkspaceSandboxTaskResult,
   type WorkspaceSandboxTaskPlan,
 } from '@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store';
+import { workspaceSandboxPreviewConfig } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-config';
+import { createWorkspaceSandboxPreviewStore } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-store';
+import { WORKSPACE_PREVIEW_EXCHANGE_PATH } from '@/shared/sandbox/workspace-preview-host';
+import { workspacePreviewSessionHost } from '@/shared/sandbox/workspace-preview-origin';
 import { withRequestDatabase } from '@/shared/db/request';
 import { env } from '@/shared/lib/env';
 import { DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';
@@ -19,7 +23,7 @@ import { DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/s
 export const maxDuration = 30;
 
 type Context = { params: Promise<{ tenant: string; project: string }> };
-const requestSchema = z.strictObject({ operationKey: z.uuid(), revisionId: z.uuid(), task: z.enum(['run', 'build', 'test']) });
+const requestSchema = z.strictObject({ operationKey: z.uuid(), revisionId: z.uuid(), task: z.enum(['run', 'build', 'test', 'preview']) });
 const cancelSchema = z.strictObject({ jobId: z.uuid() });
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 
@@ -79,6 +83,12 @@ export async function GET(request: Request, context: Context) {
       jobId: jobId!, tenantId: scope.tenantId, projectId: scope.projectId, userId: scope.userId,
     });
     if (!result) return json({ error: 'Sandbox task unavailable.' }, 404);
+    if (result.state === 'pending' && workspaceSandboxPreviewConfig()) {
+      const lease = await createWorkspaceSandboxPreviewStore(database).findLease({
+        ...scope, product: 'ai-workspace', sessionId: jobId!,
+      });
+      if (lease) return json({ state: 'preview-ready', expiresAt: lease.expiresAt }, 202);
+    }
     return json(result, result.state === 'pending' || result.state === 'reconcile' || result.state === 'cancelling' ? 202 : 200);
   });
 }
@@ -91,6 +101,7 @@ export async function POST(request: Request, context: Context) {
     if (!scope) return json({ error: 'Sandbox task unavailable.' }, 404);
     const parsed = requestSchema.safeParse(await boundedBody(request));
     if (!parsed.success) return json({ error: 'Invalid sandbox task request.' }, 400);
+    if (parsed.data.task === 'preview' && !workspaceSandboxPreviewConfig()) return json({ error: 'Preview unavailable.' }, 404);
 
     try {
       const revision = await createWorkspaceBuilderStore(database, scope).read(parsed.data.revisionId);
@@ -160,7 +171,6 @@ export async function POST(request: Request, context: Context) {
           currentSource.sha256 !== sourceForPlan.sha256
         ) throw new Error('Pinned builder source is unavailable.');
       };
-      await authorize(plan);
       const task = await enqueueWorkspaceSandboxTask(database, plan, authorize);
       return json(task, 202);
     } catch {
@@ -185,5 +195,27 @@ export async function DELETE(request: Request, context: Context) {
     } catch {
       return json({ error: 'Sandbox cancellation could not be confirmed.' }, 503);
     }
+  });
+}
+
+/** Issue a short-lived code only from the authenticated platform origin. */
+export async function PATCH(request: Request, context: Context) {
+  const origins = workspaceSandboxPreviewConfig();
+  if (!enabled() || !origins) return json({ error: 'Preview unavailable.' }, 404);
+  if (request.headers.get('origin') !== origins.platformOrigin || new URL(request.url).origin !== origins.platformOrigin ||
+      request.headers.get('sec-fetch-site') === 'cross-site') return json({ error: 'Request unavailable.' }, 403);
+  return withRequestDatabase(async (database) => {
+    const scope = await scopeFor(context);
+    if (!scope) return json({ error: 'Preview unavailable.' }, 404);
+    const parsed = cancelSchema.safeParse(await boundedBody(request));
+    if (!parsed.success) return json({ error: 'Invalid preview request.' }, 400);
+    try {
+      const sessionId = parsed.data.jobId;
+      const ticket = await createWorkspaceSandboxPreviewStore(database).issueTicket({
+        ...scope, product: 'ai-workspace', sessionId,
+      });
+      if (!ticket) return json({ error: 'Preview unavailable.' }, 404);
+      return json({ ...ticket, action: workspacePreviewSessionHost(origins, sessionId) + WORKSPACE_PREVIEW_EXCHANGE_PATH });
+    } catch { return json({ error: 'Preview unavailable.' }, 503); }
   });
 }
