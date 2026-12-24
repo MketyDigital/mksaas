@@ -35,19 +35,17 @@ type StudioScope={customerId:string;assistantId:string;campaignId:string;botId:s
 type StudioContent=NonNullable<ReturnType<typeof extractGrowthStudioContent>>;
 function studioContentInsert(db:D1Database,scope:StudioScope,message:any,content:StudioContent,revision:number,at:number,edited=false){
  const chat=String(message.chat.id),messageId=String(message.message_id),sourceBot=content.fileId?scope.botId:null;
- // Preserve every historical ID: existing actions and deliveries may reference any revision.
- // Only the newest Telegram update may replace the payload; upload responses cannot overwrite edits.
+ const identity=[scope.customerId,scope.assistantId,scope.campaignId,chat,messageId];
+ // Keep stable reference IDs and use the current revision at read time.
  return [
  db.prepare(`INSERT OR IGNORE INTO growth_content
  (id,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id,revision,kind,text,entities_json,telegram_file_id,telegram_file_unique_id,created_at,source_bot_id)
  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)`)
- .bind(crypto.randomUUID(),scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,at,sourceBot,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId),
- db.prepare(`UPDATE growth_content SET kind=?,text=?,entities_json=?,telegram_file_id=?,telegram_file_unique_id=?,source_bot_id=?
+ .bind(crypto.randomUUID(),...identity,revision,content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,at,sourceBot,...identity),
+ ...(edited?[db.prepare(`UPDATE growth_content SET kind=?,text=?,entities_json=?,telegram_file_id=?,telegram_file_unique_id=?,source_bot_id=?
  WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?
- AND ? >= (SELECT MAX(revision) FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)
- AND ?=1`).bind(content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,sourceBot,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,edited?1:0),
- db.prepare(`UPDATE growth_content SET revision=? WHERE id=(SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=? ORDER BY revision DESC LIMIT 1) AND revision<? AND ?=1`)
- .bind(revision,scope.customerId,scope.assistantId,scope.campaignId,chat,messageId,revision,edited?1:0)
+ AND ? > (SELECT MAX(revision) FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)`).bind(content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,sourceBot,...identity,revision,...identity),
+ db.prepare(`UPDATE growth_content SET revision=? WHERE id=(SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=? ORDER BY revision DESC LIMIT 1) AND revision<?`).bind(revision,...identity,revision)]:[])
  ];
 }
 const PHOTO_LIMIT=8*1024*1024,VIDEO_LIMIT=20*1024*1024,FORM_LIMIT=VIDEO_LIMIT+64*1024;
