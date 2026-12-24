@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { publishStaticSite } from '@/features/deploy/static-site-actions';
 import { BuilderMonacoEditor } from './BuilderMonacoEditor';
+import { WorkspaceSandboxTaskPanel } from './WorkspaceSandboxTaskPanel';
 import { buildSafeBuilderPreview } from './builder-preview';
 import type { BuilderFile, BuilderRevision } from './builder-revision';
 
@@ -10,7 +11,7 @@ type Revision = { id: string; ordinal: number; sha256: string; manifest: Builder
 type History = { id: string; ordinal: number; sha256: string };
 const initialFiles: BuilderFile[] = [{ path: 'index.html', content: '<!doctype html>\n<html><body><h1>My application</h1></body></html>' }];
 
-export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = false }: { tenantSlug: string; projectSlug: string; canPublish?: boolean }) {
+export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = false, canExecute = false }: { tenantSlug: string; projectSlug: string; canPublish?: boolean; canExecute?: boolean }) {
   const url = `/api/tenants/${encodeURIComponent(tenantSlug)}/projects/${encodeURIComponent(projectSlug)}/ai-studio/builder`;
   const [head, setHead] = useState<Revision | null>(null);
   const [history, setHistory] = useState<History[]>([]);
@@ -98,6 +99,7 @@ export function WorkspaceBuilderPanel({ tenantSlug, projectSlug, canPublish = fa
           <button type="button" className="rounded border px-3 py-2" onClick={() => setPreview(null)}>Close preview</button>
         </> : null}
       </div> : null}
+      {canExecute ? <WorkspaceSandboxTaskPanel endpoint={url.replace(/builder$/, 'sandbox')} revisionId={head && !dirty ? head.id : null} /> : null}
       {head && !dirty && canPublish ? <form action={publishStaticSite} onSubmit={(event) => { if (!window.confirm('Publish this saved revision to the project production site?')) event.preventDefault(); }}>
         <input type="hidden" name="tenantSlug" value={tenantSlug} />
         <input type="hidden" name="projectSlug" value={projectSlug} />

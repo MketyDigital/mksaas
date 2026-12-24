@@ -1,0 +1,56 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+import { WorkspaceSandboxTaskPanel } from './WorkspaceSandboxTaskPanel';
+
+const revisionId = '00000000-0000-4000-8000-000000000001';
+const jobId = '00000000-0000-4000-8000-000000000002';
+const endpoint = '/api/tenants/mkety/projects/fixture/ai-studio/sandbox';
+
+function response(value: unknown) {
+  return { ok: true, json: async () => value } as Response;
+}
+
+describe('WorkspaceSandboxTaskPanel', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('keeps the exact submission identity after ambiguity and shows only confirmed text output', async () => {
+    const fetcher = jest.fn()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(response({ jobId, status: 'queued' }))
+      .mockResolvedValueOnce(response({ state: 'reconcile' }))
+      .mockResolvedValueOnce(response({ state: 'completed', result: {
+        status: 'succeeded', runtimeMs: 5, output: '<script>not markup</script>', outputTruncated: true,
+      } }));
+    global.fetch = fetcher as unknown as typeof fetch;
+    render(<WorkspaceSandboxTaskPanel endpoint={endpoint} revisionId={revisionId} />);
+    fireEvent.click(screen.getByRole('button', { name: /build saved revision/i }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /test saved revision/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry same submission' }));
+    expect(await screen.findByText('Current task: ' + jobId)).toBeInTheDocument();
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ revisionId, task: 'build' });
+    expect(fetcher.mock.calls[0][1].body).toBe(fetcher.mock.calls[1][1].body);
+    fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
+    expect(await screen.findByText(/Awaiting recovery/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Task output')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /run saved revision/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
+    expect(await screen.findByLabelText('Task output')).toHaveTextContent('<script>not markup</script>');
+    expect(screen.getByLabelText('Task output').querySelector('script')).toBeNull();
+    expect(screen.getByText(/Output was truncated/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /run saved revision/i })).toBeEnabled());
+  });
+
+  it('does not start an unsaved revision and permits owner-scoped lookup by task ID', async () => {
+    global.fetch = jest.fn().mockResolvedValue(response({ state: 'failed', result: null })) as unknown as typeof fetch;
+    render(<WorkspaceSandboxTaskPanel endpoint={endpoint} revisionId={null} />);
+    expect(screen.getByRole('button', { name: /build saved revision/i })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Task ID'), { target: { value: jobId } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
+    expect(await screen.findByText('Task failed; no execution result was recorded.')).toBeInTheDocument();
+  });
+});

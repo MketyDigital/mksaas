@@ -1,5 +1,9 @@
 # Current Repository Workstream Status
 
+## 2026-12-24 — P5.01 sandbox execution continuation
+
+P4.02 is DONE for offline implementation. P5.01 remains IN_PROGRESS on draft PR #551: bounded restore and pre-dispatch admission, migration 0085 recovery journal and unique active-user reservation, injected monitored recovery timer, reconciliation of saved results after confirmed revocation, and feature-gated saved-revision execution/log controls are committed. See the [ordered implementation runbook](./superpowers/specs/2026-12-15-shared-systems-implementation-runbook.md). Exact-head CI and new fixtures remain unverified; the configured Azure adapter and authenticated preview lifecycle are outstanding. P5.02/P6.00 remain gated; no staging, provider provisioning, Factsport repository changes or production deployment occurred.
+
 ## 2026-12-22 — combined Enterprise AI, Workspace and Studio
 
 Follow the [ordered ledger](./superpowers/specs/2026-12-15-shared-systems-implementation-runbook.md) on draft PR #551. P3.02 closed offline. P4.01 remains active, 17/27. Workspace saved-page controls, local editor workers and dependency fixes passed all seven CI jobs at 559c399. The subsequent Pages artifact adapter and repeatable Studio CPU smoke require their own exact-commit checks. This is offline work, with no live activation. See the December 22 ledger entries for remaining acceptance.
