@@ -87,15 +87,12 @@ function outputCollector(maxBytes: number) {
       if (retained.length) { chunks.push(retained); size += retained.length; }
     },
     result() {
-      let bytes = Buffer.concat(chunks, size);
-      let output = new TextDecoder().decode(bytes);
-      // Replacement characters cannot cause an over-limit UTF-8 receipt.
-      while (Buffer.byteLength(output) > maxBytes) {
-        bytes = bytes.subarray(0, -1);
-        output = new TextDecoder().decode(bytes);
-        truncated = true;
-      }
-      return { output, outputTruncated: truncated };
+      const decoded = new TextDecoder().decode(Buffer.concat(chunks, size));
+      // Invalid UTF-8 expands to replacement characters. Encode at most once
+      // into a bounded buffer, retaining only complete Unicode code points.
+      const buffer = new Uint8Array(maxBytes);
+      const encoded = new TextEncoder().encodeInto(decoded, buffer);
+      return { output: decoded.slice(0, encoded.read), outputTruncated: truncated || encoded.read < decoded.length };
     },
   };
 }
@@ -106,7 +103,7 @@ function outputCollector(maxBytes: number) {
  */
 export function createAzureSandboxSdkTransport(options: {
   client: AzureSandboxSdkClient;
-  cleanupClient: Pick<AzureSandboxSdkClient, 'sandboxes'>;
+  cleanupClient: { sandboxes: Pick<AzureSandboxSdkClient['sandboxes'], 'delete'> };
   control: AzureSandboxControlEvidence;
   diskImage: string;
   now?: () => number;
@@ -125,6 +122,7 @@ export function createAzureSandboxSdkTransport(options: {
 
   async function session(nativeId: string, args: string[], signal: AbortSignal) {
     assertId(nativeId);
+    signal.throwIfAborted();
     const pending = client.sandboxes.startExecSession(nativeId, {
       command: '/usr/local/bin/node', arguments: [runner, ...args],
       allocateTerminal: false, enableStandardInput: false,
@@ -137,8 +135,8 @@ export function createAzureSandboxSdkTransport(options: {
   }
 
   async function run(nativeId: string, args: string[], maxBytes: number, signal: AbortSignal): Promise<SandboxTaskResult> {
-    const opened = await session(nativeId, args, signal);
     const output = outputCollector(maxBytes);
+    const opened = await session(nativeId, args, signal);
     try {
       for (;;) {
         const event = await call(signal, () => opened.receive());
@@ -216,6 +214,9 @@ export function createAzureSandboxSdkTransport(options: {
       const receipt = receipts.get(nativeId);
       if (!receipt || port !== WORKSPACE_PRIVATE_PREVIEW_PORT || previewSessions.has(nativeId)) throw new Error('Native preview unavailable.');
       await call(signal, () => control.assertPrivatePort(nativeId, port, signal));
+      // The guest runner itself stops after 120 seconds. Keep the published
+      // lease inside that window, including startup and readiness polling.
+      const previewDeadline = Math.min(receipt.deadlineAt, now() + 115_000);
       const opened = await session(nativeId, ['preview'], signal);
       previewSessions.set(nativeId, opened);
       // Drain output without exposing or retaining it. The private health read
@@ -229,12 +230,13 @@ export function createAzureSandboxSdkTransport(options: {
         } catch { /* A later private read fails closed if the service exits. */ }
       })();
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-      while (!deadline.aborted && now() < receipt.deadlineAt) {
+      while (!deadline.aborted && now() < previewDeadline) {
         try {
           const health = await read({ nativeId, port }, '/', 'GET', deadline);
           if (health.status === 200) {
             void health.body?.cancel().catch(() => {});
-            return { nativeId, port, expiresAt: receipt.deadlineAt, privateIngress: true };
+            if (now() >= previewDeadline) throw new Error('Native preview expired.');
+            return { nativeId, port, expiresAt: previewDeadline, privateIngress: true };
           }
         } catch { deadline.throwIfAborted(); }
         await delay(500, undefined, { signal: deadline });

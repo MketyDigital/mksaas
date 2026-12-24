@@ -28,6 +28,8 @@ export function createWorkspaceSandboxWorkerDependencies(
       async resolve(scope, artifactId, signal) {
         signal.throwIfAborted();
         if (scope.product !== 'ai-workspace') throw new Error('Sandbox source unavailable.');
+        await storage.prepare(signal);
+        signal.throwIfAborted();
         const artifact = await storage.content.resolve(scope, artifactId, signal);
         if (artifact.contentType !== 'application/zip' || artifact.byteLength > MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES) {
           throw new Error('Sandbox source unavailable.');

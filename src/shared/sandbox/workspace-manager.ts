@@ -392,6 +392,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       const { adapter: provider, authorizer: canExecute } = requireRuntime();
       if (!provider.startPrivatePreview) throw new Error('Private preview unavailable.');
       await runUntilAborted(signal, () => canExecute.assertCanExecute(scope, signal));
+      signal.throwIfAborted();
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
       assertUsable(session, currentTime());
