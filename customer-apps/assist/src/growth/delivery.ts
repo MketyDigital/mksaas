@@ -156,6 +156,8 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  if(!final||final.status!=="processing"||final.claimed_at!==row.claimed_at||final.verified_bot_id!==row.verified_bot_id||final.private_chat_id!==row.private_chat_id||!eligible(final)){
   await finish(db,row,clock(),"suppressed","recipient_or_campaign_changed");return true;
  }
+ if(final.studio_archived_at!=null){await finish(db,row,clock(),"suppressed","studio_source_unavailable");return true}
+ if(final.kind!==row.kind||final.text!==row.text||final.telegram_file_id!==row.telegram_file_id||final.entities_json!==row.entities_json||final.source_bot_id!==row.source_bot_id){await finish(db,row,clock(),"scheduled","studio_content_changed",null,clock()+60);return true}
  const response=await call(token,payload.method,payload.body),outcome=growthTelegramOutcome(response),done=clock();
  if(outcome==="sent")await finish(db,row,done,"sent",null,response.result?.message_id==null?null:String(response.result.message_id));
  else if(outcome==="retry"){
