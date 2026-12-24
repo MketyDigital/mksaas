@@ -10,6 +10,8 @@ jest.mock('@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store',
   cancelWorkspaceSandboxTask: jest.fn(),
   readWorkspaceSandboxTaskResult: jest.fn(),
 }));
+jest.mock('@/features/projects/workspaces/ai/workspace-sandbox-preview-store', () => ({ createWorkspaceSandboxPreviewStore: jest.fn() }));
+jest.mock('@/features/projects/workspaces/ai/workspace-sandbox-preview-config', () => ({ workspaceSandboxPreviewConfig: jest.fn() }));
 jest.mock('@/shared/db/request', () => ({ withRequestDatabase: (work: (database: unknown) => Promise<Response>) => work({}) }));
 jest.mock('@/shared/lib/env', () => ({ env: { ENABLE_AI_FEATURES: true } }));
 
@@ -21,9 +23,11 @@ import { createWorkspaceBuilderStore } from '@/features/projects/server/workspac
 import { createWorkspaceOriginalStorage } from '@/features/projects/server/workspace-original-storage';
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
 import { cancelWorkspaceSandboxTask, enqueueWorkspaceSandboxTask, readWorkspaceSandboxTaskResult } from '@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store';
+import { createWorkspaceSandboxPreviewStore } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-store';
+import { workspaceSandboxPreviewConfig } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-config';
 import { env } from '@/shared/lib/env';
 
-import { DELETE, GET, POST } from './route';
+import { DELETE, GET, PATCH, POST } from './route';
 
 const access = {
   status: 'ok',
@@ -58,7 +62,7 @@ const storage = {
 function context() {
   return { params: Promise.resolve({ tenant: 'tenant-a', project: 'project-a' }) };
 }
-function request(method: 'GET' | 'POST' | 'DELETE', url = 'https://example.test/api/sandbox', body?: string, extraHeaders: Record<string, string> = {}) {
+function request(method: 'GET' | 'POST' | 'DELETE' | 'PATCH', url = 'https://example.test/api/sandbox', body?: string, extraHeaders: Record<string, string> = {}) {
   return new Request(url, { method, ...(body === undefined ? {} : { body }), headers: extraHeaders });
 }
 function enable() {
@@ -87,6 +91,7 @@ describe('workspace sandbox task API', () => {
     jest.clearAllMocks();
     mutableEnv.ENABLE_AI_FEATURES = true;
     enable();
+    jest.mocked(workspaceSandboxPreviewConfig).mockReturnValue(null);
     jest.mocked(requireProjectAccess).mockResolvedValue(access);
     jest.mocked(hasEntitlement).mockResolvedValue(true);
     builderStore.read.mockResolvedValue(revision);
@@ -178,6 +183,22 @@ describe('workspace sandbox task API', () => {
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toEqual({ state: 'reconcile' });
   });
+  it('issues a scoped preview ticket only from the configured platform origin', async () => {
+    jest.mocked(workspaceSandboxPreviewConfig).mockReturnValue({ previewDomain: 'preview.example.net', platformOrigin: 'https://example.test' });
+    const issueTicket = jest.fn().mockResolvedValue({ code: 'a'.repeat(43), expiresAt: 123 });
+    jest.mocked(createWorkspaceSandboxPreviewStore).mockReturnValue({ issueTicket } as never);
+    const id = '66666666-6666-4666-8666-666666666666';
+    const body = JSON.stringify({ jobId: id });
+    const denied = await PATCH(request('PATCH', undefined, body, { 'content-type': 'application/json', origin: 'https://evil.test' }), context());
+    expect(denied.status).toBe(403);
+    expect(issueTicket).not.toHaveBeenCalled();
+    const result = await PATCH(request('PATCH', undefined, body, { 'content-type': 'application/json', origin: 'https://example.test' }), context());
+    expect(result.status).toBe(200);
+    expect(issueTicket).toHaveBeenCalledWith(expect.objectContaining({ sessionId: id, userId: 'user-1', product: 'ai-workspace' }));
+    await expect(result.json()).resolves.toEqual({ code: 'a'.repeat(43), expiresAt: 123,
+      action: 'https://' + id + '.preview.example.net/.mkety-preview/session' });
+  });
+
   it('requests cancellation only for the authorized owner and reports an unconfirmed stop', async () => {
     jest.mocked(cancelWorkspaceSandboxTask).mockResolvedValue({ state: 'cancelling' });
     const response = await DELETE(request('DELETE', undefined,

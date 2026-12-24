@@ -1,6 +1,6 @@
 import type { SandboxScope } from './contracts';
+import { assertWorkspacePreviewOrigins, workspacePreviewSessionId, WORKSPACE_PREVIEW_EXCHANGE_PATH } from './workspace-preview-origin';
 
-const SESSION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const MAX_BYTES = 8_000_000;
 const MAX_PREVIEW_REQUEST_MS = 10_000;
 const safeTypes = new Set([
@@ -103,16 +103,9 @@ export function createWorkspacePreviewGateway(options: {
   dependencies: WorkspacePreviewGatewayDependencies;
   now?: () => number;
 }) {
-  const { previewDomain, dependencies } = options;
+  const { dependencies } = options;
+  assertWorkspacePreviewOrigins(options);
   const platform = new URL(options.platformOrigin);
-  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(previewDomain) ||
-      platform.protocol !== 'https:' || platform.origin !== options.platformOrigin ||
-      platform.hostname === previewDomain || platform.hostname.endsWith('.' + previewDomain) ||
-      previewDomain.endsWith('.' + platform.hostname)) {
-    throw new Error('Preview requires an isolated HTTPS domain.');
-  }
-  // Deployment must additionally verify distinct registrable domains and no
-  // shared Domain cookies; this suffix check is not a public-suffix validator.
   const now = options.now ?? Date.now;
   const securityHeaders = {
     'Cache-Control': 'private, no-store, max-age=0',
@@ -134,15 +127,14 @@ export function createWorkspacePreviewGateway(options: {
     try {
       const url = new URL(request.url);
       if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-          url.search || url.hash || !canonicalPath(url.pathname) ||
+          url.search || url.hash || url.pathname === WORKSPACE_PREVIEW_EXCHANGE_PATH || !canonicalPath(url.pathname) ||
           (request.method !== 'GET' && request.method !== 'HEAD') ||
           request.headers.has('upgrade') || request.headers.has('service-worker') ||
           request.headers.get('sec-fetch-dest') === 'serviceworker' ||
           (request.headers.get('sec-fetch-site') === 'cross-site' &&
             !['iframe', 'document'].includes(request.headers.get('sec-fetch-dest') ?? ''))) return unavailable();
-      if (!url.hostname.endsWith('.' + previewDomain)) return unavailable();
-      const sessionId = url.hostname.slice(0, -(previewDomain.length + 1));
-      if (!SESSION_ID.test(sessionId)) return unavailable();
+      const sessionId = workspacePreviewSessionId(options, url);
+      if (!sessionId) return unavailable();
       const scope = await bounded(signal, () => dependencies.authenticate(request, sessionId, signal));
       if (!scope || scope.product !== 'ai-workspace') return unavailable();
       const assertLease = async () => {

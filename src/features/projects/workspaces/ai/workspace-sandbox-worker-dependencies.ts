@@ -49,20 +49,20 @@ export function createWorkspaceSandboxWorkerDependencies(
 export function createWorkspaceSandboxAuthorizer(database: Database): WorkspaceSandboxAuthorizer {
   const entitlements = createDrizzleEntitlementSource(database);
   return {
-  async assertCanExecute(scope, signal) {
-    signal.throwIfAborted();
-    if (scope.product !== 'ai-workspace' || process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED !== 'true') {
-      throw new Error('Workspace execution unavailable.');
-    }
-    const [membership] = await database.select({ projectId: projects.id }).from(projects)
-      .innerJoin(tenantMemberships, eq(tenantMemberships.tenantId, projects.tenantId))
-      .where(and(eq(projects.id, scope.projectId), eq(projects.tenantId, scope.tenantId),
-        eq(tenantMemberships.userId, scope.userId))).limit(1);
-    signal.throwIfAborted();
-    if (!membership || !(await hasEntitlement({
-      tenantId: scope.tenantId, entitlement: 'workspace.ai', now: new Date(),
-    }, entitlements))) throw new Error('Workspace execution unavailable.');
-    signal.throwIfAborted();
-  },
+    async assertCanExecute(scope, signal) {
+      signal.throwIfAborted();
+      if (scope.product !== 'ai-workspace' || process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED !== 'true') {
+        throw new Error('Workspace execution unavailable.');
+      }
+      const [membership] = await database.select({ projectId: projects.id }).from(projects)
+        .innerJoin(tenantMemberships, eq(tenantMemberships.tenantId, projects.tenantId))
+        .where(and(eq(projects.id, scope.projectId), eq(projects.tenantId, scope.tenantId),
+          eq(tenantMemberships.userId, scope.userId))).limit(1);
+      signal.throwIfAborted();
+      if (!membership || !(await hasEntitlement({
+        tenantId: scope.tenantId, entitlement: 'workspace.ai', now: new Date(),
+      }, entitlements))) throw new Error('Workspace execution unavailable.');
+      signal.throwIfAborted();
+    },
   };
 }

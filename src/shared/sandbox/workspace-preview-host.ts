@@ -1,8 +1,7 @@
 import type { SandboxScope } from './contracts';
 import { createWorkspacePreviewGateway, type WorkspacePreviewGatewayDependencies } from './workspace-preview-gateway';
-import { assertWorkspacePreviewOrigins, workspacePreviewSessionId, type WorkspacePreviewOrigins } from './workspace-preview-origin';
+import { assertWorkspacePreviewOrigins, WORKSPACE_PREVIEW_EXCHANGE_PATH, workspacePreviewSessionId, type WorkspacePreviewOrigins } from './workspace-preview-origin';
 
-export const WORKSPACE_PREVIEW_EXCHANGE_PATH = '/.mkety-preview/session';
 const cookieName = '__Host-mkety-preview';
 const token = /^[A-Za-z0-9_-]{43}$/;
 
@@ -19,6 +18,16 @@ function extractCookie(request: Request) {
   return values.length === 1 && token.test(values[0]) ? values[0] : null;
 }
 
+function bounded<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('Preview exchange expired.'));
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => { signal.throwIfAborted(); return work(); }).then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 async function readCode(request: Request, signal: AbortSignal): Promise<string | null> {
   if (request.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/x-www-form-urlencoded' ||
       !request.body) return null;
@@ -28,7 +37,7 @@ async function readCode(request: Request, signal: AbortSignal): Promise<string |
   try {
     while (true) {
       signal.throwIfAborted();
-      const { done, value } = await reader.read();
+      const { done, value } = await bounded(signal, () => reader.read());
       if (done) break;
       length += value.byteLength;
       if (length > 128) return null;
@@ -80,12 +89,14 @@ export function createWorkspacePreviewHost(options: WorkspacePreviewOrigins & {
       const code = await readCode(request, signal);
       if (!code) return unavailable();
       signal.throwIfAborted();
-      const receipt = await dependencies.exchange(sessionId, code, signal);
+      const receipt = await bounded(signal, () => dependencies.exchange(sessionId, code, signal));
       if (!receipt || !token.test(receipt.credential)) return unavailable();
-      await dependencies.assertCanPreview(receipt.scope, signal);
-      const lease = await dependencies.findLease(sessionId, receipt.scope, signal);
+      await bounded(signal, () => dependencies.assertCanPreview(receipt.scope, signal));
+      const lease = await bounded(signal, () => dependencies.findLease(sessionId, receipt.scope, signal));
       const seconds = Math.floor((Math.min(receipt.expiresAt, lease?.expiresAt ?? 0) - now()) / 1000);
       if (!lease || lease.sessionId !== sessionId || lease.state !== 'active' ||
+          lease.scope.product !== 'ai-workspace' || lease.scope.tenantId !== receipt.scope.tenantId ||
+          lease.scope.projectId !== receipt.scope.projectId || lease.scope.userId !== receipt.scope.userId ||
           !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 120) return unavailable();
       signal.throwIfAborted();
       return new Response(null, { status: 303, headers: { ...headers, Location: '/',

@@ -4,6 +4,7 @@ import { getWorkspaceMeteredChatOptions } from '@/features/ai-runtime/server/wor
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import { requireProjectAccess } from '@/features/projects/server/access';
 import { AiStudioClient } from '@/features/projects/workspaces/ai/AiStudioClient';
+import { workspaceSandboxPreviewConfig } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-config';
 import { WorkspaceBuilderPanel } from '@/features/projects/workspaces/ai/WorkspaceBuilderPanel';
 import { SavedWorkspaceChats } from '@/features/projects/workspaces/ai/SavedWorkspaceChats';
 import { getProjectWorkspaceByKey } from '@/features/projects/workspaces/registry';
@@ -59,7 +60,7 @@ export default async function AiStudioPage({
           <SavedWorkspaceChats key={access.project.id + ':' + access.session.user.id} tenantSlug={access.tenant.slug} projectSlug={access.project.slug} nativeSearchAvailable={Boolean(getWorkspaceMeteredChatOptions()?.nativeSearch)} projectToolsAvailable={Boolean(getWorkspaceMeteredChatOptions()?.tools)} voiceAvailable={process.env.MKETY_WORKSPACE_VOICE_ENABLED === 'true'} researchAvailable={process.env.MKETY_WORKSPACE_RESEARCH_ENABLED === 'true'} githubAvailable={access.canManage && process.env.MKETY_WORKSPACE_GITHUB_APP_ENABLED === 'true'} pdfAvailable={process.env.MKETY_WORKSPACE_PDF_ENABLED === 'true'} libraryAvailable={process.env.MKETY_WORKSPACE_RESEARCH_LIBRARY_ENABLED === 'true'} originalsAvailable={process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED === 'true'} />
         ) : null}
         {env.ENABLE_AI_FEATURES && canUseAi && process.env.MKETY_WORKSPACE_BUILDER_ENABLED === 'true' ? (
-          <WorkspaceBuilderPanel canExecute={process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true' && process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED === 'true' && process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED === 'true'} canPublish={canPublishStaticSite && process.env.MKETY_WORKSPACE_BUILDER_PUBLISH_ENABLED === 'true'} key={access.project.id + ':' + access.session.user.id} tenantSlug={access.tenant.slug} projectSlug={access.project.slug} />
+          <WorkspaceBuilderPanel previewDomain={workspaceSandboxPreviewConfig()?.previewDomain} canExecute={process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true' && process.env.MKETY_WORKSPACE_SANDBOX_TASK_API_ENABLED === 'true' && process.env.MKETY_WORKSPACE_ORIGINAL_FILES_ENABLED === 'true'} canPublish={canPublishStaticSite && process.env.MKETY_WORKSPACE_BUILDER_PUBLISH_ENABLED === 'true'} key={access.project.id + ':' + access.session.user.id} tenantSlug={access.tenant.slug} projectSlug={access.project.slug} />
         ) : null}
         <AiStudioClient
           canCreateAgents={access.canManage && canUseAi}

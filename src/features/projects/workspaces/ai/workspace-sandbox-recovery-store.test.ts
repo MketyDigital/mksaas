@@ -8,6 +8,7 @@ import type { Database } from '@/shared/db';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
 
+import { createWorkspaceSandboxPreviewStore } from './workspace-sandbox-preview-store';
 import { createWorkspaceSandboxNativeAllocationStore } from './workspace-sandbox-native-allocation';
 import { finalizeRecoveredWorkspaceSandboxTasks, recordWorkspaceSandboxDispatch, recoverWorkspaceSandboxDispatches, revokeWorkspaceSandboxDispatch } from './workspace-sandbox-recovery-store';
 import { cancelWorkspaceSandboxTask, enqueueWorkspaceSandboxTask, loadWorkspaceSandboxTaskPlan, persistWorkspaceSandboxTaskResult, readWorkspaceSandboxTaskResult } from './workspace-sandbox-task-plan-store';
@@ -22,7 +23,7 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
       CREATE TABLE saas_template.users (id text PRIMARY KEY);
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');
       INSERT INTO saas_template.users VALUES ('user-fixture');`);
-    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries', '0086_workspace_sandbox_cancellation', '0087_workspace_sandbox_native_allocation']) {
+    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries', '0086_workspace_sandbox_cancellation', '0087_workspace_sandbox_native_allocation', '0088_workspace_sandbox_preview']) {
       await pg.exec(readFileSync('src/shared/db/migrations/' + file + '.sql', 'utf8'));
     }
     const database = drizzle(pg) as unknown as Database;
@@ -167,6 +168,52 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     const neverRequest = { ...request, sandboxId: neverJob.id };
     await expect(native.beginRevoke(neverRequest)).resolves.toEqual({ state: 'revoked' });
     await expect(native.beginCreate(neverRequest)).rejects.toThrow('create unavailable');
+    await revokeWorkspaceSandboxDispatch(database, {
+      jobId: neverJob.id, tenantId, projectId, leaseToken: neverJob.state.token,
+    }, { ...adapter, revoke: async (candidate) => {
+      if ((await native.beginRevoke(candidate)).state !== 'revoked') throw new Error('Still allocated');
+    } }, signal);
+
+    const previewTask = await enqueueWorkspaceSandboxTask(database, {
+      scope: cancelScope, source, task: 'preview', operationKey: '00000000-0000-4000-8000-000000000013',
+      limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const previewJob = await jobs.claim({ version: 1, jobId: previewTask.jobId });
+    if (!previewJob) throw new Error('Missing preview fixture lease.');
+    const previewInput = { jobId: previewJob.id, tenantId, projectId, leaseToken: previewJob.state.token };
+    await recordWorkspaceSandboxDispatch(database, previewInput, adapter);
+    const previewRequest = { ...request, sandboxId: previewJob.id };
+    await native.beginCreate(previewRequest);
+    await native.recordCreated(previewRequest, 'preview-native');
+    const previews = createWorkspaceSandboxPreviewStore(database);
+    const previewScope = { ...cancelScope, sessionId: previewJob.id };
+    const expiresAt = await previews.publish({ ...previewScope, leaseToken: previewJob.state.token,
+      provider: adapter.provider, providerVersion: adapter.version, port: 3000, expiresAt: Date.now() + 60_000 });
+    await expect(previews.findLease({ ...previewScope, userId: 'wrong-user' })).resolves.toBeNull();
+    const lease = await previews.findLease(previewScope);
+    expect(lease).toMatchObject({ sessionId: previewJob.id, expiresAt, port: 3000 });
+    if (!lease) throw new Error('Missing preview lease.');
+    expect(await previews.resolveIngress(lease)).toEqual({ nativeId: 'preview-native', port: 3000 });
+    const ticket = await previews.issueTicket(previewScope);
+    if (!ticket) throw new Error('Missing preview ticket.');
+    await expect(previews.exchange(neverJob.id, ticket.code)).resolves.toBeNull();
+    const grant = await previews.exchange(previewJob.id, ticket.code);
+    if (!grant) throw new Error('Missing preview exchange receipt.');
+    await expect(previews.exchange(previewJob.id, ticket.code)).resolves.toBeNull();
+    await expect(previews.authenticate(previewJob.id, grant.credential)).resolves.toEqual(cancelScope);
+    const stored = await pg.query('SELECT preview FROM saas_template.workspace_sandbox_recoveries WHERE job_id = $1', [previewJob.id]);
+    expect(JSON.stringify(stored.rows)).not.toContain(grant.credential);
+    expect(JSON.stringify(stored.rows)).not.toContain(ticket.code);
+    await expect(cancelWorkspaceSandboxTask(database, { ...owner, jobId: previewJob.id })).resolves.toEqual({ state: 'cancelling' });
+    await expect(previews.authenticate(previewJob.id, grant.credential)).resolves.toBeNull();
+    await expect(previews.resolveIngress(lease)).resolves.toBeNull();
+    await expect(previews.issueTicket(previewScope)).resolves.toBeNull();
+    await revokeWorkspaceSandboxDispatch(database, previewInput, { ...adapter, revoke: async (candidate) => {
+      const target = await native.beginRevoke(candidate);
+      if (target.state === 'allocated') await native.confirmDeleted(candidate, target.nativeId);
+    } }, signal);
+    const scrubbed = await pg.query('SELECT preview, active_user_id FROM saas_template.workspace_sandbox_recoveries WHERE job_id = $1', [previewJob.id]);
+    expect(scrubbed.rows[0]).toEqual({ preview: null, active_user_id: null });
   } finally {
     await pg.close();
   }

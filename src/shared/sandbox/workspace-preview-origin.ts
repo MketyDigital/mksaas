@@ -1,3 +1,5 @@
+export const WORKSPACE_PREVIEW_EXCHANGE_PATH = '/.mkety-preview/session';
+
 const sessionPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 export interface WorkspacePreviewOrigins {

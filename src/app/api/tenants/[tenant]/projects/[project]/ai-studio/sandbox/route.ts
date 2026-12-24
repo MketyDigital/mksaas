@@ -14,8 +14,7 @@ import {
 } from '@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store';
 import { workspaceSandboxPreviewConfig } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-config';
 import { createWorkspaceSandboxPreviewStore } from '@/features/projects/workspaces/ai/workspace-sandbox-preview-store';
-import { WORKSPACE_PREVIEW_EXCHANGE_PATH } from '@/shared/sandbox/workspace-preview-host';
-import { workspacePreviewSessionHost } from '@/shared/sandbox/workspace-preview-origin';
+import { WORKSPACE_PREVIEW_EXCHANGE_PATH, workspacePreviewSessionHost } from '@/shared/sandbox/workspace-preview-origin';
 import { withRequestDatabase } from '@/shared/db/request';
 import { env } from '@/shared/lib/env';
 import { DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';

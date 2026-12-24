@@ -53,6 +53,26 @@ describe('WorkspaceSandboxTaskPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
     expect(await screen.findByText('Task failed; no execution result was recorded.')).toBeInTheDocument();
   });
+  it('exposes preview only when configured and launches via a POST body, not a URL token', async () => {
+    const action = 'https://' + jobId + '.preview.example.net/.mkety-preview/session';
+    const code = 'a'.repeat(43);
+    const fetcher = jest.fn().mockResolvedValueOnce(response({ jobId, status: 'queued' }))
+      .mockResolvedValueOnce(response({ state: 'preview-ready', expiresAt: Date.now() + 60_000 }))
+      .mockResolvedValueOnce(response({ action, code, expiresAt: Date.now() + 30_000 }));
+    global.fetch = fetcher as unknown as typeof fetch;
+    render(<WorkspaceSandboxTaskPanel endpoint={endpoint} revisionId={revisionId} previewDomain="preview.example.net" />);
+    fireEvent.click(screen.getByRole('button', { name: /preview saved revision/i }));
+    expect(await screen.findByText('Current task: ' + jobId)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Get preview access' }));
+    const launch = await screen.findByRole('button', { name: 'Open private preview in new tab' });
+    const form = launch.closest('form');
+    expect(form).toHaveAttribute('action', action);
+    expect(form).toHaveAttribute('method', 'post');
+    expect(form?.querySelector('input[name="code"]')).toHaveValue(code);
+    expect(action).not.toContain(code);
+  });
+
   it('does not present a cancellation request as a confirmed stop', async () => {
     const fetcher = jest.fn().mockResolvedValueOnce(response({ jobId, status: 'queued' }))
       .mockResolvedValueOnce(response({ state: 'cancelling' }))
