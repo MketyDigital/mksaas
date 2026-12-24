@@ -189,9 +189,9 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
    payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You’re all set.":"This sequence is not available for your account right now."});
   }else if(row.kind==="content"){
-   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)")
+   const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
-   if(!content)throw new Error("content_unavailable");
+   if(!content){const unavailable=await call(deps.token,"sendMessage",{chat_id:chatId,text:"This content is no longer available."});await finish(db,row,claimed,growthTelegramOutcome(unavailable)==="sent"?"sent":"failed");return true}
    const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
    const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
    payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
