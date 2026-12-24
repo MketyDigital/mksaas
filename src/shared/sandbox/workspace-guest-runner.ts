@@ -84,6 +84,7 @@ async function runProcess(command: string, args: string[], root: string, timeout
   const env = {
     PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/workspace', LANG: 'C.UTF-8',
     TMPDIR: '/tmp', PORT: String(WORKSPACE_PRIVATE_PREVIEW_PORT), HOST: '127.0.0.1',
+    NODE_ENV: 'production',
     npm_config_offline: 'true', npm_config_ignore_scripts: 'true',
     npm_config_audit: 'false', npm_config_fund: 'false',
   };

@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { readAzureSandboxPrivateHttp, type AzureSandboxPortTunnel } from './azure-sandbox-private-http';
+import { type AzureSandboxPortTunnel, readAzureSandboxPrivateHttp } from './azure-sandbox-private-http';
 
 function tunnel(raw: string) {
   const writes: string[] = [];
