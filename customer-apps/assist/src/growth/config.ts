@@ -145,9 +145,16 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_archive_requires_pause_and_no_pending_review"},409);
  }
  if(path.length===4&&request.method==="GET"){
-  const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content co WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND (source_chat_id IS NULL OR source_message_id IS NULL OR NOT EXISTS(SELECT 1 FROM growth_content newer WHERE newer.customer_id=co.customer_id AND newer.assistant_id=co.assistant_id AND newer.campaign_id=co.campaign_id AND newer.source_chat_id=co.source_chat_id AND newer.source_message_id=co.source_message_id AND newer.revision>co.revision)) ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
+  const library=await db.prepare(`SELECT * FROM (
+ SELECT co.id,co.kind,co.text,co.source_chat_id,co.source_message_id,co.revision,co.created_at,co.studio_source_time,co.studio_checked_at,co.studio_missing_count,co.studio_archived_at,
+ CASE WHEN co.source_chat_id IS NOT NULL AND co.source_message_id IS NOT NULL THEN (SELECT json_group_array(alias.id) FROM growth_content alias WHERE alias.customer_id=co.customer_id AND alias.assistant_id=co.assistant_id AND alias.campaign_id=co.campaign_id AND alias.source_chat_id=co.source_chat_id AND alias.source_message_id=co.source_message_id AND alias.id<>co.id) ELSE '[]' END AS alias_ids
+ FROM growth_content co WHERE co.customer_id=? AND co.assistant_id=? AND co.campaign_id=? AND co.studio_is_current=1 AND co.studio_archived_at IS NULL ORDER BY co.created_at DESC LIMIT 100)
+ UNION ALL SELECT * FROM (
+ SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at,studio_source_time,studio_checked_at,studio_missing_count,studio_archived_at,'[]' AS alias_ids FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND studio_is_current=1 AND studio_archived_at IS NOT NULL ORDER BY studio_archived_at DESC LIMIT 25)`).bind(...scope,...scope).all<any>();
+  const content={results:(library.results??[]).filter(x=>x.studio_archived_at==null)};
+  const archivedContent=(library.results??[]).filter(x=>x.studio_archived_at!=null);
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
-  return json({campaign:row,content:content.results??[],actions:actions.results??[]});
+  return json({campaign:row,content:content.results??[],archivedContent,actions:actions.results??[]});
  }
  // These controls are portal-only. No additional customer-facing consent or Start prompt.
  if(path[4]==="contacts"&&validId(path[5])&&path.length===7&&path[6]==="refresh-vip"&&request.method==="POST"){
@@ -298,7 +305,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
     AND NOT EXISTS(SELECT 1 FROM growth_start_events busy WHERE busy.customer_id=${table}.customer_id AND busy.assistant_id=${table}.assistant_id AND busy.campaign_id=${table}.campaign_id AND busy.welcome_status='processing')`;
   let statement:D1PreparedStatement;
   if(path[4]==="content"){
-   const co="growth_content",where=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND ${draftGuard(co)}`;
+   const co="growth_content",where=`customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (source_chat_id IS NULL OR source_message_id IS NULL) AND ${draftGuard(co)}`;
    if(request.method==="PATCH"){
     const value=str(body.text,body.kind==="text"?4096:1024);
     if((body.kind==="text"&&!value)||!["text","photo","video"].includes(body.kind)||typeof body.expectedText!=="string")return json({error:"growth_text_required"},400);
@@ -342,7 +349,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(label))return json({error:"growth_reserved_action_label"},400);
   const config:Record<string,unknown>={};
   if(kind==="content"){
-   if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
+   if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
    config.contentId=body.contentId;
    try{const link=normalizeGrowthResourceLink(body.resourceUrl,body.resourceLabel);if(link)config.resourceLink=link;if(body.openResourceDirectly===true){if(!link)throw Error("invalid_growth_resource_link");config.openResourceDirectly=true}}catch{return json({error:"invalid_growth_resource_link"},400)}
   }else if(kind==="menu"){
@@ -354,7 +361,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   }else if(kind==="vip"){
    if(!validId(body.methodId)||!await db.prepare("SELECT id FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,body.methodId).first())return json({error:"growth_vip_method_not_found"},404);
    config.methodId=body.methodId;
-   try{const opts=normalizeGrowthVipOnboarding(body,/^tpl(?:yes|no)_/.test(actionKey)?30:7);if(opts.onboardingContentId&&!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,opts.onboardingContentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);Object.assign(config,opts)}catch{return json({error:"invalid_growth_vip_onboarding"},400)}
+   try{const opts=normalizeGrowthVipOnboarding(body,/^tpl(?:yes|no)_/.test(actionKey)?30:7);if(opts.onboardingContentId&&!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,opts.onboardingContentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);Object.assign(config,opts)}catch{return json({error:"invalid_growth_vip_onboarding"},400)}
   }else if(kind==="sequence"){
    const key=str(body.sequenceKey,48),version=Number(body.sequenceVersion);
    if(!keyPattern.test(key)||!Number.isSafeInteger(version)||version<1||!await db.prepare("SELECT id FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND sequence_key=? AND version=?").bind(...scope,key,version).first())return json({error:"growth_sequence_not_found"},404);
@@ -396,7 +403,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
  if(path[4]==="welcome"&&path.length===5&&request.method==="PATCH"){
   const body=await request.json<any>().catch(()=>null),mode=body?.mode as GrowthMode,keys=body?.actionKeys;
   if(!validId(body?.contentId)||!["reply","callback","deep_link"].includes(mode)||!Array.isArray(keys)||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length)return json({error:"invalid_growth_welcome"},400);
-  const content=await db.prepare("SELECT id,kind,text,telegram_file_id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,body.contentId,row.verified_bot_id??"").first<any>();
+  const content=await db.prepare("SELECT id,kind,text,telegram_file_id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,body.contentId,row.verified_bot_id??"").first<any>();
   if(!content)return json({error:"growth_content_not_found"},404);
   const actions: {key:string;label:string;url?:string}[]=[];
   for(const key of keys){
