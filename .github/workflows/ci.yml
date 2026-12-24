@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      sandbox_offline_probe:
+        description: 'Also verify a local guest image and pinned sandbox SDK candidate (no Azure calls)'
+        type: boolean
+        default: true
   pull_request:
     branches:
       - main
@@ -38,6 +43,11 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify migration metadata
+        run: |
+          pnpm db:check:migrations
+          pnpm exec drizzle-kit check
 
       - name: Run braces nesting-depth regression
         run: pnpm test:braces-depth
@@ -208,3 +218,109 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify isolated component preview
         run: pnpm build-storybook --test
+
+  workspace-guest-image:
+    name: Workspace guest image (offline)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sandbox_offline_probe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Bundle guest runner and resolve immutable test base
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-workspace-sandbox-runner.mjs
+          docker pull node:22-bookworm-slim
+          base="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-bookworm-slim)"
+          [[ "$base" =~ ^(docker.io/library/)?node@sha256:[a-f0-9]{64}$ ]]
+          printf 'Local candidate base: %s\n' "$base"
+          docker build --network none --build-arg "BASE_IMAGE=$base" -t mkety-workspace-guest-ci workers/workspace-sandbox-image
+          docker image inspect --format 'Local image ID: {{.Id}}; user: {{.Config.User}}' mkety-workspace-guest-ci
+      - name: Run synthetic restore build test and HTTP entry inside the guest image
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$(mktemp)"
+          trap 'rm -f "$zip"' EXIT
+          pnpm exec tsx scripts/fixture-workspace-guest-image.ts "$zip"
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 64 mkety-workspace-guest-ci /bin/sh -ec '
+            test "$(id -u)" -ne 0
+            test ! -w /opt/mkety-sandbox/runner.mjs
+            umask 077
+            cat > /workspace/source.zip
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs restore
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs build
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs test
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs run
+            cmp /workspace/source/index.html /workspace/build/index.html
+            if /usr/local/bin/node /opt/mkety-sandbox/runner.mjs restore; then
+              echo "Unexpected repeat restore" >&2
+              exit 1
+            fi
+          ' < "$zip"
+
+  workspace-sdk-candidate:
+    name: Workspace sandbox SDK candidate (offline)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sandbox_offline_probe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Confirm frozen baseline
+        run: pnpm install --frozen-lockfile
+      - name: Resolve exact candidate without committing or invoking the SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mkety-sandbox-sdk-evidence
+          git rev-parse HEAD > /tmp/mkety-sandbox-sdk-evidence/base-sha.txt
+          npm view @azure/containerapps-sandbox@2.0.0-beta.2 version dist.integrity engines license --json > /tmp/mkety-sandbox-sdk-evidence/package-metadata.json
+          pnpm add --save-exact --ignore-scripts --lockfile-only @azure/containerapps-sandbox@2.0.0-beta.2
+          node -e 'if (require("./package.json").dependencies["@azure/containerapps-sandbox"] !== "2.0.0-beta.2") process.exit(1)'
+          git diff -- package.json pnpm-lock.yaml > /tmp/mkety-sandbox-sdk-evidence/dependency.patch
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check installed SDK declarations against the transport boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -f src/shared/sandbox/sdk-candidate-probe.ts' EXIT
+          cat > src/shared/sandbox/sdk-candidate-probe.ts <<'TS'
+          import type { SandboxGroupClient } from '@azure/containerapps-sandbox';
+          import type { AzureSandboxSdkClient } from './azure-sandbox-sdk-transport';
+
+          // Real package declarations, no casts, no instantiation, no Azure credentials.
+          export function verifySdkShape(client: SandboxGroupClient): AzureSandboxSdkClient {
+            return client;
+          }
+          TS
+          pnpm type-check 2>&1 | tee /tmp/mkety-sandbox-sdk-evidence/type-check.txt
+      - name: Audit candidate dependency graph
+        if: ${{ always() && hashFiles('pnpm-lock.yaml') != '' }}
+        run: pnpm audit --audit-level low
+      - name: Upload reviewable candidate evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-sandbox-sdk-candidate-${{ github.sha }}
+          path: /tmp/mkety-sandbox-sdk-evidence/
+          if-no-files-found: error
+          retention-days: 7
