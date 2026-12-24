@@ -75,7 +75,7 @@ async function expandBroadcasts(db:D1Database,now:number){
 }
 async function loadDelivery(db:D1Database,id:string){
  return db.prepare(`SELECT d.*,ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
- g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,s.external_consent_enabled,s.consent_attested_at,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,
+ g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,s.external_consent_enabled,s.consent_attested_at,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,co.studio_archived_at,
  CASE WHEN EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version) THEN 1 ELSE 0 END AS automatic_conversion,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
  WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='pending') OR EXISTS(SELECT 1 FROM growth_vip_applications app WHERE app.customer_id=d.customer_id AND app.assistant_id=d.assistant_id AND app.campaign_id=d.campaign_id AND app.contact_id=d.contact_id AND app.status IN ('capturing','evidence_ready','review')) THEN 'pending' ELSE 'none' END AS verification
@@ -108,6 +108,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  const claimed=await db.prepare("UPDATE growth_deliveries SET status='processing',claimed_at=?,updated_at=? WHERE id=? AND status='scheduled' AND due_at<=? RETURNING claimed_at").bind(at,at,id,at).first<any>();
  if(!claimed)return false;row={...row,...claimed};
  if(await finishIfConverted(db,row,clock()))return true;
+ if(row.studio_archived_at!=null){await finish(db,row,clock(),"suppressed","studio_source_unavailable");return true}
  if(row.kind!=="text"&&row.source_bot_id!==row.verified_bot_id){await finish(db,row,clock(),"failed","media_bot_changed");return true}
  const preflightError=row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)!=="all"&&row.verification==="pending"?"vip_verification_pending":audienceOf(row)==="non_vip"&&row.verification==="granted"?"vip_member_excluded":null;
  if(preflightError){await finish(db,row,clock(),"suppressed",preflightError);return true}
@@ -129,6 +130,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  const fresh=await loadDelivery(db,id);
  if(!fresh||fresh.status!=="processing"||fresh.claimed_at!==claimed.claimed_at||fresh.verified_bot_id!==row.verified_bot_id||fresh.private_chat_id!==row.private_chat_id){await finish(db,row,clock(),"suppressed","campaign_or_delivery_changed");return true}
  row=fresh;
+ if(row.studio_archived_at!=null){await finish(db,row,clock(),"suppressed","studio_source_unavailable");return true}
  if(await finishIfConverted(db,row,clock()))return true;
  if(!eligible(row)){
   const reason=audienceOf(row)!=="all"&&row.verification==="pending"?"vip_verification_pending":row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)==="non_vip"&&(row.vip_membership==="joined"||row.verification==="granted")?"vip_member_excluded":audienceOf(row)==="vip"&&row.vip_membership!=="joined"?"non_vip_member_excluded":"recipient_or_automation_ineligible";
