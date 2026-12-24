@@ -44,6 +44,7 @@
     "@ai-sdk/react": "4.0.203",
     "@aws-sdk/client-s3": "^3.1170.0",
     "@aws-sdk/s3-request-presigner": "^3.1170.0",
+    "@azure/containerapps-sandbox": "2.0.0-beta.2",
     "@azure/functions": "4.17.1",
     "@azure/identity": "4.14.1",
     "@heroicons/react": "^2.2.0",

@@ -1,3 +1,5 @@
+import type { SandboxGroupClient } from '@azure/containerapps-sandbox';
+
 import type { Database } from '@/shared/db';
 import { createAzureSandboxSdkTransport } from '@/shared/sandbox/azure-sandbox-sdk-transport';
 import type { WorkspacePreviewOrigins } from '@/shared/sandbox/workspace-preview-origin';
@@ -30,12 +32,16 @@ export function composeAzureWorkspaceSandboxWorker(
 }
 
 /** Explicit SDK runtime composition, to be used only after the pinned SDK,
- * control evidence and guest image are independently accepted. Recovery remains
+ * control evidence and guest image are independently accepted. The real pinned
+ * SDK is checked at this boundary without constructing a client. Recovery remains
  * registered when task admission is disabled.
  */
 export function composeAzureWorkspaceSandboxSdkRuntime(
   database: Database,
-  options: Parameters<typeof createAzureSandboxSdkTransport>[0],
+  options: Omit<Parameters<typeof createAzureSandboxSdkTransport>[0], 'client' | 'cleanupClient'> & {
+    client: SandboxGroupClient;
+    cleanupClient: { sandboxes: Pick<SandboxGroupClient['sandboxes'], 'delete'> };
+  },
   origins: WorkspacePreviewOrigins,
 ) {
   const { transport, ingress } = createAzureSandboxSdkTransport(options);

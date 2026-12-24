@@ -270,7 +270,7 @@ jobs:
           ' < "$zip"
 
   workspace-sdk-candidate:
-    name: Workspace sandbox SDK candidate (offline)
+    name: Workspace pinned sandbox SDK (offline)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.sandbox_offline_probe }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -287,17 +287,16 @@ jobs:
           cache: pnpm
       - name: Confirm frozen baseline
         run: pnpm install --frozen-lockfile
-      - name: Resolve exact candidate without committing or invoking the SDK
+      - name: Verify pinned SDK manifest and installed lockfile without invoking the SDK
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p /tmp/mkety-sandbox-sdk-evidence
           git rev-parse HEAD > /tmp/mkety-sandbox-sdk-evidence/base-sha.txt
           npm view @azure/containerapps-sandbox@2.0.0-beta.2 version dist.integrity engines license --json > /tmp/mkety-sandbox-sdk-evidence/package-metadata.json
-          pnpm add --save-exact --ignore-scripts --lockfile-only @azure/containerapps-sandbox@2.0.0-beta.2
           node -e 'if (require("./package.json").dependencies["@azure/containerapps-sandbox"] !== "2.0.0-beta.2") process.exit(1)'
-          git diff -- package.json pnpm-lock.yaml > /tmp/mkety-sandbox-sdk-evidence/dependency.patch
-          pnpm install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml
+          cp package.json pnpm-lock.yaml /tmp/mkety-sandbox-sdk-evidence/
       - name: Preserve exact installed SDK declarations for review
         shell: bash
         run: |
