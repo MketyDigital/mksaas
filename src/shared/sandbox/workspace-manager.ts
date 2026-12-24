@@ -82,7 +82,10 @@ async function runUntilAborted<T>(signal: AbortSignal, operation: () => Promise<
   signal.throwIfAborted();
   const aborted = waitForAbort(signal);
   try {
-    return await Promise.race([Promise.resolve().then(operation), aborted.promise]);
+    return await Promise.race([Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return operation();
+    }), aborted.promise]);
   } finally {
     aborted.dispose();
   }
@@ -136,7 +139,7 @@ export interface WorkspaceSandboxSourceReader {
   read(artifact: PrivateArtifact, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer>;
 }
 
- export interface WorkspaceSandboxAuthorizer {
+export interface WorkspaceSandboxAuthorizer {
   /** Resolve project membership and the workspace execution entitlement from trusted server identity. */
   assertCanExecute(scope: SandboxScope, signal: AbortSignal): Promise<void>;
 }
@@ -222,14 +225,14 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
     async open(
       input: Omit<SandboxRequest, 'sandboxId'> & { sandboxId?: string },
       signal: AbortSignal,
-      onProviderCreateStarted?: () => void,
+      onProviderCreateStarted?: () => void | Promise<void>,
     ): Promise<WorkspaceSandboxOpenResult> {
       const { adapter: provider, sourceReader: reader, authorizer: canExecute } = requireRuntime();
       signal.throwIfAborted();
       const sessionId = input.sandboxId ?? crypto.randomUUID().toLowerCase();
       const request: SandboxRequest = { ...input, sandboxId: sessionId };
       assertSandboxRequest(request);
-      await canExecute.assertCanExecute(request.scope, signal);
+      await runUntilAborted(signal, () => canExecute.assertCanExecute(request.scope, signal));
       signal.throwIfAborted();
       if (request.source.contentType !== 'application/zip' || request.source.byteLength > request.limits.maxSourceBytes) {
         throw new Error('Workspace source archive exceeds the restore limit.');
@@ -279,22 +282,39 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
           throw new Error('Workspace source size does not match its pinned revision.');
         }
         signal.throwIfAborted();
-        onProviderCreateStarted?.();
-        const creation = Promise.resolve().then(() => provider.create(request, signal));
+        // A durable dispatch journal may be written here. Never create until it commits.
+        if (onProviderCreateStarted) await runUntilAborted(signal, async () => onProviderCreateStarted());
+        signal.throwIfAborted();
+        const creation = Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return provider.create(request, signal);
+        });
         void creation.then((lateHandle) => {
           if (!signal.aborted) return;
+          // A malformed response must never cause destruction of another session.
+          try {
+            assertSandboxHandle(request, provider, lateHandle);
+          } catch {
+            return;
+          }
           const cleanupSignal = AbortSignal.timeout(SANDBOX_CLEANUP_TIMEOUT_MS);
           void runUntilAborted(cleanupSignal, () => provider.destroy(lateHandle, cleanupSignal)).catch(() => {});
         }, () => {});
         const handle = await runUntilAborted(signal, () => creation);
-        session.handle = handle;
         assertSandboxHandle(request, provider, handle);
+        session.handle = handle;
         assertSandboxActive(handle, currentTime());
         signal.throwIfAborted();
         if (handle.expiresAt > session.lastActivityAt + request.limits.sessionSeconds * 1000) {
           throw new Error('Sandbox session exceeds its configured lifetime.');
         }
-        await provider.restore(handle, new Uint8Array(bytes), request.limits, signal);
+        const restoreSignal = AbortSignal.any([
+          signal, AbortSignal.timeout(Math.max(1, handle.expiresAt - currentTime())),
+        ]);
+        await runUntilAborted(restoreSignal, () =>
+          provider.restore(handle, new Uint8Array(bytes), request.limits, restoreSignal),
+        );
+        restoreSignal.throwIfAborted();
         assertSandboxActive(handle, currentTime());
         signal.throwIfAborted();
         session.state = 'active';
@@ -322,7 +342,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       signal: AbortSignal,
     ): Promise<SandboxTaskResult> {
       const { adapter: provider, authorizer: canExecute } = requireRuntime();
-      await canExecute.assertCanExecute(scope, signal);
+      await runUntilAborted(signal, () => canExecute.assertCanExecute(scope, signal));
       signal.throwIfAborted();
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
@@ -373,7 +393,7 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       signal: AbortSignal,
     ) {
       const { adapter: provider, authorizer: canExecute } = requireRuntime();
-      await canExecute.assertCanExecute(scope, signal);
+      await runUntilAborted(signal, () => canExecute.assertCanExecute(scope, signal));
       const session = ownedSession(scope, sessionId);
       if (session.busy) throw new Error('Sandbox session is busy.');
       if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) {

@@ -226,6 +226,64 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     },
   );
 
+  it('does not dispatch until the asynchronous recovery journal commits', async () => {
+    let commit = () => {};
+    let journalStarted = () => {};
+    const ready = new Promise<void>((resolve) => { journalStarted = resolve; });
+    const journal = new Promise<void>((resolve) => { commit = resolve; });
+    const { manager, input, restored } = await setup(() => 1_000);
+    const opening = manager.open(input, new AbortController().signal, async () => {
+      journalStarted();
+      await journal;
+    });
+    await ready;
+    expect(restored).toEqual([]);
+    commit();
+    const opened = await opening;
+    expect(restored).toHaveLength(1);
+    await manager.close(scope, opened.sessionId);
+  });
+
+  it('does not create a provider resource if journal admission fails', async () => {
+    const create = jest.fn(async (): Promise<SandboxHandle> => { throw new Error('unexpected create'); });
+    const { manager, input } = await setup(() => 1_000, { create });
+    await expect(manager.open(input, new AbortController().signal, async () => {
+      throw new Error('journal unavailable');
+    })).rejects.toThrow('journal unavailable');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('never destroys an untrusted handle returned for another sandbox', async () => {
+    const { manager, input, destroyed } = await setup(() => 1_000, {
+      async create(request) {
+        return {
+          sandboxId: 'other-sandbox', scope: request.scope,
+          provider: 'fixture', providerVersion: 'v1', expiresAt: 601_000,
+        };
+      },
+    });
+    await expect(manager.open(input, new AbortController().signal)).rejects.toThrow('does not belong');
+    expect(destroyed).toEqual([]);
+  });
+
+  it('cancels an unresponsive restore and destroys the verified handle', async () => {
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const { manager, input, destroyed } = await setup(() => 1_000, {
+      async restore() {
+        markStarted();
+        return new Promise<void>(() => {});
+      },
+    });
+    const abort = new AbortController();
+    const opening = manager.open(input, abort.signal);
+    await started;
+    const rejected = expect(opening).rejects.toThrow('restore cancelled');
+    abort.abort(new Error('restore cancelled'));
+    await rejected;
+    expect(destroyed).toHaveLength(1);
+  });
+
   it('bounds provider cleanup and retries a closing session', async () => {
     let destroyCalls = 0;
     const confirmedDestroyed: string[] = [];
