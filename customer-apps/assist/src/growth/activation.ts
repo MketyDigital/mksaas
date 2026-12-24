@@ -42,7 +42,7 @@ export async function handleGrowthActivationApi(request:Request,db:D1Database,se
  // Owner confirms upstream acquisition for this campaign; verified channel and bot checks below remain mandatory.
  if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
  if(!activationConfigReady(row))return json({error:"growth_activation_configuration_incomplete"},409);
- const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,row.welcome_content_id,row.verified_bot_id).first<any>();
+ const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,row.welcome_content_id,row.verified_bot_id).first<any>();
  if(!content)return json({error:"growth_welcome_unavailable"},409);
  try{
   const keys=JSON.parse(row.welcome_action_keys_json||"[]");
