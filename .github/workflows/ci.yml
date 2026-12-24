@@ -51,6 +51,12 @@ jobs:
           sudo apt-get install --no-install-recommends -y ffmpeg
           node --import tsx scripts/studio-cpu-smoke.ts
 
+      - name: Verify isolated Workspace preview and guest runner
+        run: |
+          pnpm exec tsx scripts/smoke-workspace-preview.mjs
+          node scripts/build-workspace-sandbox-runner.mjs
+          pnpm exec tsx scripts/smoke-workspace-guest.ts
+
       - name: Build and load isolated Azure shared-job Functions
         run: |
           node scripts/build-shared-job-functions.mjs

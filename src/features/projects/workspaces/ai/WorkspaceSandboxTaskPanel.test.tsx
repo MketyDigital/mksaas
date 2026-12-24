@@ -69,6 +69,7 @@ describe('WorkspaceSandboxTaskPanel', () => {
     const form = launch.closest('form');
     expect(form).toHaveAttribute('action', action);
     expect(form).toHaveAttribute('method', 'post');
+    expect(form).toHaveAttribute('rel', 'noopener');
     expect(form?.querySelector('input[name="code"]')).toHaveValue(code);
     expect(action).not.toContain(code);
   });

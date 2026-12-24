@@ -83,10 +83,14 @@ export async function GET(request: Request, context: Context) {
     });
     if (!result) return json({ error: 'Sandbox task unavailable.' }, 404);
     if (result.state === 'pending' && workspaceSandboxPreviewConfig()) {
-      const lease = await createWorkspaceSandboxPreviewStore(database).findLease({
-        ...scope, product: 'ai-workspace', sessionId: jobId!,
-      });
-      if (lease) return json({ state: 'preview-ready', expiresAt: lease.expiresAt }, 202);
+      try {
+        const lease = await createWorkspaceSandboxPreviewStore(database).findLease({
+          ...scope, product: 'ai-workspace', sessionId: jobId!,
+        });
+        if (lease) return json({ state: 'preview-ready', expiresAt: lease.expiresAt }, 202);
+      } catch {
+        return json({ error: 'Sandbox status could not be confirmed.' }, 503);
+      }
     }
     return json(result, result.state === 'pending' || result.state === 'reconcile' || result.state === 'cancelling' ? 202 : 200);
   });

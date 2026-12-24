@@ -24,7 +24,7 @@ function parseStatus(raw: unknown): Status {
   const result = value.result as TaskResult;
   if (!['succeeded', 'failed', 'timed-out', 'cancelled'].includes(result.status) ||
       (value.state === 'completed') !== (result.status === 'succeeded') ||
-      typeof result.output !== 'string' || result.output.length > 65_536 ||
+      typeof result.output !== 'string' || new TextEncoder().encode(result.output).byteLength > 65_536 ||
       typeof result.outputTruncated !== 'boolean' || !Number.isSafeInteger(result.runtimeMs) ||
       result.runtimeMs < 0 || result.runtimeMs > 1_800_000) throw new Error('Invalid task result.');
   return { state: value.state, result };
@@ -161,7 +161,11 @@ export function WorkspaceSandboxTaskPanel({ endpoint, revisionId, previewDomain 
     {status?.state === 'preview-ready' && previewDomain ? <div className="space-y-2">
       <p role="status" className="text-sm">Private preview ready. It expires automatically.</p>
       <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={() => void requestPreviewTicket()}>Get preview access</button>
-      {ticket ? <form method="post" action={ticket.action} target="_blank" rel="noopener noreferrer">
+      {ticket ? <form method="post" action={ticket.action} target="_blank" rel="noopener" onSubmit={(event) => {
+        // noreferrer can suppress the Origin header required by the host exchange.
+        // No credentials are present in the referring platform URL.
+        if (ticket.expiresAt <= Date.now()) { event.preventDefault(); setTicket(null); }
+      }}>
         <input type="hidden" name="code" value={ticket.code} />
         <button type="submit" disabled={busy} className="rounded border px-3 py-2">Open private preview in new tab</button>
       </form> : null}

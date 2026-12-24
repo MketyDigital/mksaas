@@ -177,6 +177,17 @@ describe('workspace sandbox task API', () => {
       userId: 'user-1',
     });
   });
+  it('keeps ordinary pending tasks visible with preview enabled', async () => {
+    jest.mocked(workspaceSandboxPreviewConfig).mockReturnValue({ previewDomain: 'preview.example.net', platformOrigin: 'https://example.test' });
+    const findLease = jest.fn().mockResolvedValue(null);
+    jest.mocked(createWorkspaceSandboxPreviewStore).mockReturnValue({ findLease } as never);
+    const id = '66666666-6666-4666-8666-666666666666';
+    const result = await GET(request('GET', 'https://example.test/api/sandbox?jobId=' + id), context());
+    expect(result.status).toBe(202);
+    await expect(result.json()).resolves.toEqual({ state: 'pending' });
+    findLease.mockRejectedValueOnce(new Error('integrity failure'));
+    expect((await GET(request('GET', 'https://example.test/api/sandbox?jobId=' + id), context())).status).toBe(503);
+  });
   it('reports reconciliation distinctly without exposing provisional output', async () => {
     jest.mocked(readWorkspaceSandboxTaskResult).mockResolvedValue({ state: 'reconcile' });
     const response = await GET(request('GET', 'https://example.test/api/sandbox?jobId=66666666-6666-4666-8666-666666666666'), context());

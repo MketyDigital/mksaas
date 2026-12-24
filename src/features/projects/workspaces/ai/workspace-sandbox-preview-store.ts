@@ -47,13 +47,14 @@ export function createWorkspaceSandboxPreviewStore(database: Database) {
         !row.journal.plan || !row.journal.activeUserId) return null;
     const plan = await prepareWorkspaceSandboxTaskPlan(row.plan.plan);
     const journalPlan = await prepareWorkspaceSandboxTaskPlan(row.journal.plan);
-    if (plan.plan.task !== 'preview' || plan.planSha256 !== row.plan.planSha256 ||
+    if (plan.planSha256 !== row.plan.planSha256 ||
         journalPlan.planSha256 !== plan.planSha256 || row.journal.planSha256 !== plan.planSha256 ||
         plan.requestSha256 !== row.job.requestSha256 || plan.admission.idempotencyKey !== row.job.idempotencyKey ||
         plan.plan.scope.userId !== row.plan.userId || plan.plan.scope.userId !== row.journal.activeUserId ||
         plan.plan.scope.tenantId !== row.job.tenantId || plan.plan.scope.projectId !== row.job.projectId) {
       throw new Error('Preview plan integrity mismatch.');
     }
+    if (plan.plan.task !== 'preview') return null;
     const allocated = allocationSchema.safeParse(row.journal.nativeAllocation);
     if (!allocated.success) return null;
     const now = Number(row.dbNow);

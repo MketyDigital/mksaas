@@ -45,6 +45,8 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     await expect(recordWorkspaceSandboxDispatch(database, { ...input,
       leaseToken: '00000000-0000-4000-8000-000000000006' }, adapter)).rejects.toThrow('lease');
     await recordWorkspaceSandboxDispatch(database, input, adapter);
+    // Enabling preview status must never break ordinary leased build status.
+    await expect(createWorkspaceSandboxPreviewStore(database).findLease({ ...scope, sessionId: job.id })).resolves.toBeNull();
     await expect(recordWorkspaceSandboxDispatch(database, input, adapter)).rejects.toThrow('already');
     await expect(recoverWorkspaceSandboxDispatches(database, adapter, signal)).resolves.toEqual({ sandboxRevoked: 0, sandboxHeld: 0 });
     expect(revoke).not.toHaveBeenCalled();

@@ -143,7 +143,7 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
   it('accepts a provider lifetime measured from allocation rather than source-read start', async () => {
     let time = 1_000;
     const { manager, input } = await setup(() => time, {}, {
-      async resolve() { time += 2_000; return input.source; },
+      async resolve(): Promise<PrivateArtifact> { time += 2_000; return input.source; },
     });
     const opened = await manager.open(input, new AbortController().signal);
     expect(opened.expiresAt).toBe(603_000);
