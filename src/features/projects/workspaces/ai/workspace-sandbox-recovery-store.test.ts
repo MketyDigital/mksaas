@@ -29,7 +29,7 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     const scope = { product: 'ai-workspace' as const, tenantId, projectId, userId: 'user-fixture' };
     const source = { revision: { product: scope.product, tenantId, projectId,
       artifactId: '00000000-0000-4000-8000-000000000003', revisionId: '00000000-0000-4000-8000-000000000004' },
-      sha256: 'a'.repeat(64), storage: 'azure-blob', contentType: 'application/zip', byteLength: 1 };
+      sha256: 'a'.repeat(64), storage: 'azure-blob' as const, contentType: 'application/zip' as const, byteLength: 1 };
     const submitted = await enqueueWorkspaceSandboxTask(database, {
       scope, source, task: 'build', operationKey: '00000000-0000-4000-8000-000000000005',
       limits: DEFAULT_SANDBOX_LIMITS,
