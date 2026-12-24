@@ -972,3 +972,10 @@ Test-first commit `b6a1913bb8221af4522fa07bad4747c86cac9688` adds a regression f
 The isolated source harness ran the actual manager at the source-read fix and at the cleanup fix (with only the temporary copy's 15-second timeout shortened to 15 ms). Before the cleanup fix, `node --import tsx source-cancel/check.mts after` reported `destroy: pending`. After the fix, `node --import tsx source-cancel/check.mts cleanup-fixed` reported `destroy: settled` and `cleanup retry: 1 / 2 / sandbox-cleanup`. The focused harness does not replace project Jest, lint or type-check.
 
 Exact-head project CI remains outstanding: the GitHub API-created source/test commits have no main CI workflow run. Keep P5.01 IN_PROGRESS with the existing durable recovery, adapter and user-facing preview gaps open. P5.02/P6.00 remain gated in order; no provider resource, staging, customer execution or production deployment occurred.
+
+
+### P5.01 recovery provider boundary — 2026-12-24
+
+The provider-independent recovery helper validates the recorded sandbox request and provider identity before asking the provider to revoke the sandbox. Recovery requires authoritative revocation, including any creation still in flight, and must never create a sandbox. Cancellation and a 15-second deadline bound the wait. A provider must confirm revocation before the helper returns successfully.
+
+A local TypeScript harness passed identity mismatch, invalid scope, successful revocation and cancellation during an unresponsive revoke. Jest regression cases were added for the same boundaries. The repository CI has not run on the preceding connector commits. This helper is not yet wired to durable session records or a scheduled reaper, and no provider implements it yet. P5.01 remains IN_PROGRESS. P5.02 and P6.00 remain gated in order. No live resource or deployment was created.
