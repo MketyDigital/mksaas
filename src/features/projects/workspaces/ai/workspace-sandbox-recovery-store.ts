@@ -98,7 +98,7 @@ async function revokeRecorded(
   const [confirmed] = await database.update(workspaceSandboxRecoveries)
     .set({ revokedAt: sql`clock_timestamp()`, plan: null, activeUserId: null, preview: null })
     .where(and(pending, or(isNull(workspaceSandboxRecoveries.nativeAllocation),
-      sql`${workspaceSandboxRecoveries.nativeAllocation} = '{"state":"revoked"}'::jsonb`)))
+      sql`${workspaceSandboxRecoveries.nativeAllocation} IN ('{"state":"revoked"}'::jsonb, '{"state":"revoked","neverDispatched":true}'::jsonb)`)))
     .returning({ id: workspaceSandboxRecoveries.jobId });
   if (!confirmed) {
     const [current] = await database.select({ revokedAt: workspaceSandboxRecoveries.revokedAt })
@@ -153,8 +153,9 @@ export async function recoverWorkspaceSandboxDispatches(
   return { sandboxRevoked, sandboxHeld };
 }
 
-/** Finalize only an existing, lease-written result after confirmed permanent
- * revocation. A missing result is NOT a failure receipt and remains held.
+/** Finalize only an existing lease-written result, explicit cancellation, or
+ * an atomic native pre-create seal after confirmed permanent revocation.
+ * Other missing results are NOT failure receipts and remain held.
  * This step never contacts the provider or repeats execution.
  */
 export async function finalizeRecoveredWorkspaceSandboxTasks(
@@ -172,7 +173,8 @@ export async function finalizeRecoveredWorkspaceSandboxTasks(
       isNotNull(workspaceSandboxRecoveries.revokedAt), isNull(workspaceSandboxRecoveries.plan),
       isNull(workspaceSandboxRecoveries.activeUserId),
       or(and(isNotNull(workspaceSandboxTaskPlans.result), isNotNull(workspaceSandboxTaskPlans.completedAt)),
-        and(isNotNull(workspaceSandboxTaskPlans.cancelRequestedAt), isNull(workspaceSandboxTaskPlans.result),
+        and(or(isNotNull(workspaceSandboxTaskPlans.cancelRequestedAt),
+          sql`${workspaceSandboxRecoveries.nativeAllocation} = '{"state":"revoked","neverDispatched":true}'::jsonb`), isNull(workspaceSandboxTaskPlans.result),
           isNull(workspaceSandboxTaskPlans.completedAt)))))
     .orderBy(sql`${workspaceSandboxRecoveries.attemptedAt} NULLS FIRST`, sharedJobs.id).limit(batchSize);
   const jobs = createPostgresJobDelivery(database, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
@@ -194,6 +196,9 @@ export async function finalizeRecoveredWorkspaceSandboxTasks(
       if (stored.cancelRequestedAt) {
         if (stored.result || stored.completedAt) continue;
         outcome = 'failed'; // Owner-visible cancellation, not an execution failure receipt.
+      } else if (journal.nativeAllocation?.state === 'revoked' && journal.nativeAllocation.neverDispatched === true) {
+        if (stored.result || stored.completedAt) continue;
+        outcome = 'failed'; // Proven no native request; no fabricated execution result.
       } else {
         if (!stored.completedAt || !stored.result || stored.completedAt.getTime() > journal.revokedAt.getTime()) continue;
         const result = workspaceSandboxTaskResultSchema.parse(stored.result);

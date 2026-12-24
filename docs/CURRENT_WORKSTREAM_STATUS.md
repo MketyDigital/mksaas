@@ -108,3 +108,5 @@ P3.01: original documents and cumulative tenant storage allowance implemented (0
 2026-12-24: Guest smoke ran successfully (5 grouped checks, exact seven blob hashes; isolated strict type check with local non-frozen toolchain). CI now runs both sandbox smokes and guest bundle; no exact-head workflow result. Scrubbed native deletion receipts idempotent for stale cleanup. No production changes; P5.01 remains open.
 
 2026-12-24: Expanded exact-source guest smoke passed all six grouped checks, including actual valid/invalid JavaScript syntax subprocesses; isolated strict type check passed again. No real provider or full CI acceptance claim.
+
+2026-12-24: P5.01 distinguished definitive pre-create policy failure from ambiguous provider dispatch, with durable no-dispatch seal and recovery finalization. New regression fixtures await full CI; actual provider remains disabled.

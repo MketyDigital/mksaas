@@ -162,9 +162,12 @@ export function createAzureSandboxSdkTransport(options: {
   }
 
   const transport: AzureWorkspaceSandboxTransport = {
-    async create(input, signal) {
+    async create(input, signal, beforeDispatch) {
       assertId(input.jobId);
       await call(signal, () => control.assertCreatePolicy(input, diskImage, signal));
+      // Policy rejection above is definitive non-dispatch; do not mark native
+      // creation ambiguous until the actual request boundary.
+      await beforeDispatch();
       // The ID returned by native create is recorded by the outer allocation
       // fence before polling Running. Never repeat create to obtain the ID.
       signal.throwIfAborted();

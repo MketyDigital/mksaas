@@ -34,7 +34,10 @@ async function setup() {
     noSharedMounts: true, noPublicIngress: true,
   };
   const transport: jest.Mocked<AzureWorkspaceSandboxTransport> = {
-    create: jest.fn().mockResolvedValue({ nativeId: 'native-a' }),
+    create: jest.fn(async (_input, _signal, fence) => {
+      await fence();
+      return { nativeId: 'native-a' };
+    }),
     inspectIsolation: jest.fn().mockResolvedValue(isolation),
     restore: jest.fn().mockResolvedValue(undefined),
     execute: jest.fn().mockResolvedValue({ status: 'succeeded', output: 'built', outputTruncated: false }),
@@ -48,10 +51,10 @@ describe('Azure CPU sandbox adapter (offline transport contract)', () => {
   it('journals before create, restores verified bytes, checks the lease and confirms exact deletion', async () => {
     const { adapter, request, bytes, allocation, transport, signal } = await setup();
     const handle = await adapter.create(request, signal);
-    expect(allocation.beginCreate.mock.invocationCallOrder[0]).toBeLessThan(transport.create.mock.invocationCallOrder[0]);
+    expect(allocation.beginCreate).toHaveBeenCalledTimes(1);
     expect(transport.create).toHaveBeenCalledWith({
       jobId: request.sandboxId, cpuMillicores: 1000, memoryMiB: 2048, idleSeconds: 120, deadlineAt: 601_000,
-    }, signal);
+    }, signal, expect.any(Function));
     expect(allocation.recordCreated.mock.invocationCallOrder[0]).toBeLessThan(transport.inspectIsolation.mock.invocationCallOrder[0]);
     await adapter.restore(handle, bytes, request.limits, signal);
     await expect(adapter.execute(handle, 'build', signal)).resolves.toMatchObject({ status: 'succeeded', output: 'built' });
@@ -82,7 +85,8 @@ describe('Azure CPU sandbox adapter (offline transport contract)', () => {
   it('keeps the late native create ID when cancellation races the response', async () => {
     const { adapter, request, allocation, transport } = await setup();
     const abort = new AbortController();
-    transport.create.mockImplementation(async () => {
+    transport.create.mockImplementation(async (_input, _signal, fence) => {
+      await fence();
       abort.abort(new Error('cancelled'));
       return { nativeId: 'native-a' };
     });
@@ -95,13 +99,23 @@ describe('Azure CPU sandbox adapter (offline transport contract)', () => {
     const { adapter, request, allocation, transport, signal } = await setup();
     allocation.beginCreate.mockRejectedValueOnce(new Error('fenced'));
     await expect(adapter.create(request, signal)).rejects.toThrow('fenced');
-    expect(transport.create).not.toHaveBeenCalled();
-    transport.create.mockRejectedValueOnce(new Error('lost response'));
+    expect(allocation.recordCreated).not.toHaveBeenCalled();
+    transport.create.mockImplementationOnce(async (_input, _signal, fence) => { await fence(); throw new Error('lost response'); });
     await expect(adapter.create(request, signal)).rejects.toThrow('lost response');
-    expect(transport.create).toHaveBeenCalledTimes(1);
+    expect(transport.create).toHaveBeenCalledTimes(2);
     allocation.beginRevoke.mockRejectedValueOnce(new Error('ambiguous'));
     await expect(adapter.revoke(request, signal)).rejects.toThrow('ambiguous');
     expect(transport.deletePermanently).not.toHaveBeenCalled();
+  });
+
+  it('does not open the native fence if preflight rejects', async () => {
+    const { adapter, request, allocation, transport, signal } = await setup();
+    transport.create.mockRejectedValueOnce(new Error('unreviewed policy'));
+    await expect(adapter.create(request, signal)).rejects.toThrow('unreviewed policy');
+    expect(allocation.beginCreate).not.toHaveBeenCalled();
+    expect(allocation.recordCreated).not.toHaveBeenCalled();
+    transport.create.mockResolvedValueOnce({ nativeId: 'native-a' });
+    await expect(adapter.create(request, signal)).rejects.toThrow('fence was not committed');
   });
 
   it('rejects tampered source, foreign handles and a lease revoked before execution', async () => {

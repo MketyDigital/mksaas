@@ -28,10 +28,12 @@ export interface AzureWorkspaceAllocationStore {
  * reflect actual provider/group configuration rather than requested settings.
  */
 export interface AzureWorkspaceSandboxTransport {
+  /** Complete read-only policy checks first, then await beforeDispatch once
+   * immediately before the single native create request. Never create without it. */
   create(input: {
     jobId: string; cpuMillicores: number; memoryMiB: number;
     idleSeconds: number; deadlineAt: number;
-  }, signal: AbortSignal): Promise<{ nativeId: string }>;
+  }, signal: AbortSignal, beforeDispatch: () => Promise<void>): Promise<{ nativeId: string }>;
   inspectIsolation(nativeId: string, signal: AbortSignal): Promise<{
     nativeId: string; cpuMillicores: number; memoryMiB: number;
     idleSeconds: number; deadlineAt: number; approvedImage: boolean;
@@ -118,12 +120,17 @@ export function createAzureWorkspaceSandboxAdapter(options: {
       const at = now();
       if (!Number.isSafeInteger(at) || at < 0) throw new Error('Azure sandbox clock invalid.');
       const deadlineAt = at + pinned.limits.sessionSeconds * 1000;
-      await allocation.beginCreate(pinned);
-      signal.throwIfAborted();
+      let fenced = false;
       const created = await transport.create({
         jobId: pinned.sandboxId, cpuMillicores: pinned.limits.cpuMillicores,
         memoryMiB: pinned.limits.memoryMiB, idleSeconds: pinned.limits.idleSeconds, deadlineAt,
-      }, signal);
+      }, signal, async () => {
+        if (fenced) throw new Error('Azure sandbox create fence repeated.');
+        signal.throwIfAborted();
+        await allocation.beginCreate(pinned);
+        fenced = true;
+      });
+      if (!fenced) throw new Error('Azure sandbox create fence was not committed.');
       // Never retry a native create after an ambiguous response. Record the ID
       // before checking cancellation so durable recovery can delete late creates.
       await allocation.recordCreated(pinned, created.nativeId);

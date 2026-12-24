@@ -12,7 +12,7 @@ const allocationSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('creating') }),
   z.strictObject({ state: z.literal('allocated'), nativeId }),
   z.strictObject({ state: z.literal('revoking'), nativeId }),
-  z.strictObject({ state: z.literal('revoked') }),
+  z.strictObject({ state: z.literal('revoked'), neverDispatched: z.literal(true).optional() }),
 ]);
 
 type Identity = { provider: string; version: string };
@@ -109,9 +109,10 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
       return database.transaction(async (tx) => {
         const { allocation } = await locked(tx, request, true);
         if (allocation === null) {
-          await write(tx, request, { state: 'revoked' });
+          await write(tx, request, { state: 'revoked', neverDispatched: true });
           return { state: 'revoked' as const };
         }
+        if (allocation.state === 'revoked') return { state: 'revoked' as const };
         if (allocation.state === 'creating') throw new Error('Native sandbox allocation remains ambiguous.');
         if (allocation.state === 'allocated') {
           const revoking = { state: 'revoking' as const, nativeId: allocation.nativeId };

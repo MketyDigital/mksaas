@@ -37,17 +37,24 @@ function fixture() {
 describe('Azure sandbox SDK-facing structural boundary', () => {
   it('does not create if trusted policy rejects and never repeats a lost create response', async () => {
     const { transport, sandboxes, control, input, signal } = fixture();
+    const fence = jest.fn().mockResolvedValue(undefined);
     control.assertCreatePolicy.mockRejectedValueOnce(new Error('unreviewed'));
-    await expect(transport.create(input, signal)).rejects.toThrow('unreviewed');
+    await expect(transport.create(input, signal, fence)).rejects.toThrow('unreviewed');
+    expect(sandboxes.create).not.toHaveBeenCalled();
+    expect(fence).not.toHaveBeenCalled();
+    fence.mockRejectedValueOnce(new Error('fenced'));
+    await expect(transport.create(input, signal, fence)).rejects.toThrow('fenced');
     expect(sandboxes.create).not.toHaveBeenCalled();
     sandboxes.create.mockRejectedValueOnce(new Error('lost'));
-    await expect(transport.create(input, signal)).rejects.toThrow('lost');
+    await expect(transport.create(input, signal, fence)).rejects.toThrow('lost');
     expect(sandboxes.create).toHaveBeenCalledTimes(1);
+    expect(fence.mock.invocationCallOrder[1]).toBeLessThan(sandboxes.create.mock.invocationCallOrder[0]);
   });
 
   it('uses exact private image and fixed restore/execute commands, with bounded Unicode logs', async () => {
     const { transport, sandboxes, input, signal, exit } = fixture();
-    await expect(transport.create(input, signal)).resolves.toEqual({ nativeId: 'native-a' });
+    const fence = jest.fn().mockResolvedValue(undefined);
+    await expect(transport.create(input, signal, fence)).resolves.toEqual({ nativeId: 'native-a' });
     expect(sandboxes.create).toHaveBeenCalledWith({
       sourcesRef: { diskImage: { name: 'reviewed-image', isPublic: false } },
       resources: { cpu: '1000m', memory: '2048Mi' }, labels: { 'mkety-job': 'job-a' },

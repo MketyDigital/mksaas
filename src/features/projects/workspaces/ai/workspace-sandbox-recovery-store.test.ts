@@ -183,6 +183,12 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
       if ((await native.beginRevoke(candidate)).state !== 'revoked') throw new Error('Still allocated');
     } }, signal);
 
+    await jobs.settle(neverJob.id, neverJob.state.token, 'unknown');
+    const sealed = await pg.query('SELECT native_allocation FROM saas_template.workspace_sandbox_recoveries WHERE job_id = $1', [neverJob.id]);
+    expect(sealed.rows[0]).toEqual({ native_allocation: { state: 'revoked', neverDispatched: true } });
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 2 });
+    await expect(readWorkspaceSandboxTaskResult(database, { ...owner, jobId: neverJob.id })).resolves.toEqual({ state: 'failed', result: null, completedAt: null });
+
     const previewTask = await enqueueWorkspaceSandboxTask(database, {
       scope: cancelScope, source, task: 'preview', operationKey: '00000000-0000-4000-8000-000000000013',
       limits: DEFAULT_SANDBOX_LIMITS,
