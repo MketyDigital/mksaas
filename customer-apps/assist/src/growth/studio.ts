@@ -68,7 +68,7 @@ const alreadyDeleted=(r:Awaited<ReturnType<TelegramRead>>)=>!r.ok&&!r.transportU
 export async function reconcileGrowthStudio(db:D1Database,deps:StudioReconcileDeps):Promise<void>{
  const at=(deps.now??(()=>Math.floor(Date.now()/1000)))(),limit=4;
  const due=await db.prepare(`SELECT co.id,co.customer_id,co.assistant_id,co.campaign_id,co.source_chat_id,co.source_message_id,
- co.studio_source_time,co.studio_source_update_id,co.studio_missing_count,co.studio_probe_message_id,s.verified_bot_id
+ co.studio_source_time,co.studio_source_update_id,co.studio_missing_count,co.studio_checked_bot_id,co.studio_probe_message_id,s.verified_bot_id
  FROM growth_content co
  JOIN growth_campaigns g ON g.customer_id=co.customer_id AND g.assistant_id=co.assistant_id AND g.id=co.campaign_id AND g.studio_chat_id=co.source_chat_id AND g.status IN ('draft','paused','active')
  JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id AND s.verified_at IS NOT NULL
@@ -104,6 +104,15 @@ export async function reconcileGrowthStudio(db:D1Database,deps:StudioReconcileDe
    approved.set(cacheKey,token);
   }
   if(!token)continue;
+  // Revalidate configuration just before the network operation, after asynchronous preflight.
+  const current=await db.prepare(`SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id
+   JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
+   JOIN growth_assistant_policies p ON p.customer_id=g.customer_id AND p.assistant_id=g.assistant_id AND p.enabled=1
+   JOIN feature_policy fp ON fp.customer_id=g.customer_id AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
+   JOIN customers c ON c.id=g.customer_id AND c.status='active' JOIN assistants a ON a.customer_id=g.customer_id AND a.id=g.assistant_id AND a.status='active'
+   WHERE g.customer_id=? AND g.assistant_id=? AND g.id=? AND g.studio_chat_id=? AND s.verified_bot_id=? AND s.verified_at IS NOT NULL AND g.status IN ('draft','paused','active')
+   AND NOT EXISTS(SELECT 1 FROM growth_campaigns other WHERE other.general_chat_id=g.studio_chat_id OR other.vip_chat_id=g.studio_chat_id)`).bind(row.customer_id,row.assistant_id,row.campaign_id,chat,row.verified_bot_id).first();
+  if(!current)continue;
   // Retry cleanup, never send a new marker while a known marker remains.
   if(row.studio_probe_message_id){
    const removed=await deps.read(token,"deleteMessage",{chat_id:chat,message_id:row.studio_probe_message_id});
@@ -111,33 +120,38 @@ export async function reconcileGrowthStudio(db:D1Database,deps:StudioReconcileDe
    else break;
    continue;
   }
-  const probe=await deps.read(token,"sendMessage",{chat_id:chat,text:STUDIO_PROBE_PREFIX+messageId+"]",disable_notification:true,reply_parameters:{message_id:messageId,allow_sending_without_reply:false}});
+  const marker=STUDIO_PROBE_PREFIX+messageId+"]";
+  const probe=await deps.read(token,"sendMessage",{chat_id:chat,text:marker,disable_notification:true,reply_parameters:{message_id:messageId,allow_sending_without_reply:false}});
   if(probe.ok){
    const sent=probe.result,probeId=Number(sent?.message_id);
-   if(String(sent?.chat?.id)!==chat||!Number.isSafeInteger(probeId)||probeId<=0||probeId===messageId)break;
+   if(String(sent?.chat?.id)!==chat||sent?.chat?.type!=="channel"||sent?.text!==marker||!Number.isSafeInteger(probeId)||probeId<=0||probeId===messageId)break;
    // Persist the exact temporary ID before cleanup; the source post is never deleted.
    await db.prepare(`UPDATE growth_content SET studio_probe_message_id=? WHERE id=? AND ${scopeSql}`).bind(probeId,row.id,...identity).run();
    const removed=await deps.read(token,"deleteMessage",{chat_id:chat,message_id:probeId});
    if(!removed.ok&&!alreadyDeleted(removed))break;
    await db.prepare(`UPDATE growth_content SET studio_probe_message_id=NULL WHERE id=? AND ${scopeSql} AND studio_probe_message_id=?`).bind(row.id,...identity,probeId).run();
    const original=sent.reply_to_message;
-   if(String(original?.chat?.id)!==chat||Number(original?.message_id)!==messageId)continue; // never infer existence from an unthreaded send
+   if(String(original?.chat?.id)!==chat||Number(original?.message_id)!==messageId){
+    // If this channel does not support replies, stop issuing additional markers this tick.
+    await db.prepare(`UPDATE growth_content SET studio_next_check_at=? WHERE id=? AND ${scopeSql} AND ${versionSql}`).bind(at+7*STUDIO_DAY,row.id,...identity,...version).run();
+    break;
+   }
    const payload=extractGrowthStudioContent(original),sourceTime=Number(original.edit_date??original.date??0);
    if(payload&&Number.isSafeInteger(sourceTime)&&sourceTime>0&&sourceTime>=Number(row.studio_source_time)){
-    await db.prepare(`UPDATE growth_content SET kind=?,text=?,entities_json=?,telegram_file_id=?,telegram_file_unique_id=?,source_bot_id=?,studio_source_time=?,studio_checked_at=?,studio_next_check_at=?,studio_missing_count=0
-    WHERE ${scopeSql} AND ${versionSql}`).bind(payload.kind,payload.text,JSON.stringify(payload.entities),payload.fileId,payload.uniqueId,payload.fileId?String(row.verified_bot_id):null,sourceTime,at,at+7*STUDIO_DAY,...identity,...version).run();
-   }else await db.prepare(`UPDATE growth_content SET studio_checked_at=?,studio_next_check_at=?,studio_missing_count=0 WHERE ${scopeSql} AND ${versionSql}`).bind(at,at+7*STUDIO_DAY,...identity,...version).run();
+    await db.prepare(`UPDATE growth_content SET kind=?,text=?,entities_json=?,telegram_file_id=?,telegram_file_unique_id=?,source_bot_id=?,studio_source_time=?,studio_checked_at=?,studio_checked_bot_id=?,studio_next_check_at=?,studio_missing_count=0
+    WHERE ${scopeSql} AND ${versionSql}`).bind(payload.kind,payload.text,JSON.stringify(payload.entities),payload.fileId,payload.uniqueId,payload.fileId?String(row.verified_bot_id):null,sourceTime,at,String(row.verified_bot_id),at+7*STUDIO_DAY,...identity,...version).run();
+   }else await db.prepare(`UPDATE growth_content SET studio_checked_at=?,studio_checked_bot_id=?,studio_next_check_at=?,studio_missing_count=0 WHERE ${scopeSql} AND ${versionSql}`).bind(at,String(row.verified_bot_id),at+7*STUDIO_DAY,...identity,...version).run();
    continue;
   }
   if(probe.transportUnknown||probe.error_code===429)break;
   if(!definiteMissing(probe))continue;
   // Require proof that reply probes work in this same scope. A changed bot,
   // protected/unsupported channel, or generic API failure cannot archive content.
-  const anchor=await db.prepare(`SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id<>? AND studio_is_current=1 AND studio_archived_at IS NULL AND studio_checked_at>=? LIMIT 1`).bind(...identity,at-14*STUDIO_DAY).first();
+  const anchor=await db.prepare(`SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id<>? AND studio_is_current=1 AND studio_archived_at IS NULL AND studio_checked_at>=? AND studio_checked_bot_id=? LIMIT 1`).bind(...identity,at-14*STUDIO_DAY,String(row.verified_bot_id)).first();
   if(!anchor)continue;
-  const misses=Number(row.studio_missing_count)+1;
-  await db.prepare(`UPDATE growth_content SET studio_missing_count=?,studio_next_check_at=?,studio_archived_at=CASE WHEN ?>=2 THEN ? ELSE NULL END
-   WHERE ${scopeSql} AND ${versionSql}`).bind(misses,at+6*STUDIO_HOUR,misses,at,...identity,...version).run();
+  const misses=String(row.studio_checked_bot_id??'')===String(row.verified_bot_id)?Number(row.studio_missing_count)+1:1;
+  await db.prepare(`UPDATE growth_content SET studio_missing_count=?,studio_checked_at=NULL,studio_checked_bot_id=?,studio_next_check_at=?,studio_archived_at=CASE WHEN ?>=2 THEN ? ELSE NULL END
+   WHERE ${scopeSql} AND ${versionSql}`).bind(misses,String(row.verified_bot_id),at+6*STUDIO_HOUR,misses,at,...identity,...version).run();
  }
 }
 
