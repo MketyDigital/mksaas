@@ -603,6 +603,13 @@
       "when": 1798050000001,
       "tag": "0085_workspace_sandbox_recoveries",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798050000002,
+      "tag": "0086_workspace_sandbox_cancellation",
+      "breakpoints": true
     }
   ]
 }

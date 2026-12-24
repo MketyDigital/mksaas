@@ -7,6 +7,7 @@ import { createWorkspaceBuilderStore } from '@/features/projects/server/workspac
 import { createWorkspaceOriginalStorage } from '@/features/projects/server/workspace-original-storage';
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
 import {
+  cancelWorkspaceSandboxTask,
   enqueueWorkspaceSandboxTask,
   readWorkspaceSandboxTaskResult,
   type WorkspaceSandboxTaskPlan,
@@ -19,6 +20,7 @@ export const maxDuration = 30;
 
 type Context = { params: Promise<{ tenant: string; project: string }> };
 const requestSchema = z.strictObject({ operationKey: z.uuid(), revisionId: z.uuid(), task: z.enum(['run', 'build', 'test']) });
+const cancelSchema = z.strictObject({ jobId: z.uuid() });
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 
 function json(value: unknown, status = 200) {
@@ -77,7 +79,7 @@ export async function GET(request: Request, context: Context) {
       jobId: jobId!, tenantId: scope.tenantId, projectId: scope.projectId, userId: scope.userId,
     });
     if (!result) return json({ error: 'Sandbox task unavailable.' }, 404);
-    return json(result, result.state === 'pending' || result.state === 'reconcile' ? 202 : 200);
+    return json(result, result.state === 'pending' || result.state === 'reconcile' || result.state === 'cancelling' ? 202 : 200);
   });
 }
 
@@ -122,7 +124,7 @@ export async function POST(request: Request, context: Context) {
           source.byteLength !== zip.byteLength || source.sha256 !== archiveSha256) {
         throw new Error('Stored builder source does not match its exported revision.');
       }
-      const sourceForPlan = {
+      const sourceForPlan: WorkspaceSandboxTaskPlan['source'] = {
         revision: {
           product: 'ai-workspace' as const,
           tenantId: source.revision.tenantId,
@@ -133,7 +135,7 @@ export async function POST(request: Request, context: Context) {
         storage: source.storage,
         sha256: source.sha256,
         byteLength: source.byteLength,
-        contentType: source.contentType,
+        contentType: 'application/zip',
       };
       const plan: WorkspaceSandboxTaskPlan = {
         scope: { product: 'ai-workspace', ...scope },
@@ -163,6 +165,25 @@ export async function POST(request: Request, context: Context) {
       return json(task, 202);
     } catch {
       return json({ error: 'Sandbox task could not be queued.' }, 503);
+    }
+  });
+}
+
+/** Cancellation is an owner-scoped request, never a browser-side provider call. */
+export async function DELETE(request: Request, context: Context) {
+  if (!enabled()) return json({ error: 'Sandbox tasks unavailable.' }, 404);
+  if (request.headers.get('sec-fetch-site') === 'cross-site') return json({ error: 'Request unavailable.' }, 403);
+  return withRequestDatabase(async (database) => {
+    const scope = await scopeFor(context);
+    if (!scope) return json({ error: 'Sandbox task unavailable.' }, 404);
+    const parsed = cancelSchema.safeParse(await boundedBody(request));
+    if (!parsed.success) return json({ error: 'Invalid sandbox cancellation request.' }, 400);
+    try {
+      const result = await cancelWorkspaceSandboxTask(database, { ...scope, jobId: parsed.data.jobId });
+      if (!result) return json({ error: 'Sandbox task unavailable.' }, 404);
+      return json(result, result.state === 'cancelling' || result.state === 'reconcile' || result.state === 'pending' ? 202 : 200);
+    } catch {
+      return json({ error: 'Sandbox cancellation could not be confirmed.' }, 503);
     }
   });
 }

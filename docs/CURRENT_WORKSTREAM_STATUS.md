@@ -2,6 +2,8 @@
 
 ## 2026-12-24 — P5.01 sandbox execution continuation
 
+Follow-up: trusted worker source/entitlement composition, SHA-256 binding, and migration 0086 durable owner-scoped cancellation are committed. Cancellation of dispatched work remains pending until permanent revocation is confirmed. Native provider identity/revocation mapping and authenticated preview remain open.
+
 P4.02 is DONE for offline implementation. P5.01 remains IN_PROGRESS on draft PR #551: bounded restore and pre-dispatch admission, migration 0085 recovery journal and unique active-user reservation, injected monitored recovery timer, reconciliation of saved results after confirmed revocation, and feature-gated saved-revision execution/log controls are committed. See the [ordered implementation runbook](./superpowers/specs/2026-12-15-shared-systems-implementation-runbook.md). Exact-head CI and new fixtures remain unverified; the configured Azure adapter and authenticated preview lifecycle are outstanding. P5.02/P6.00 remain gated; no staging, provider provisioning, Factsport repository changes or production deployment occurred.
 
 ## 2026-12-22 — combined Enterprise AI, Workspace and Studio

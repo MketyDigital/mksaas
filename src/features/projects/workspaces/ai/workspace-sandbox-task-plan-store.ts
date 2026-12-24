@@ -3,10 +3,10 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
-import { sharedJobs, workspaceSandboxTaskPlans } from '@/shared/db/schema';
+import { sharedJobs, workspaceSandboxRecoveries, workspaceSandboxTaskPlans } from '@/shared/db/schema';
 import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
-import { assertSandboxRequest, DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';
+import { assertSandboxRequest, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -140,6 +140,7 @@ export async function persistWorkspaceSandboxTaskResult(
         sql`${sharedJobs.state}->>'token' = ${input.leaseToken}`,
         gt(sharedJobs.leaseUntil, sql`clock_timestamp()`),
         eq(workspaceSandboxTaskPlans.planSha256, input.planSha256),
+        isNull(workspaceSandboxTaskPlans.cancelRequestedAt),
       )).for('update');
     if (!row) throw new Error('Workspace sandbox task result scope mismatch.');
     const prepared = await prepareWorkspaceSandboxTaskPlan(row.stored.plan);
@@ -183,6 +184,11 @@ export async function readWorkspaceSandboxTaskResult(
     throw new Error('Workspace sandbox task result integrity mismatch.');
   }
   const state = row.job.state.status;
+  if (row.stored.cancelRequestedAt) {
+    if (row.stored.result || state === 'completed') throw new Error('Sandbox cancellation conflicts with its result.');
+    if (state === 'failed') return { state: 'cancelled' as const };
+    return { state: 'cancelling' as const };
+  }
   if (state === 'reconcile') return { state: 'reconcile' as const };
   if (state !== 'completed' && state !== 'failed') return { state: 'pending' as const };
   if (!row.stored.result && !row.stored.completedAt && state === 'failed') {
@@ -197,4 +203,60 @@ export async function readWorkspaceSandboxTaskResult(
     throw new Error('Workspace sandbox task result disagrees with its job state.');
   }
   return { state, result, completedAt: row.stored.completedAt };
+}
+
+type CancellationStatus = { state: 'cancelled' | 'cancelling' | 'pending' | 'reconcile' | 'completed' | 'failed' };
+
+/** Lock the same job/plan as dispatch and receipt persistence. A recorded
+ * dispatch is never treated as stopped merely because the user cancelled.
+ */
+export async function cancelWorkspaceSandboxTask(
+  database: Pick<Database, 'transaction'>,
+  input: { jobId: string; tenantId: string; projectId: string; userId: string },
+): Promise<CancellationStatus | null> {
+  return database.transaction(async (tx) => {
+    const [row] = await tx.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
+      .from(workspaceSandboxTaskPlans)
+      .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxTaskPlans.jobId))
+      .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
+        eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'ai-workspace'),
+        eq(sharedJobs.operation, 'workspace-sandbox-task-v1'), eq(workspaceSandboxTaskPlans.userId, input.userId)))
+      .for('update');
+    if (!row) return null;
+    const { stored, job } = row;
+    const prepared = await prepareWorkspaceSandboxTaskPlan(stored.plan);
+    if (prepared.plan.scope.userId !== input.userId || prepared.plan.scope.tenantId !== input.tenantId ||
+        prepared.plan.scope.projectId !== input.projectId || prepared.planSha256 !== stored.planSha256 ||
+        prepared.requestSha256 !== job.requestSha256 || prepared.admission.idempotencyKey !== job.idempotencyKey) {
+      throw new Error('Sandbox cancellation plan mismatch.');
+    }
+    const state = job.state;
+    if (stored.cancelRequestedAt) return { state: state.status === 'failed' ? 'cancelled' : 'cancelling' };
+    if (state.status === 'completed' || state.status === 'failed') return { state: state.status };
+    // A result already written under the lease wins over a later cancellation.
+    if (stored.result || stored.completedAt) return { state: state.status === 'reconcile' ? 'reconcile' : 'pending' };
+    const [journal] = await tx.select().from(workspaceSandboxRecoveries)
+      .where(eq(workspaceSandboxRecoveries.jobId, job.id));
+    // A legacy/ambiguous reconciliation without a journal has no stop proof.
+    if (!journal && state.status === 'reconcile') return { state: 'reconcile' };
+    if (journal && ((state.status !== 'leased' && state.status !== 'reconcile') ||
+      journal.leaseToken !== state.token || journal.planSha256 !== stored.planSha256)) {
+      throw new Error('Sandbox cancellation recovery identity mismatch.');
+    }
+    await tx.update(workspaceSandboxTaskPlans).set({ cancelRequestedAt: sql`clock_timestamp()` })
+      .where(eq(workspaceSandboxTaskPlans.jobId, job.id));
+    if (!journal || journal.revokedAt) {
+      await tx.update(sharedJobs).set({
+        state: { status: 'failed', attempts: state.attempts }, leaseUntil: null, deliveryAt: null,
+      }).where(eq(sharedJobs.id, job.id));
+      return { state: 'cancelled' };
+    }
+    // The recovery timer can now revoke the provider ID, including in-flight
+    // creation. No new lease or result receipt can be admitted.
+    await tx.update(sharedJobs).set({
+      state: { status: 'reconcile', attempts: state.attempts, token: journal.leaseToken },
+      leaseUntil: null, deliveryAt: null,
+    }).where(eq(sharedJobs.id, job.id));
+    return { state: 'cancelling' };
+  });
 }

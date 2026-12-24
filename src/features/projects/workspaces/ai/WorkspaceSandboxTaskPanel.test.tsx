@@ -53,4 +53,18 @@ describe('WorkspaceSandboxTaskPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
     expect(await screen.findByText('Task failed; no execution result was recorded.')).toBeInTheDocument();
   });
+  it('does not present a cancellation request as a confirmed stop', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(response({ jobId, status: 'queued' }))
+      .mockResolvedValueOnce(response({ state: 'cancelling' }))
+      .mockResolvedValueOnce(response({ state: 'cancelled' }));
+    global.fetch = fetcher as unknown as typeof fetch;
+    render(<WorkspaceSandboxTaskPanel endpoint={endpoint} revisionId={revisionId} />);
+    fireEvent.click(screen.getByRole('button', { name: /run saved revision/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel task' }));
+    expect(await screen.findByText(/Waiting for confirmed sandbox revocation/)).toBeInTheDocument();
+    expect(fetcher.mock.calls[1][1]).toMatchObject({ method: 'DELETE', body: JSON.stringify({ jobId }) });
+    expect(screen.getByRole('button', { name: /build saved revision/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Check task status' }));
+    expect(await screen.findByText('Task cancelled.')).toBeInTheDocument();
+  });
 });

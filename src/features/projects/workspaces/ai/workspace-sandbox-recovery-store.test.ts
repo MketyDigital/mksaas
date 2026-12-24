@@ -9,7 +9,7 @@ import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-
 import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
 
 import { finalizeRecoveredWorkspaceSandboxTasks, recordWorkspaceSandboxDispatch, recoverWorkspaceSandboxDispatches, revokeWorkspaceSandboxDispatch } from './workspace-sandbox-recovery-store';
-import { enqueueWorkspaceSandboxTask, loadWorkspaceSandboxTaskPlan, persistWorkspaceSandboxTaskResult, readWorkspaceSandboxTaskResult } from './workspace-sandbox-task-plan-store';
+import { cancelWorkspaceSandboxTask, enqueueWorkspaceSandboxTask, loadWorkspaceSandboxTaskPlan, persistWorkspaceSandboxTaskResult, readWorkspaceSandboxTaskResult } from './workspace-sandbox-task-plan-store';
 
 it('journals a leased dispatch before creation and retries only orphan recovery until confirmed', async () => {
   const pg = new PGlite();
@@ -21,7 +21,7 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
       CREATE TABLE saas_template.users (id text PRIMARY KEY);
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');
       INSERT INTO saas_template.users VALUES ('user-fixture');`);
-    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries']) {
+    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries', '0086_workspace_sandbox_cancellation']) {
       await pg.exec(readFileSync('src/shared/db/migrations/' + file + '.sql', 'utf8'));
     }
     const database = drizzle(pg) as unknown as Database;
@@ -95,6 +95,34 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 1 });
     await expect(readWorkspaceSandboxTaskResult(database, owner)).resolves.toMatchObject({ state: 'completed', result: { output: 'built' } });
     await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 0 });
+
+    const cancelScope = { ...scope, userId: 'user-result' };
+    const queued = await enqueueWorkspaceSandboxTask(database, {
+      scope: cancelScope, source, task: 'test', operationKey: '00000000-0000-4000-8000-000000000009',
+      limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const queuedOwner = { ...owner, jobId: queued.jobId };
+    await expect(cancelWorkspaceSandboxTask(database, { ...queuedOwner, userId: 'wrong-user' })).resolves.toBeNull();
+    await expect(cancelWorkspaceSandboxTask(database, queuedOwner)).resolves.toEqual({ state: 'cancelled' });
+    await expect(jobs.claim({ version: 1, jobId: queued.jobId })).resolves.toBeNull();
+    await expect(readWorkspaceSandboxTaskResult(database, queuedOwner)).resolves.toEqual({ state: 'cancelled' });
+
+    const active = await enqueueWorkspaceSandboxTask(database, {
+      scope: cancelScope, source, task: 'run', operationKey: '00000000-0000-4000-8000-000000000010',
+      limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const activeJob = await jobs.claim({ version: 1, jobId: active.jobId });
+    if (!activeJob) throw new Error('Missing active fixture lease.');
+    const activeOwner = { ...owner, jobId: activeJob.id };
+    const activeInput = { jobId: activeJob.id, tenantId, projectId, leaseToken: activeJob.state.token };
+    await recordWorkspaceSandboxDispatch(database, activeInput, adapter);
+    await expect(cancelWorkspaceSandboxTask(database, activeOwner)).resolves.toEqual({ state: 'cancelling' });
+    await expect(readWorkspaceSandboxTaskResult(database, activeOwner)).resolves.toEqual({ state: 'cancelling' });
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 0 });
+    await revokeWorkspaceSandboxDispatch(database, activeInput, adapter, signal);
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 1 });
+    await expect(readWorkspaceSandboxTaskResult(database, activeOwner)).resolves.toEqual({ state: 'cancelled' });
+    await expect(cancelWorkspaceSandboxTask(database, activeOwner)).resolves.toEqual({ state: 'cancelled' });
   } finally {
     await pg.close();
   }

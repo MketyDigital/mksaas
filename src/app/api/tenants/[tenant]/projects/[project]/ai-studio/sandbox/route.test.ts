@@ -7,6 +7,7 @@ jest.mock('@/features/projects/server/workspace-original-storage', () => ({ crea
 jest.mock('@/features/projects/workspaces/ai/builder-export', () => ({ exportBuilderZip: jest.fn() }));
 jest.mock('@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store', () => ({
   enqueueWorkspaceSandboxTask: jest.fn(),
+  cancelWorkspaceSandboxTask: jest.fn(),
   readWorkspaceSandboxTaskResult: jest.fn(),
 }));
 jest.mock('@/shared/db/request', () => ({ withRequestDatabase: (work: (database: unknown) => Promise<Response>) => work({}) }));
@@ -19,10 +20,10 @@ import { requireProjectAccess } from '@/features/projects/server/access';
 import { createWorkspaceBuilderStore } from '@/features/projects/server/workspace-builder-store';
 import { createWorkspaceOriginalStorage } from '@/features/projects/server/workspace-original-storage';
 import { exportBuilderZip } from '@/features/projects/workspaces/ai/builder-export';
-import { enqueueWorkspaceSandboxTask, readWorkspaceSandboxTaskResult } from '@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store';
+import { cancelWorkspaceSandboxTask, enqueueWorkspaceSandboxTask, readWorkspaceSandboxTaskResult } from '@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store';
 import { env } from '@/shared/lib/env';
 
-import { GET, POST } from './route';
+import { DELETE, GET, POST } from './route';
 
 const access = {
   status: 'ok',
@@ -57,7 +58,7 @@ const storage = {
 function context() {
   return { params: Promise.resolve({ tenant: 'tenant-a', project: 'project-a' }) };
 }
-function request(method: 'GET' | 'POST', url = 'https://example.test/api/sandbox', body?: string, extraHeaders: Record<string, string> = {}) {
+function request(method: 'GET' | 'POST' | 'DELETE', url = 'https://example.test/api/sandbox', body?: string, extraHeaders: Record<string, string> = {}) {
   return new Request(url, { method, ...(body === undefined ? {} : { body }), headers: extraHeaders });
 }
 function enable() {
@@ -176,5 +177,25 @@ describe('workspace sandbox task API', () => {
     const response = await GET(request('GET', 'https://example.test/api/sandbox?jobId=66666666-6666-4666-8666-666666666666'), context());
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toEqual({ state: 'reconcile' });
+  });
+  it('requests cancellation only for the authorized owner and reports an unconfirmed stop', async () => {
+    jest.mocked(cancelWorkspaceSandboxTask).mockResolvedValue({ state: 'cancelling' });
+    const response = await DELETE(request('DELETE', undefined,
+      JSON.stringify({ jobId: '66666666-6666-4666-8666-666666666666' }),
+      { 'content-type': 'application/json' }), context());
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({ state: 'cancelling' });
+    expect(cancelWorkspaceSandboxTask).toHaveBeenCalledWith({}, {
+      jobId: '66666666-6666-4666-8666-666666666666',
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      projectId: '22222222-2222-4222-8222-222222222222', userId: 'user-1',
+    });
+  });
+
+  it('rejects cross-site cancellation before accessing the database', async () => {
+    const response = await DELETE(request('DELETE', undefined, '{}',
+      { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }), context());
+    expect(response.status).toBe(403);
+    expect(cancelWorkspaceSandboxTask).not.toHaveBeenCalled();
   });
 });

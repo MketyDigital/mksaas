@@ -5,13 +5,13 @@ import { useRef, useState } from 'react';
 type Task = 'run' | 'build' | 'test';
 type Submission = { operationKey: string; revisionId: string; task: Task };
 type TaskResult = { status: 'succeeded' | 'failed' | 'timed-out' | 'cancelled'; output: string; outputTruncated: boolean; runtimeMs: number };
-type Status = { state: 'pending' | 'reconcile' } | { state: 'completed' | 'failed'; result: TaskResult | null };
+type Status = { state: 'pending' | 'reconcile' | 'cancelling' | 'cancelled' } | { state: 'completed' | 'failed'; result: TaskResult | null };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 function parseStatus(raw: unknown): Status {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid task status.');
   const value = raw as Record<string, unknown>;
-  if (value.state === 'pending' || value.state === 'reconcile') return { state: value.state };
+  if (value.state === 'pending' || value.state === 'reconcile' || value.state === 'cancelling' || value.state === 'cancelled') return { state: value.state };
   if (value.state !== 'completed' && value.state !== 'failed') throw new Error('Invalid task status.');
   if (value.state === 'failed' && value.result === null) return { state: 'failed', result: null };
   if (!value.result || typeof value.result !== 'object') throw new Error('Task result is unavailable.');
@@ -36,7 +36,7 @@ export function WorkspaceSandboxTaskPanel({ endpoint, revisionId }: { endpoint: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
-  const terminal = status?.state === 'completed' || status?.state === 'failed';
+  const terminal = status?.state === 'completed' || status?.state === 'failed' || status?.state === 'cancelled';
 
   async function action(work: () => Promise<void>) {
     if (lock.current) return;
@@ -73,6 +73,24 @@ export function WorkspaceSandboxTaskPanel({ endpoint, revisionId }: { endpoint: 
     });
   }
 
+  async function cancel() {
+    if (!uuid.test(jobId)) return;
+    await action(async () => {
+      const response = await fetch(endpoint, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ jobId }), signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw new Error('Cancellation unavailable.');
+      const next = await response.json() as { state?: unknown };
+      if (next.state === 'cancelled' || next.state === 'cancelling' || next.state === 'pending' || next.state === 'reconcile') {
+        setStatus({ state: next.state });
+      } else {
+        // Terminal receipt may have won the race: use the ordinary result lookup.
+        setStatus({ state: 'pending' });
+      }
+    });
+  }
+
   return <section aria-label="Isolated execution" className="space-y-3 rounded-lg border p-3">
     <h3 className="font-medium">Isolated execution</h3>
     <p className="text-sm text-muted-foreground">Run, build or test an immutable saved revision. These tasks do not publish an application or create a persistent preview.</p>
@@ -99,10 +117,13 @@ export function WorkspaceSandboxTaskPanel({ endpoint, revisionId }: { endpoint: 
       <button type="button" className="rounded border px-3 py-2" disabled={busy || Boolean(submission) || !uuid.test(lookup)}
         onClick={() => void refresh(lookup)}>Check task status</button>
     </div>
+    {jobId && !terminal && status?.state !== 'cancelling' ? <button type="button" className="rounded border px-3 py-2" disabled={busy || Boolean(submission)} onClick={() => void cancel()}>Cancel task</button> : null}
     {jobId ? <p className="break-all text-sm">Current task: {jobId}</p> : null}
     {busy ? <p role="status" className="text-sm">Contacting the execution service…</p> : null}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     {status?.state === 'pending' ? <p role="status" className="text-sm">Queued or running. Check status for the latest result.</p> : null}
+    {status?.state === 'cancelling' ? <p role="status" className="text-sm">Cancellation requested. Waiting for confirmed sandbox revocation.</p> : null}
+    {status?.state === 'cancelled' ? <p role="status" className="text-sm">Task cancelled.</p> : null}
     {status?.state === 'reconcile' ? <p role="status" className="text-sm">Awaiting recovery. The execution outcome is not yet confirmed. Do not submit a duplicate task.</p> : null}
     {status?.state === 'completed' || status?.state === 'failed' ? <>
       <p role="status" className="text-sm">{status.result ? status.result.status + ' · ' + status.result.runtimeMs + ' ms' : 'Task failed; no execution result was recorded.'}</p>

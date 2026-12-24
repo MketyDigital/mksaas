@@ -162,7 +162,9 @@ export async function finalizeRecoveredWorkspaceSandboxTasks(
       sql`${sharedJobs.state}->>'status' = 'reconcile'`,
       isNotNull(workspaceSandboxRecoveries.revokedAt), isNull(workspaceSandboxRecoveries.plan),
       isNull(workspaceSandboxRecoveries.activeUserId),
-      isNotNull(workspaceSandboxTaskPlans.result), isNotNull(workspaceSandboxTaskPlans.completedAt)))
+      or(and(isNotNull(workspaceSandboxTaskPlans.result), isNotNull(workspaceSandboxTaskPlans.completedAt)),
+        and(isNotNull(workspaceSandboxTaskPlans.cancelRequestedAt), isNull(workspaceSandboxTaskPlans.result),
+          isNull(workspaceSandboxTaskPlans.completedAt)))))
     .orderBy(workspaceSandboxRecoveries.revokedAt, sharedJobs.id).limit(batchSize);
   const jobs = createPostgresJobDelivery(database, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
   let sandboxFinalized = 0;
@@ -170,17 +172,23 @@ export async function finalizeRecoveredWorkspaceSandboxTasks(
     if (signal.aborted) break;
     try {
       if (job.state.status !== 'reconcile' || job.state.token !== journal.leaseToken ||
-          !journal.revokedAt || !stored.completedAt || !stored.result ||
-          stored.completedAt.getTime() > journal.revokedAt.getTime()) continue;
+          !journal.revokedAt) continue;
       const prepared = await prepareWorkspaceSandboxTaskPlan(stored.plan);
       if (prepared.plan.scope.tenantId !== job.tenantId || prepared.plan.scope.projectId !== job.projectId ||
           stored.userId !== prepared.plan.scope.userId || prepared.planSha256 !== stored.planSha256 ||
           prepared.planSha256 !== journal.planSha256 || prepared.requestSha256 !== job.requestSha256 ||
           prepared.admission.idempotencyKey !== job.idempotencyKey) continue;
-      const result = workspaceSandboxTaskResultSchema.parse(stored.result);
+      let outcome: 'completed' | 'failed';
+      if (stored.cancelRequestedAt) {
+        if (stored.result || stored.completedAt) continue;
+        outcome = 'failed'; // Owner-visible cancellation, not an execution failure receipt.
+      } else {
+        if (!stored.completedAt || !stored.result || stored.completedAt.getTime() > journal.revokedAt.getTime()) continue;
+        const result = workspaceSandboxTaskResultSchema.parse(stored.result);
+        outcome = result.status === 'succeeded' ? 'completed' : 'failed';
+      }
       signal.throwIfAborted();
-      if (await jobs.finalizeReconciledJob(prepared.admission.scope, job.id, journal.leaseToken,
-        result.status === 'succeeded' ? 'completed' : 'failed')) sandboxFinalized++;
+      if (await jobs.finalizeReconciledJob(prepared.admission.scope, job.id, journal.leaseToken, outcome)) sandboxFinalized++;
     } catch {
       // Preserve reconciliation if the receipt cannot be verified.
     }

@@ -11,5 +11,6 @@ export const workspaceSandboxTaskPlans = appSchema.table('workspace_sandbox_task
   plan: jsonb('plan').$type<Record<string, unknown>>().notNull(),
   result: jsonb('result').$type<Record<string, unknown> | null>(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  cancelRequestedAt: timestamp('cancel_requested_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
 });
