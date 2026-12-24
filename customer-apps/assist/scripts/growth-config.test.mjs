@@ -51,8 +51,10 @@ test("studio upload posts only to verified private studio and deduplicates origi
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,created_at INTEGER);
  `);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0081_growth_studio_sync.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
- db.exec("ALTER TABLE growth_content ADD COLUMN source_bot_id TEXT; UPDATE feature_policy SET growth_campaigns_enabled=1; INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1); INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,studio_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-1001','-1002','-1003',1,1); INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,updated_at) VALUES ('g','c','a','123','TestBot',1,1)");
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ db.exec("ALTER TABLE growth_content ADD COLUMN source_bot_id TEXT;");
+ db.exec(await readFile(new URL("../migrations/0081_growth_studio_sync.sql",import.meta.url),"utf8"));
+ db.exec("UPDATE feature_policy SET growth_campaigns_enabled=1; INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1); INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,studio_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-1001','-1002','-1003',1,1); INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,updated_at) VALUES ('g','c','a','123','TestBot',1,1)");
  function stmt(sql,args=[]){return {bind(...v){return stmt(sql,v)},async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
  const adapter={prepare:stmt,async batch(stmts){db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
  const session={customerId:"c",userId:"owner",role:"owner"},row={id:"g",customer_id:"c",assistant_id:"a",studio_chat_id:"-1003",verified_bot_id:"123",verified_at:1,status:"active"};
@@ -68,6 +70,7 @@ test("studio upload posts only to verified private studio and deduplicates origi
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,1);
  assert.equal(db.prepare("SELECT telegram_file_id FROM growth_content").get().telegram_file_id,"reusable");
  await ingestGrowthStudioPost(adapter,"c","a",{update_id:101,edited_channel_post:{...message,caption:"New caption"}});
- assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,2);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_content").get().n,1);
+ assert.equal(db.prepare("SELECT text FROM growth_content").get().text,"New caption");
  db.close();
 });
