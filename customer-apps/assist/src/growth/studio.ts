@@ -36,15 +36,16 @@ type StudioContent=NonNullable<ReturnType<typeof extractGrowthStudioContent>>;
 function studioContentInsert(db:D1Database,scope:StudioScope,message:any,content:StudioContent,revision:number,at:number,edited=false){
  const chat=String(message.chat.id),messageId=String(message.message_id),sourceBot=content.fileId?scope.botId:null;
  const identity=[scope.customerId,scope.assistantId,scope.campaignId,chat,messageId];
- // Keep stable reference IDs and use the current revision at read time.
+ const payload=[content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,sourceBot];
+ // Retain stable IDs even if historical revisions are still referenced.
  return [
  db.prepare(`INSERT OR IGNORE INTO growth_content
- (id,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id,revision,kind,text,entities_json,telegram_file_id,telegram_file_unique_id,created_at,source_bot_id)
+ (id,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id,revision,kind,text,entities_json,telegram_file_id,telegram_file_unique_id,source_bot_id,created_at)
  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)`)
- .bind(crypto.randomUUID(),...identity,revision,content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,at,sourceBot,...identity),
+ .bind(crypto.randomUUID(),...identity,revision,...payload,at,...identity),
  ...(edited?[db.prepare(`UPDATE growth_content SET kind=?,text=?,entities_json=?,telegram_file_id=?,telegram_file_unique_id=?,source_bot_id=?
  WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?
- AND ? > (SELECT MAX(revision) FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)`).bind(content.kind,content.text,JSON.stringify(content.entities),content.fileId,content.uniqueId,sourceBot,...identity,revision,...identity),
+ AND ? > (SELECT MAX(revision) FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=?)`).bind(...payload,...identity,revision,...identity),
  db.prepare(`UPDATE growth_content SET revision=? WHERE id=(SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND source_chat_id=? AND source_message_id=? ORDER BY revision DESC LIMIT 1) AND revision<?`).bind(revision,...identity,revision)]:[])
  ];
 }
