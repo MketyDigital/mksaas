@@ -106,3 +106,5 @@ P3.01: original documents and cumulative tenant storage allowance implemented (0
 2026-12-24: P5.01 added cleanup-aware status regression fixes, native SDK structural tests, reproducible private preview and guest checks in read-only CI. Full frozen dependency and exact-head CI acceptance still outstanding; live provider acceptance is P6.00.
 
 2026-12-24: Guest smoke ran successfully (5 grouped checks, exact seven blob hashes; isolated strict type check with local non-frozen toolchain). CI now runs both sandbox smokes and guest bundle; no exact-head workflow result. Scrubbed native deletion receipts idempotent for stale cleanup. No production changes; P5.01 remains open.
+
+2026-12-24: Expanded exact-source guest smoke passed all six grouped checks, including actual valid/invalid JavaScript syntax subprocesses; isolated strict type check passed again. No real provider or full CI acceptance claim.

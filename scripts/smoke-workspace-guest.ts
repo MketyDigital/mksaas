@@ -17,8 +17,10 @@ async function main() {
   }
   const html = '\ufeff<!doctype html><html><body>synthetic fixture</body></html>';
   const css = 'body { color: navy; }';
+  const js = 'globalThis.fixture = true;';
   try {
-    const revision = await createBuilderRevision([{ path: 'index.html', content: html }, { path: 'assets/site.CSS', content: css }]);
+    const revision = await createBuilderRevision([{ path: 'index.html', content: html }, { path: 'assets/site.CSS', content: css },
+      { path: 'assets/site.js', content: js }]);
     const zip = await exportBuilderZip(revision, revision.sha256);
     const archivePath = join(root, 'source.zip');
     await check('corrupted archive rejected before restore', async () => {
@@ -30,9 +32,10 @@ async function main() {
     });
     await writeFile(archivePath, zip);
     await check('canonical restore preserves exact bytes', async () => {
-      assert.equal(await restoreWorkspaceGuest(root), 2);
+      assert.equal(await restoreWorkspaceGuest(root), 3);
       assert.equal(await readFile(join(root, 'source/index.html'), 'utf8'), html);
       assert.equal(await readFile(join(root, 'source/assets/site.CSS'), 'utf8'), css);
+      assert.equal(await readFile(join(root, 'source/assets/site.js'), 'utf8'), js);
     });
     await check('static build and repeat restore fence', async () => {
       await runWorkspaceGuestTask('build', root);
@@ -40,9 +43,19 @@ async function main() {
       await assert.rejects(restoreWorkspaceGuest(root));
       await assert.rejects(runWorkspaceGuestTask('build', root));
     });
-    await check('static HTTP run and syntax checks', async () => {
+    await check('static HTTP run and real JavaScript syntax check', async () => {
       await runWorkspaceGuestTask('run', root);
       await runWorkspaceGuestTask('test', root);
+    });
+    await check('invalid JavaScript fails its syntax check', async () => {
+      const invalidRoot = await mkdtemp(join(tmpdir(), 'mkety-workspace-guest-invalid-'));
+      try {
+        const invalid = await createBuilderRevision([{ path: 'index.html', content: html },
+          { path: 'invalid.js', content: 'const = ;' }]);
+        await writeFile(join(invalidRoot, 'source.zip'), await exportBuilderZip(invalid, invalid.sha256));
+        await restoreWorkspaceGuest(invalidRoot);
+        await assert.rejects(runWorkspaceGuestTask('test', invalidRoot), /did not exit successfully/);
+      } finally { await rm(invalidRoot, { recursive: true, force: true }); }
     });
     await check('private loopback preview and method/path restrictions', async () => {
       const server = await createGuestStaticServer(root);

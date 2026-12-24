@@ -176,7 +176,7 @@ export async function runWorkspaceGuestTask(task: string, root = '/workspace') {
   }
   if (task === 'test') {
     for (const path of paths.filter((file) => file.toLowerCase().endsWith('.js'))) {
-      await runProcess('/usr/local/bin/node', ['--check', await verifiedFile(root, path)], root, 10_000);
+      await runProcess(process.execPath, ['--check', await verifiedFile(root, path)], root, 10_000);
     }
     console.log('Static entry and JavaScript syntax checks passed; no browser tests were run.');
     return;
