@@ -8,6 +8,7 @@ import type { Database } from '@/shared/db';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
 
+import { createWorkspaceSandboxNativeAllocationStore } from './workspace-sandbox-native-allocation';
 import { finalizeRecoveredWorkspaceSandboxTasks, recordWorkspaceSandboxDispatch, recoverWorkspaceSandboxDispatches, revokeWorkspaceSandboxDispatch } from './workspace-sandbox-recovery-store';
 import { cancelWorkspaceSandboxTask, enqueueWorkspaceSandboxTask, loadWorkspaceSandboxTaskPlan, persistWorkspaceSandboxTaskResult, readWorkspaceSandboxTaskResult } from './workspace-sandbox-task-plan-store';
 
@@ -21,7 +22,7 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
       CREATE TABLE saas_template.users (id text PRIMARY KEY);
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');
       INSERT INTO saas_template.users VALUES ('user-fixture');`);
-    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries', '0086_workspace_sandbox_cancellation']) {
+    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries', '0086_workspace_sandbox_cancellation', '0087_workspace_sandbox_native_allocation']) {
       await pg.exec(readFileSync('src/shared/db/migrations/' + file + '.sql', 'utf8'));
     }
     const database = drizzle(pg) as unknown as Database;
@@ -123,6 +124,48 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 1 });
     await expect(readWorkspaceSandboxTaskResult(database, activeOwner)).resolves.toEqual({ state: 'cancelled' });
     await expect(cancelWorkspaceSandboxTask(database, activeOwner)).resolves.toEqual({ state: 'cancelled' });
+
+    const nativeTask = await enqueueWorkspaceSandboxTask(database, {
+      scope: cancelScope, source, task: 'run', operationKey: '00000000-0000-4000-8000-000000000011',
+      limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const nativeJob = await jobs.claim({ version: 1, jobId: nativeTask.jobId });
+    if (!nativeJob) throw new Error('Missing native fixture lease.');
+    await recordWorkspaceSandboxDispatch(database, {
+      jobId: nativeJob.id, tenantId, projectId, leaseToken: nativeJob.state.token,
+    }, adapter);
+    const request = { sandboxId: nativeJob.id, scope: cancelScope, source, limits: DEFAULT_SANDBOX_LIMITS };
+    const native = createWorkspaceSandboxNativeAllocationStore(database, adapter);
+    await native.beginCreate(request);
+    await expect(native.beginCreate(request)).rejects.toThrow('create unavailable');
+    await expect(native.beginRevoke(request)).rejects.toThrow('ambiguous');
+    await expect(cancelWorkspaceSandboxTask(database, { ...owner, jobId: nativeJob.id })).resolves.toEqual({ state: 'cancelling' });
+    await native.recordCreated(request, 'provider-generated-id');
+    await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'allocated', nativeId: 'provider-generated-id' });
+    await expect(native.confirmDeleted(request, 'wrong-id')).rejects.toThrow('receipt mismatch');
+    await native.confirmDeleted(request, 'provider-generated-id');
+    await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'revoked' });
+    await expect(native.beginCreate(request)).rejects.toThrow('create unavailable');
+
+    // A pre-create revocation is atomic and does not require a provider request.
+    // Complete the journal using a provider fixture that consults the native store.
+    await revokeWorkspaceSandboxDispatch(database, {
+      jobId: nativeJob.id, tenantId, projectId, leaseToken: nativeJob.state.token,
+    }, { ...adapter, revoke: async (candidate) => {
+      if ((await native.beginRevoke(candidate)).state !== 'revoked') throw new Error('Still allocated');
+    } }, signal);
+    const neverCreated = await enqueueWorkspaceSandboxTask(database, {
+      scope: cancelScope, source, task: 'run', operationKey: '00000000-0000-4000-8000-000000000012',
+      limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const neverJob = await jobs.claim({ version: 1, jobId: neverCreated.jobId });
+    if (!neverJob) throw new Error('Missing sealed fixture lease.');
+    await recordWorkspaceSandboxDispatch(database, {
+      jobId: neverJob.id, tenantId, projectId, leaseToken: neverJob.state.token,
+    }, adapter);
+    const neverRequest = { ...request, sandboxId: neverJob.id };
+    await expect(native.beginRevoke(neverRequest)).resolves.toEqual({ state: 'revoked' });
+    await expect(native.beginCreate(neverRequest)).rejects.toThrow('create unavailable');
   } finally {
     await pg.close();
   }

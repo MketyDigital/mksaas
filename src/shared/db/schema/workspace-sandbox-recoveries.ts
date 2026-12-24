@@ -13,6 +13,7 @@ export const workspaceSandboxRecoveries = appSchema.table('workspace_sandbox_rec
   providerVersion: varchar('provider_version', { length: 128 }).notNull(),
   planSha256: varchar('plan_sha256', { length: 64 }).notNull(),
   activeUserId: text('active_user_id'),
+  nativeAllocation: jsonb('native_allocation').$type<Record<string, unknown> | null>(),
   plan: jsonb('plan').$type<Record<string, unknown> | null>(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   attemptedAt: timestamp('attempted_at', { withTimezone: true }),

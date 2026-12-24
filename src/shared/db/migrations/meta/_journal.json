@@ -610,6 +610,13 @@
       "when": 1798050000002,
       "tag": "0086_workspace_sandbox_cancellation",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798050000003,
+      "tag": "0087_workspace_sandbox_native_allocation",
+      "breakpoints": true
     }
   ]
 }
