@@ -5,8 +5,8 @@ import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery
 import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription, isExplicitOwnerGrowthInteraction } from "./growth/actions";
 import { growthCallbackAction, isVipTemplateWelcome } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
-import { handleGrowthCampaignApi } from "./growth/config";
-import { ingestGrowthStudioPost } from "./growth/studio";
+import { handleGrowthCampaignApi, growthTelegramCall } from "./growth/config";
+import { ingestGrowthStudioPost, reconcileGrowthStudio } from "./growth/studio";
 import { handleGrowthPolicyApi } from "./growth/policy";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
@@ -2298,6 +2298,10 @@ export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> 
       return growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId);
     },
   });
+}
+
+export async function processDueGrowthStudio(env:AssistEnv):Promise<void>{
+ await reconcileGrowthStudio(env.DB,{getToken:id=>getAssistantSecret(env,id,"telegram_bot_token"),read:growthTelegramCall});
 }
 
 export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {
