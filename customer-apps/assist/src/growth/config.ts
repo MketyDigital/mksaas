@@ -145,7 +145,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_archive_requires_pause_and_no_pending_review"},409);
  }
  if(path.length===4&&request.method==="GET"){
-  const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
+  const content=await db.prepare("SELECT id,kind,text,source_chat_id,source_message_id,revision,created_at FROM growth_content co WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND (source_chat_id IS NULL OR source_message_id IS NULL OR NOT EXISTS(SELECT 1 FROM growth_content newer WHERE newer.customer_id=co.customer_id AND newer.assistant_id=co.assistant_id AND newer.campaign_id=co.campaign_id AND newer.source_chat_id=co.source_chat_id AND newer.source_message_id=co.source_message_id AND newer.revision>co.revision)) ORDER BY created_at DESC LIMIT 100").bind(...scope).all();
   const actions=await db.prepare("SELECT id,action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 100").bind(...scope).all();
   return json({campaign:row,content:content.results??[],actions:actions.results??[]});
  }
