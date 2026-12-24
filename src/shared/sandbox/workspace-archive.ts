@@ -31,8 +31,8 @@ function validPath(path: string): boolean {
   );
 }
 
-/** Accept only the canonical, stored ZIP32 format emitted from a verified builder revision. */
-export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, limits: SandboxLimits): void {
+/** Decode only the canonical, stored ZIP32 emitted by the builder. */
+export function parseWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, limits: SandboxLimits): ReadonlyArray<{ path: string; content: string }> {
   if (
     bytes.byteLength < 22 ||
     bytes.byteLength > limits.maxSourceBytes ||
@@ -70,6 +70,7 @@ export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, lim
   let previousPath = '';
   const identities = new Set<string>();
   const paths: string[] = [];
+  const files: Array<{ path: string; content: string }> = [];
   let hasEntryDocument = false;
 
   for (let index = 0; index < entryCount; index++) {
@@ -153,6 +154,7 @@ export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, lim
     if (text.includes('\0')) reject();
     if (path === 'index.html' && text.trim()) hasEntryDocument = true;
     paths.push(path);
+    files.push({ path, content: text });
     previousPath = path;
     localEnd = dataEnd;
     cursor = entryEnd;
@@ -165,4 +167,9 @@ export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, lim
       if (identities.has(parts.slice(0, index).join('/').toLowerCase())) reject();
     }
   }
+  return files;
+}
+
+export function assertWorkspaceSourceArchive(bytes: Uint8Array<ArrayBuffer>, limits: SandboxLimits): void {
+  parseWorkspaceSourceArchive(bytes, limits);
 }

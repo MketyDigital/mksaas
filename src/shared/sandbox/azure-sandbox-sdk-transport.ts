@@ -81,7 +81,7 @@ function outputCollector(maxBytes: number) {
       // Bound the copied text even when a single SDK event is large.
       const remaining = maxBytes - size;
       const clipped = typeof data === 'string' ? data.slice(0, remaining) : data.subarray(0, remaining);
-      const bytes = Buffer.from(clipped);
+      const bytes = typeof clipped === 'string' ? Buffer.from(clipped, 'utf8') : Buffer.from(clipped);
       if (data.length > clipped.length || bytes.length > remaining) truncated = true;
       const retained = bytes.subarray(0, remaining);
       if (retained.length) { chunks.push(retained); size += retained.length; }
@@ -126,7 +126,7 @@ export function createAzureSandboxSdkTransport(options: {
   async function session(nativeId: string, args: string[], signal: AbortSignal) {
     assertId(nativeId);
     const pending = client.sandboxes.startExecSession(nativeId, {
-      command: '/usr/bin/env', arguments: ['node', runner, ...args],
+      command: '/usr/local/bin/node', arguments: [runner, ...args],
       allocateTerminal: false, enableStandardInput: false,
     }, { abortSignal: signal });
     // If the SDK returns a late session after abort, close it independently.
