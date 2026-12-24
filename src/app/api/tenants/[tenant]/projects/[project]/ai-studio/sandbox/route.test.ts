@@ -12,6 +12,8 @@ jest.mock('@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store',
 jest.mock('@/shared/db/request', () => ({ withRequestDatabase: (work: (database: unknown) => Promise<Response>) => work({}) }));
 jest.mock('@/shared/lib/env', () => ({ env: { ENABLE_AI_FEATURES: true } }));
 
+import { createHash } from 'node:crypto';
+
 import { hasEntitlement } from '@/features/entitlements/server/resolver';
 import { requireProjectAccess } from '@/features/projects/server/access';
 import { createWorkspaceBuilderStore } from '@/features/projects/server/workspace-builder-store';
@@ -43,7 +45,7 @@ const source = {
     revisionId: '55555555-5555-4555-8555-555555555555',
   },
   storage: 'azure-blob' as const,
-  sha256: 'b'.repeat(64),
+  sha256: createHash('sha256').update(zip).digest('hex'),
   byteLength: zip.byteLength,
   contentType: 'application/zip',
 };
@@ -146,6 +148,15 @@ describe('workspace sandbox task API', () => {
       expect.objectContaining({ task: 'build', source, scope: expect.objectContaining({ userId: 'user-1' }) }),
       expect.any(Function),
     );
+  });
+
+  it('rejects a stored source with matching size but different bytes', async () => {
+    storage.content.resolve.mockResolvedValueOnce({ ...source, sha256: 'f'.repeat(64) });
+    const response = await POST(request('POST', undefined, JSON.stringify({
+      operationKey: '77777777-7777-4777-8777-777777777777', revisionId: revision.id, task: 'build',
+    }), { 'content-type': 'application/json' }), context());
+    expect(response.status).toBe(503);
+    expect(enqueueWorkspaceSandboxTask).not.toHaveBeenCalled();
   });
 
   it('returns a private pending result for the authorized owner', async () => {

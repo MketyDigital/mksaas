@@ -61,6 +61,12 @@ describe('durable AI Workspace sandbox task plans', () => {
       task: 'run', limits: DEFAULT_SANDBOX_LIMITS,
     })).rejects.toThrow();
     await expect(prepareWorkspaceSandboxTaskPlan({
+      operationKey, scope, source: { ...source, contentType: 'text/plain' }, task: 'run', limits: DEFAULT_SANDBOX_LIMITS,
+    })).rejects.toThrow();
+    await expect(prepareWorkspaceSandboxTaskPlan({
+      operationKey, scope, source, task: 'run', limits: { ...DEFAULT_SANDBOX_LIMITS, maxSourceBytes: 1024 },
+    })).rejects.toThrow();
+    await expect(prepareWorkspaceSandboxTaskPlan({
       operationKey,
       scope, source, task: 'run', limits: { ...DEFAULT_SANDBOX_LIMITS, memoryMiB: 8192 },
     })).rejects.toThrow();

@@ -52,7 +52,10 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
     }
     if (!prepared) return 'not-dispatched';
     const source = inputs.get('source');
-    if (!source ||
+    if (!source || source.revision.product !== 'ai-workspace' ||
+        source.revision.tenantId !== job.tenantId || source.revision.projectId !== job.projectId ||
+        source.storage !== prepared.plan.source.storage || source.byteLength !== prepared.plan.source.byteLength ||
+        source.contentType !== prepared.plan.source.contentType ||
         source.revision.artifactId !== prepared.plan.source.revision.artifactId ||
         source.revision.revisionId !== prepared.plan.source.revision.revisionId ||
         source.sha256 !== prepared.plan.source.sha256) {

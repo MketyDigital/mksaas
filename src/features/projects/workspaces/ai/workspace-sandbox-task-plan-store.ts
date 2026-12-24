@@ -6,7 +6,7 @@ import type { Database } from '@/shared/db';
 import { sharedJobs, workspaceSandboxTaskPlans } from '@/shared/db/schema';
 import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
-import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
+import { assertSandboxRequest, DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -16,8 +16,8 @@ const artifactSchema = z.strictObject({
   }),
   storage: z.enum(['azure-blob', 'cloudflare-r2']),
   sha256: digest,
-  byteLength: z.number().int().positive().max(DEFAULT_SANDBOX_LIMITS.maxSourceBytes),
-  contentType: z.string().regex(/^[\w.+-]+\/[\w.+-]+$/).max(128),
+  byteLength: z.number().int().positive().max(MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES),
+  contentType: z.literal('application/zip'),
 });
 const limitsSchema = z.strictObject({
   cpuMillicores: z.number().int().positive().max(2000),
@@ -53,6 +53,7 @@ export async function prepareWorkspaceSandboxTaskPlan(raw: unknown) {
       plan.scope.projectId !== plan.source.revision.projectId) {
     throw new Error('Workspace sandbox plan scope mismatch.');
   }
+  assertSandboxRequest({ sandboxId: plan.operationKey, scope: plan.scope, source: plan.source, limits: plan.limits });
   const inputs: JobInputs = {
     version: 1,
     artifacts: [{
@@ -152,7 +153,7 @@ export async function persistWorkspaceSandboxTaskResult(
       return;
     }
     const [updated] = await tx.update(workspaceSandboxTaskPlans)
-      .set({ result, completedAt: new Date() })
+      .set({ result, completedAt: sql`clock_timestamp()` })
       .where(and(eq(workspaceSandboxTaskPlans.jobId, input.jobId), isNull(workspaceSandboxTaskPlans.result)))
       .returning({ jobId: workspaceSandboxTaskPlans.jobId });
     if (!updated) throw new Error('Workspace sandbox task result write conflict.');

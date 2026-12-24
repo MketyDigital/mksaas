@@ -281,6 +281,8 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
         if (bytes.byteLength !== request.source.byteLength) {
           throw new Error('Workspace source size does not match its pinned revision.');
         }
+        // Membership or entitlement can change during source retrieval.
+        await runUntilAborted(signal, () => canExecute.assertCanExecute(request.scope, signal));
         signal.throwIfAborted();
         // A durable dispatch journal may be written here. Never create until it commits.
         if (onProviderCreateStarted) await runUntilAborted(signal, async () => onProviderCreateStarted());

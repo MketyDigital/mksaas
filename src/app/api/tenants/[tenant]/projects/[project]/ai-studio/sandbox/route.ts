@@ -13,7 +13,7 @@ import {
 } from '@/features/projects/workspaces/ai/workspace-sandbox-task-plan-store';
 import { withRequestDatabase } from '@/shared/db/request';
 import { env } from '@/shared/lib/env';
-import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
+import { DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES } from '@/shared/sandbox/contracts';
 
 export const maxDuration = 30;
 
@@ -94,7 +94,8 @@ export async function POST(request: Request, context: Context) {
       const revision = await createWorkspaceBuilderStore(database, scope).read(parsed.data.revisionId);
       if (!revision) return json({ error: 'Builder revision unavailable.' }, 404);
       const zip = await exportBuilderZip(revision.manifest, revision.sha256);
-      if (zip.byteLength > 2_000_000) return json({ error: 'Builder source exceeds the sandbox limit.' }, 413);
+      if (zip.byteLength > MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES) return json({ error: 'Builder source exceeds the sandbox limit.' }, 413);
+      const archiveSha256 = createHash('sha256').update(zip).digest('hex');
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(24_000)]);
       const owner = { ...scope };
       const artifactScope = { product: 'ai-workspace' as const, tenantId: scope.tenantId, projectId: scope.projectId };
@@ -118,7 +119,7 @@ export async function POST(request: Request, context: Context) {
       const source = await storage.content.resolve(artifactScope, artifactId, signal);
       if (source.revision.product !== 'ai-workspace' || source.revision.tenantId !== scope.tenantId ||
           source.revision.projectId !== scope.projectId || source.contentType !== 'application/zip' ||
-          source.byteLength !== zip.byteLength) {
+          source.byteLength !== zip.byteLength || source.sha256 !== archiveSha256) {
         throw new Error('Stored builder source does not match its exported revision.');
       }
       const sourceForPlan = {

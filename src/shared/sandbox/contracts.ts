@@ -64,6 +64,8 @@ export interface CpuSandboxAdapter {
   destroy(handle: SandboxHandle, signal: AbortSignal): Promise<void>;
 }
 
+// The current customer execution source is a canonical saved builder ZIP.
+export const MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES = 2_000_000;
 export const MAX_SANDBOX_SOURCE_BYTES = 50_000_000;
 export const MAX_SANDBOX_EXTRACTED_BYTES = 200_000_000;
 

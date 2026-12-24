@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 
+import type { Database } from '@/shared/db';
 import { db } from '@/shared/db/cloudflare';
 import {
   billingPlanVersionEntitlements,
@@ -11,9 +12,10 @@ import type { EntitlementSource } from './resolver';
 
 const CURRENT_ACCESS_STATUSES = ['trialing', 'active'] as const;
 
-export const drizzleEntitlementSource: EntitlementSource = {
+export function createDrizzleEntitlementSource(database: Pick<Database, 'select'>): EntitlementSource {
+  return {
   async getCurrentPlanVersionIds(tenantId, now = new Date()) {
-    const subscriptions = await db
+    const subscriptions = await database
       .select({ planVersionId: billingSubscriptions.planVersionId })
       .from(billingSubscriptions)
       .where(
@@ -44,7 +46,7 @@ export const drizzleEntitlementSource: EntitlementSource = {
   },
 
   async getPlanEntitlements(planVersionId) {
-    return db
+    return database
       .select({
         entitlementKey: billingPlanVersionEntitlements.entitlementKey,
         enabled: billingPlanVersionEntitlements.enabled,
@@ -54,7 +56,7 @@ export const drizzleEntitlementSource: EntitlementSource = {
   },
 
   async getTenantOverrides(tenantId) {
-    return db
+    return database
       .select({
         entitlementKey: tenantEntitlementOverrides.entitlementKey,
         effect: tenantEntitlementOverrides.effect,
@@ -63,4 +65,7 @@ export const drizzleEntitlementSource: EntitlementSource = {
       .from(tenantEntitlementOverrides)
       .where(eq(tenantEntitlementOverrides.tenantId, tenantId));
   },
-};
+  };
+}
+
+export const drizzleEntitlementSource = createDrizzleEntitlementSource(db);
