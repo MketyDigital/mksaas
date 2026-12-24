@@ -140,6 +140,16 @@ describe('provider-neutral AI Workspace sandbox manager', () => {
     await expect(manager.close(scope, opened.sessionId)).resolves.toBe(true);
   });
 
+  it('accepts a provider lifetime measured from allocation rather than source-read start', async () => {
+    let time = 1_000;
+    const { manager, input } = await setup(() => time, {}, {
+      async resolve() { time += 2_000; return input.source; },
+    });
+    const opened = await manager.open(input, new AbortController().signal);
+    expect(opened.expiresAt).toBe(603_000);
+    await manager.close(scope, opened.sessionId);
+  });
+
   it('uses a stable task identity and reports the provider dispatch boundary', async () => {
     const { manager, input } = await setup(() => 1_000);
     let providerCreateStarted = false;

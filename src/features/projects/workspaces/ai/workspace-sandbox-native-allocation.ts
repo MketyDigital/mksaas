@@ -69,6 +69,21 @@ export function createWorkspaceSandboxNativeAllocationStore(database: Database, 
       });
     },
 
+    /** Recheck the lease and allocation before sending customer data or commands. */
+    async assertActive(request: SandboxRequest, id: string) {
+      const parsed = nativeId.parse(id);
+      await database.transaction(async (tx) => {
+        const { journal, job, allocation } = await locked(tx, request);
+        if (allocation?.state !== 'allocated' || allocation.nativeId !== parsed ||
+            job.state.status !== 'leased' || job.state.token !== journal.leaseToken) {
+          throw new Error('Native sandbox is not active.');
+        }
+        const [current] = await tx.select({ id: sharedJobs.id }).from(sharedJobs)
+          .where(and(eq(sharedJobs.id, job.id), gt(sharedJobs.leaseUntil, sql`clock_timestamp()`)));
+        if (!current) throw new Error('Native sandbox lease expired.');
+      });
+    },
+
     /** A definitive late create response is needed for recovery after cancellation. */
     async recordCreated(request: SandboxRequest, id: string) {
       const parsed = nativeId.parse(id);
