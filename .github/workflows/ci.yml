@@ -54,6 +54,7 @@ jobs:
       - name: Verify isolated Workspace preview and guest runner
         run: |
           pnpm exec tsx scripts/smoke-workspace-preview.mjs
+          pnpm exec tsx scripts/smoke-workspace-allocation.ts
           node scripts/build-workspace-sandbox-runner.mjs
           pnpm exec tsx scripts/smoke-workspace-guest.ts
 
