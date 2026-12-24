@@ -3,7 +3,9 @@ import { app } from '@azure/functions';
 import { ManagedIdentityCredential } from '@azure/identity';
 
 import { createSharedJobWorker } from '@/features/ai-runtime/server/shared-job-worker';
+import { recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
 import { db } from '@/shared/db/cloudflare';
+import { withRequestDatabase } from '@/shared/db/request';
 import { createArtifactVerificationHandlers } from '@/shared/infrastructure/artifact-verification-job';
 import { createAzureBlobArtifactContent } from '@/shared/infrastructure/azure-blob-artifact-content';
 import { createAzureJobDelivery } from '@/shared/infrastructure/azure-job-delivery';
@@ -12,12 +14,14 @@ import type { JobProviderStatusLookup } from '@/shared/infrastructure/job-provid
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 import { createPrivateArtifactContent, type PrivateObjectContent } from '@/shared/infrastructure/private-artifact-content';
 import { createR2ArtifactContent } from '@/shared/infrastructure/r2-artifact-content';
+import type { WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
 
 import { registerSharedJobTriggers } from './triggers';
 
 export function startSharedJobFunctions(
   handlers: ReadonlyMap<string, JobHandlerRegistration>,
   statusLookups?: ReadonlyMap<string, JobProviderStatusLookup>,
+  sandboxRecoveryProviders: readonly WorkspaceSandboxRecoveryProvider[] = [],
 ) {
   const account = process.env.MKETY_SHARED_JOB_STORAGE_ACCOUNT ?? '';
   const queueName = process.env.MKETY_SHARED_JOB_QUEUE ?? '';
@@ -74,5 +78,21 @@ export function startSharedJobFunctions(
     statusLookups,
     allowT4: process.env.MKETY_SHARED_JOB_ALLOW_T4 === 'true',
   });
-  registerSharedJobTriggers(app, worker, queueName, consumesJobs);
+  const recoveryProviders = [...sandboxRecoveryProviders];
+  const providerKeys = new Set(recoveryProviders.map((adapter) => JSON.stringify([adapter.provider, adapter.version])));
+  if (providerKeys.size !== recoveryProviders.length || recoveryProviders.length > 4) {
+    throw new Error('Invalid shared job sandbox recovery provider registry.');
+  }
+  registerSharedJobTriggers(app, worker, queueName, consumesJobs, recoveryProviders.length
+    ? (signal) => withRequestDatabase(async (database) => {
+      let sandboxRevoked = 0;
+      let sandboxHeld = 0;
+      for (const adapter of recoveryProviders) {
+        if (signal.aborted) break;
+        const counts = await recoverWorkspaceSandboxDispatches(database, adapter, signal, 2);
+        sandboxRevoked += counts.sandboxRevoked;
+        sandboxHeld += counts.sandboxHeld;
+      }
+      return { sandboxRevoked, sandboxHeld };
+    }) : undefined);
 }

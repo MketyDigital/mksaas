@@ -19,6 +19,10 @@ function assertProvider(identity: ProviderIdentity) {
   }
 }
 
+export class WorkspaceSandboxUserBusyError extends Error {
+  constructor() { super('A workspace sandbox is already active for this user.'); }
+}
+
 /** Must commit before any provider create. A journal is single-use per stable job ID. */
 export async function recordWorkspaceSandboxDispatch(
   database: Pick<Database, 'transaction'>, input: Dispatch, identity: ProviderIdentity,
@@ -41,8 +45,15 @@ export async function recordWorkspaceSandboxDispatch(
     const [recorded] = await tx.insert(workspaceSandboxRecoveries).values({
       jobId: input.jobId, leaseToken: input.leaseToken, provider: identity.provider,
       providerVersion: identity.version, planSha256: prepared.planSha256, plan: prepared.plan,
+      activeUserId: prepared.plan.scope.userId,
     }).onConflictDoNothing().returning({ id: workspaceSandboxRecoveries.jobId });
-    if (!recorded) throw new Error('Sandbox dispatch already has a recovery record.');
+    if (!recorded) {
+      const [sameJob] = await tx.select({ id: workspaceSandboxRecoveries.jobId })
+        .from(workspaceSandboxRecoveries).where(eq(workspaceSandboxRecoveries.jobId, input.jobId));
+      if (sameJob) throw new Error('Sandbox dispatch already has a recovery record.');
+      // This statement inserted nothing and no previous dispatch exists for this job.
+      throw new WorkspaceSandboxUserBusyError();
+    }
   });
 }
 
@@ -51,7 +62,6 @@ async function revokeRecorded(
   adapter: WorkspaceSandboxRecoveryProvider, signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  if (journal.revokedAt) return;
   if (journal.jobId !== job.id || job.product !== 'ai-workspace' ||
       job.operation !== 'workspace-sandbox-task-v1' ||
       journal.provider !== adapter.provider || journal.providerVersion !== adapter.version ||
@@ -59,11 +69,13 @@ async function revokeRecorded(
         job.state.token !== journal.leaseToken)) {
     throw new Error('Sandbox recovery identity mismatch.');
   }
+  if (journal.revokedAt) return;
   const prepared = await prepareWorkspaceSandboxTaskPlan(journal.plan);
   if (prepared.planSha256 !== journal.planSha256 ||
       prepared.requestSha256 !== job.requestSha256 ||
       prepared.admission.idempotencyKey !== job.idempotencyKey ||
-      prepared.plan.scope.tenantId !== job.tenantId || prepared.plan.scope.projectId !== job.projectId) {
+      prepared.plan.scope.tenantId !== job.tenantId || prepared.plan.scope.projectId !== job.projectId ||
+      journal.activeUserId !== prepared.plan.scope.userId) {
     throw new Error('Sandbox recovery plan integrity mismatch.');
   }
   const pending = and(eq(workspaceSandboxRecoveries.jobId, job.id),
@@ -78,7 +90,7 @@ async function revokeRecorded(
   // The provider's idempotent revocation must cover in-flight creation.
   // Do not retain the copied user scope once that receipt is confirmed.
   await database.update(workspaceSandboxRecoveries)
-    .set({ revokedAt: sql`clock_timestamp()`, plan: null }).where(pending);
+    .set({ revokedAt: sql`clock_timestamp()`, plan: null, activeUserId: null }).where(pending);
 }
 
 /** Normal one-shot worker cleanup, including ambiguous create failures. */

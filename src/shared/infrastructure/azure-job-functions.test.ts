@@ -41,3 +41,15 @@ it('uses the Azure queue binding, surfaces database failures, and relays bounded
   await timer.mock.calls[0][1].handler({} as Timer, context);
   expect(worker.relay).toHaveBeenCalledWith(20);
 });
+
+it('registers sandbox recovery independently of execution handlers', async () => {
+  const { storageQueue, timer, worker, context } = fixture();
+  const recover = jest.fn().mockResolvedValue({ sandboxRevoked: 1, sandboxHeld: 1 });
+  registerSharedJobTriggers({ storageQueue, timer }, worker, 'shared-jobs', false, recover);
+  expect(storageQueue).not.toHaveBeenCalled();
+  expect(timer.mock.calls.map(([name]) => name)).toEqual(['recoverWorkspaceSandboxes', 'recoverSharedJobs']);
+  expect(timer.mock.calls[0][1]).toMatchObject({ useMonitor: true });
+  await timer.mock.calls[0][1].handler({} as Timer, context);
+  expect(recover).toHaveBeenCalledWith(expect.any(AbortSignal));
+  expect(context.warn).toHaveBeenCalledWith('Some sandbox revocations remain unconfirmed.', { sandboxRevoked: 1, sandboxHeld: 1 });
+});

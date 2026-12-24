@@ -1,5 +1,4 @@
 import type { Database } from '@/shared/db';
-import type { WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import { type CpuSandboxAdapter, type SandboxScope } from '@/shared/sandbox/contracts';
 import {
@@ -7,13 +6,18 @@ import {
   type WorkspaceSandboxAuthorizer,
   type WorkspaceSandboxSourceReader,
 } from '@/shared/sandbox/workspace-manager';
+import type { WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
 
 import {
   loadWorkspaceSandboxTaskPlan,
   persistWorkspaceSandboxTaskResult,
 } from './workspace-sandbox-task-plan-store';
 
-import { recordWorkspaceSandboxDispatch, revokeWorkspaceSandboxDispatch } from './workspace-sandbox-recovery-store';
+import {
+  recordWorkspaceSandboxDispatch,
+  revokeWorkspaceSandboxDispatch,
+  WorkspaceSandboxUserBusyError,
+} from './workspace-sandbox-recovery-store';
 
 const route = 'ai-workspace:workspace-sandbox-task-v1';
 const enabled = () => process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true';
@@ -86,7 +90,8 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
         result: { ...result, runtimeMs: Math.max(0, Date.now() - startedAt) },
       });
       outcome = result.status === 'succeeded' ? 'completed' : 'failed';
-    } catch {
+    } catch (error) {
+      if (error instanceof WorkspaceSandboxUserBusyError) providerCreateStarted = false;
       outcome = providerCreateStarted ? 'unknown' : 'not-dispatched';
     } finally {
       if (sessionId) {

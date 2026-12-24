@@ -12,6 +12,7 @@ export function registerSharedJobTriggers(
   worker: Worker,
   queueName: string,
   hasHandlers: boolean,
+  recoverSandboxes?: (signal: AbortSignal) => Promise<{ sandboxRevoked: number; sandboxHeld: number }>,
 ) {
   if (hasHandlers) {
     functions.storageQueue('consumeSharedJob', {
@@ -28,6 +29,20 @@ export function registerSharedJobTriggers(
       handler: async (_timer, context) => {
         const counts = await worker.relay(20);
         if (counts.sent < counts.attempted) context.warn('Some shared job messages remain pending.', counts);
+      },
+    });
+  }
+
+  // Recovery can remain configured while all execution routes are disabled.
+  // A separate monitored trigger avoids dependence on accounting recovery.
+  if (recoverSandboxes) {
+    functions.timer('recoverWorkspaceSandboxes', {
+      schedule: '0 */2 * * * *',
+      useMonitor: true,
+      handler: async (_timer, context) => {
+        const counts = await recoverSandboxes(AbortSignal.timeout(90_000));
+        if (counts.sandboxHeld) context.warn('Some sandbox revocations remain unconfirmed.', counts);
+        else context.log('Sandbox recovery completed.', counts);
       },
     });
   }

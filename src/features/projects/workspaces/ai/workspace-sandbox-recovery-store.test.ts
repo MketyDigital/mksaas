@@ -21,7 +21,7 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
       CREATE TABLE saas_template.users (id text PRIMARY KEY);
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');
       INSERT INTO saas_template.users VALUES ('user-fixture');`);
-    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries']) {
+    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0054_shared_gpu_slots', '0084_workspace_sandbox_task_plans', '0085_workspace_sandbox_recoveries']) {
       await pg.exec(readFileSync('src/shared/db/migrations/' + file + '.sql', 'utf8'));
     }
     const database = drizzle(pg) as unknown as Database;
@@ -46,6 +46,16 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     await expect(recordWorkspaceSandboxDispatch(database, input, adapter)).rejects.toThrow('already');
     await expect(recoverWorkspaceSandboxDispatches(database, adapter, signal)).resolves.toEqual({ sandboxRevoked: 0, sandboxHeld: 0 });
     expect(revoke).not.toHaveBeenCalled();
+    const second = await enqueueWorkspaceSandboxTask(database, {
+      scope, source, task: 'test', operationKey: '00000000-0000-4000-8000-000000000007',
+      limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const other = await jobs.claim({ version: 1, jobId: second.jobId });
+    if (!other) throw new Error('Missing second fixture lease.');
+    await expect(recordWorkspaceSandboxDispatch(database, {
+      jobId: other.id, tenantId, projectId, leaseToken: other.state.token,
+    }, adapter)).rejects.toThrow('already active');
+    await jobs.settle(other.id, other.state.token, 'not-dispatched');
     await jobs.settle(job.id, job.state.token, 'unknown');
     // The journal must still be usable after the originating user is deleted.
     await pg.exec("DELETE FROM saas_template.users WHERE id = 'user-fixture'");
@@ -55,9 +65,9 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     expect(revoke).toHaveBeenCalledTimes(2);
     expect(revoke.mock.calls[1][0]).toMatchObject({ sandboxId: job.id, scope });
     await expect(recoverWorkspaceSandboxDispatches(database, adapter, signal)).resolves.toEqual({ sandboxRevoked: 0, sandboxHeld: 0 });
-    const journal = await pg.query('SELECT plan, revoked_at FROM saas_template.workspace_sandbox_recoveries');
-    expect(journal.rows[0]).toMatchObject({ plan: null, revoked_at: expect.anything() });
-    const state = await pg.query("SELECT state->>'status' AS status FROM saas_template.shared_jobs");
+    const journal = await pg.query('SELECT plan, revoked_at, active_user_id FROM saas_template.workspace_sandbox_recoveries');
+    expect(journal.rows[0]).toMatchObject({ plan: null, active_user_id: null, revoked_at: expect.anything() });
+    const state = await pg.query("SELECT state->>'status' AS status FROM saas_template.shared_jobs WHERE id = $1", [job.id]);
     expect(state.rows[0]).toMatchObject({ status: 'reconcile' });
   } finally {
     await pg.close();
