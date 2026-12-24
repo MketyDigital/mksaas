@@ -1,0 +1,128 @@
+import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+
+import type { Database } from '@/shared/db';
+import { sharedJobs, workspaceSandboxRecoveries, workspaceSandboxTaskPlans } from '@/shared/db/schema';
+import { assertSandboxRequest } from '@/shared/sandbox/contracts';
+import { recoverWorkspaceSandbox, type WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
+
+import { loadWorkspaceSandboxTaskPlan, prepareWorkspaceSandboxTaskPlan } from './workspace-sandbox-task-plan-store';
+
+type ProviderIdentity = Pick<WorkspaceSandboxRecoveryProvider, 'provider' | 'version'>;
+type Dispatch = { jobId: string; tenantId: string; projectId: string; leaseToken: string };
+type RecoveryRow = typeof workspaceSandboxRecoveries.$inferSelect;
+type JobRow = typeof sharedJobs.$inferSelect;
+
+function assertProvider(identity: ProviderIdentity) {
+  if (![identity.provider, identity.version].every((value) =>
+    typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value))) {
+    throw new Error('Invalid sandbox recovery provider identity.');
+  }
+}
+
+/** Must commit before any provider create. A journal is single-use per stable job ID. */
+export async function recordWorkspaceSandboxDispatch(
+  database: Pick<Database, 'transaction'>, input: Dispatch, identity: ProviderIdentity,
+) {
+  assertProvider(identity);
+  await database.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: sharedJobs.id }).from(sharedJobs)
+      .innerJoin(workspaceSandboxTaskPlans, eq(workspaceSandboxTaskPlans.jobId, sharedJobs.id))
+      .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
+        eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'ai-workspace'),
+        eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
+        sql`${sharedJobs.state}->>'status' = 'leased'`,
+        sql`${sharedJobs.state}->>'token' = ${input.leaseToken}`,
+        gt(sharedJobs.leaseUntil, sql`clock_timestamp()`))).for('update');
+    if (!locked) throw new Error('Sandbox dispatch lease is unavailable.');
+    const prepared = await loadWorkspaceSandboxTaskPlan(tx, input.jobId, input.tenantId, input.projectId);
+    if (!prepared) throw new Error('Sandbox dispatch plan is unavailable.');
+    assertSandboxRequest({ sandboxId: input.jobId, scope: prepared.plan.scope,
+      source: prepared.plan.source, limits: prepared.plan.limits });
+    const [recorded] = await tx.insert(workspaceSandboxRecoveries).values({
+      jobId: input.jobId, leaseToken: input.leaseToken, provider: identity.provider,
+      providerVersion: identity.version, planSha256: prepared.planSha256, plan: prepared.plan,
+    }).onConflictDoNothing().returning({ id: workspaceSandboxRecoveries.jobId });
+    if (!recorded) throw new Error('Sandbox dispatch already has a recovery record.');
+  });
+}
+
+async function revokeRecorded(
+  database: Database, journal: RecoveryRow, job: JobRow,
+  adapter: WorkspaceSandboxRecoveryProvider, signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  if (journal.revokedAt) return;
+  if (journal.jobId !== job.id || job.product !== 'ai-workspace' ||
+      job.operation !== 'workspace-sandbox-task-v1' ||
+      journal.provider !== adapter.provider || journal.providerVersion !== adapter.version ||
+      ((job.state.status === 'leased' || job.state.status === 'reconcile') &&
+        job.state.token !== journal.leaseToken)) {
+    throw new Error('Sandbox recovery identity mismatch.');
+  }
+  const prepared = await prepareWorkspaceSandboxTaskPlan(journal.plan);
+  if (prepared.planSha256 !== journal.planSha256 ||
+      prepared.requestSha256 !== job.requestSha256 ||
+      prepared.admission.idempotencyKey !== job.idempotencyKey ||
+      prepared.plan.scope.tenantId !== job.tenantId || prepared.plan.scope.projectId !== job.projectId) {
+    throw new Error('Sandbox recovery plan integrity mismatch.');
+  }
+  const pending = and(eq(workspaceSandboxRecoveries.jobId, job.id),
+    eq(workspaceSandboxRecoveries.leaseToken, journal.leaseToken), isNull(workspaceSandboxRecoveries.revokedAt));
+  const [attempted] = await database.update(workspaceSandboxRecoveries)
+    .set({ attemptedAt: sql`clock_timestamp()` }).where(pending)
+    .returning({ id: workspaceSandboxRecoveries.jobId });
+  if (!attempted) return;
+  await recoverWorkspaceSandbox({ sandboxId: job.id, scope: prepared.plan.scope,
+    source: prepared.plan.source, limits: prepared.plan.limits },
+    { provider: journal.provider, version: journal.providerVersion }, adapter, signal);
+  // The provider's idempotent revocation must cover in-flight creation.
+  // Do not retain the copied user scope once that receipt is confirmed.
+  await database.update(workspaceSandboxRecoveries)
+    .set({ revokedAt: sql`clock_timestamp()`, plan: null }).where(pending);
+}
+
+/** Normal one-shot worker cleanup, including ambiguous create failures. */
+export async function revokeWorkspaceSandboxDispatch(
+  database: Database, input: Dispatch, adapter: WorkspaceSandboxRecoveryProvider, signal: AbortSignal,
+) {
+  const [row] = await database.select({ journal: workspaceSandboxRecoveries, job: sharedJobs })
+    .from(workspaceSandboxRecoveries).innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxRecoveries.jobId))
+    .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
+      eq(sharedJobs.projectId, input.projectId), eq(workspaceSandboxRecoveries.leaseToken, input.leaseToken)));
+  if (!row) throw new Error('Sandbox recovery record is unavailable.');
+  await revokeRecorded(database, row.journal, row.job, adapter, signal);
+}
+
+/** Scheduler entry point. No creation, rerun, or job outcome inferred from cleanup.
+ * Revocation is idempotent, so overlapping sweeps are safe. An active lease is
+ * never selected. Failed rows rotate to the back rather than starving others.
+ */
+export async function recoverWorkspaceSandboxDispatches(
+  database: Database, adapter: WorkspaceSandboxRecoveryProvider, signal: AbortSignal, batchSize = 5,
+) {
+  assertProvider(adapter);
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 20) throw new Error('Invalid sandbox recovery batch.');
+  signal.throwIfAborted();
+  const rows = await database.select({ journal: workspaceSandboxRecoveries, job: sharedJobs })
+    .from(workspaceSandboxRecoveries).innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxRecoveries.jobId))
+    .where(and(eq(sharedJobs.product, 'ai-workspace'), eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
+      eq(workspaceSandboxRecoveries.provider, adapter.provider),
+      eq(workspaceSandboxRecoveries.providerVersion, adapter.version),
+      isNull(workspaceSandboxRecoveries.revokedAt),
+      or(sql`${sharedJobs.state}->>'status' IN ('reconcile', 'completed', 'failed')`,
+        and(sql`${sharedJobs.state}->>'status' = 'leased'`, lte(sharedJobs.leaseUntil, sql`clock_timestamp()`)))))
+    .orderBy(sql`${workspaceSandboxRecoveries.attemptedAt} NULLS FIRST`, workspaceSandboxRecoveries.jobId)
+    .limit(batchSize);
+  let sandboxRevoked = 0;
+  let sandboxHeld = 0;
+  for (const row of rows) {
+    if (signal.aborted) break;
+    try {
+      await revokeRecorded(database, row.journal, row.job, adapter, signal);
+      sandboxRevoked++;
+    } catch {
+      sandboxHeld++;
+    }
+  }
+  return { sandboxRevoked, sandboxHeld };
+}

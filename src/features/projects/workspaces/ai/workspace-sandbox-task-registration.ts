@@ -1,4 +1,5 @@
 import type { Database } from '@/shared/db';
+import type { WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import { type CpuSandboxAdapter, type SandboxScope } from '@/shared/sandbox/contracts';
 import {
@@ -12,11 +13,13 @@ import {
   persistWorkspaceSandboxTaskResult,
 } from './workspace-sandbox-task-plan-store';
 
+import { recordWorkspaceSandboxDispatch, revokeWorkspaceSandboxDispatch } from './workspace-sandbox-recovery-store';
+
 const route = 'ai-workspace:workspace-sandbox-task-v1';
 const enabled = () => process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true';
 
 export interface WorkspaceSandboxTaskWorkerDependencies {
-  adapter: CpuSandboxAdapter;
+  adapter: CpuSandboxAdapter & WorkspaceSandboxRecoveryProvider;
   sourceReader: WorkspaceSandboxSourceReader;
   authorizer: WorkspaceSandboxAuthorizer;
   expectedPreviewOrigin: string;
@@ -28,7 +31,9 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
   dependencies?: WorkspaceSandboxTaskWorkerDependencies,
 ): readonly [string, JobHandlerRegistration] | null {
   if (!enabled()) return null;
-  if (!dependencies) throw new Error('Workspace sandbox task dependencies are unavailable.');
+  if (!dependencies || typeof dependencies.adapter?.revoke !== 'function') {
+    throw new Error('Workspace sandbox task dependencies are unavailable.');
+  }
   const manager = createWorkspaceSandboxManager({ enabled: true, ...dependencies });
 
   const handler: JobHandlerRegistration = async (job, signal, inputs) => {
@@ -50,6 +55,7 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
       return 'not-dispatched';
     }
 
+    const dispatch = { jobId: job.id, tenantId: job.tenantId, projectId: job.projectId, leaseToken: job.state.token };
     let sessionId: string | undefined;
     let providerCreateStarted = false;
     let outcome: 'completed' | 'failed' | 'not-dispatched' | 'unknown' = 'unknown';
@@ -61,8 +67,9 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
         source: prepared.plan.source,
         limits: prepared.plan.limits,
         sandboxId: job.id,
-      }, signal, () => {
+      }, signal, async () => {
         providerCreateStarted = true;
+        await recordWorkspaceSandboxDispatch(database, dispatch, dependencies.adapter);
         sessionId = job.id;
       });
       sessionId = opened.sessionId;
@@ -85,6 +92,13 @@ export function createWorkspaceSandboxTaskWorkerRegistration(
       if (sessionId) {
         try {
           await manager.close(prepared.plan.scope as SandboxScope, sessionId);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
+      if (providerCreateStarted) {
+        try {
+          await revokeWorkspaceSandboxDispatch(database, dispatch, dependencies.adapter, AbortSignal.timeout(20_000));
         } catch {
           cleanupFailed = true;
         }
