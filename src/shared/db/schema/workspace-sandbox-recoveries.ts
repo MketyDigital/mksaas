@@ -13,6 +13,8 @@ export const workspaceSandboxRecoveries = appSchema.table('workspace_sandbox_rec
   providerVersion: varchar('provider_version', { length: 128 }).notNull(),
   planSha256: varchar('plan_sha256', { length: 64 }).notNull(),
   activeUserId: text('active_user_id'),
+  // Preview access is scoped to the same leased job and scrubbed on revocation.
+  preview: jsonb('preview').$type<Record<string, unknown> | null>(),
   nativeAllocation: jsonb('native_allocation').$type<Record<string, unknown> | null>(),
   plan: jsonb('plan').$type<Record<string, unknown> | null>(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

@@ -388,6 +388,27 @@ export function createWorkspaceSandboxManager(options: WorkspaceSandboxManagerOp
       }
     },
 
+    async startPrivatePreview(scope: SandboxScope, sessionId: string, signal: AbortSignal) {
+      const { adapter: provider, authorizer: canExecute } = requireRuntime();
+      if (!provider.startPrivatePreview) throw new Error('Private preview unavailable.');
+      await runUntilAborted(signal, () => canExecute.assertCanExecute(scope, signal));
+      const session = ownedSession(scope, sessionId);
+      if (session.busy) throw new Error('Sandbox session is busy.');
+      assertUsable(session, currentTime());
+      session.busy = true;
+      try {
+        const linked = AbortSignal.any([signal, session.abort.signal,
+          AbortSignal.timeout(Math.min(30_000, Math.max(1, session.handle.expiresAt - currentTime())))]);
+        const receipt = await runUntilAborted(linked, () => provider.startPrivatePreview!(session.handle, linked));
+        linked.throwIfAborted();
+        if (!Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= currentTime() ||
+            receipt.expiresAt > session.handle.expiresAt || !Number.isInteger(receipt.port) ||
+            receipt.port < 1024 || receipt.port > 65535) throw new Error('Private preview receipt invalid.');
+        session.lastActivityAt = currentTime();
+        return receipt;
+      } finally { session.busy = false; }
+    },
+
     async preview(
       scope: SandboxScope,
       sessionId: string,

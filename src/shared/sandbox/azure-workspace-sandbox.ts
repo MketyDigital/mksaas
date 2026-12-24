@@ -1,6 +1,6 @@
 import {
   assertSandboxActive, assertSandboxHandle, assertSandboxRequest,
-  MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES,
+  MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES, WORKSPACE_PRIVATE_PREVIEW_PORT,
   type CpuSandboxAdapter, type SandboxHandle, type SandboxLimits, type SandboxRequest,
   type SandboxTask, type SandboxTaskResult,
 } from './contracts';
@@ -44,6 +44,10 @@ export interface AzureWorkspaceSandboxTransport {
   restore(nativeId: string, archive: Uint8Array<ArrayBuffer>, limits: SandboxLimits, signal: AbortSignal): Promise<void>;
   /** Fixed run/build/test task enumeration; bound output at the transport. */
   execute(nativeId: string, task: SandboxTask, maxOutputBytes: number, signal: AbortSignal): Promise<SandboxTaskResult>;
+  /** Fixed runner + private ingress; no anonymous/public port publication. */
+  startPrivatePreview?(nativeId: string, port: number, signal: AbortSignal): Promise<{
+    nativeId: string; port: number; expiresAt: number; privateIngress: true;
+  }>;
   /** Authoritative deletion of this exact native instance, including ports.
    * Not a suspend, asynchronous delete acceptance, or label lookup miss.
    */
@@ -178,6 +182,22 @@ export function createAzureWorkspaceSandboxAdapter(options: {
       }
       session.phase = 'executed';
       return result;
+    },
+
+    async startPrivatePreview(handle, signal) {
+      const session = await active(handle, signal);
+      if (!transport.startPrivatePreview || session.phase !== 'ready') throw new Error('Private preview unavailable.');
+      session.phase = 'executing';
+      const receipt = await transport.startPrivatePreview(session.nativeId, WORKSPACE_PRIVATE_PREVIEW_PORT, signal);
+      signal.throwIfAborted();
+      if (receipt.nativeId !== session.nativeId || receipt.port !== WORKSPACE_PRIVATE_PREVIEW_PORT ||
+          receipt.privateIngress !== true || !Number.isSafeInteger(receipt.expiresAt) ||
+          receipt.expiresAt <= now() || receipt.expiresAt > handle.expiresAt) {
+        throw new Error('Private preview receipt invalid.');
+      }
+      await active(handle, signal);
+      session.phase = 'executed';
+      return { port: receipt.port, expiresAt: receipt.expiresAt };
     },
 
     async preview() { throw new Error('Azure execution preview is unavailable for one-shot tasks.'); },

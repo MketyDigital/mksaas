@@ -95,7 +95,7 @@ async function revokeRecorded(
   // The provider's idempotent revocation must cover in-flight creation.
   // Do not retain the copied user scope once that receipt is confirmed.
   await database.update(workspaceSandboxRecoveries)
-    .set({ revokedAt: sql`clock_timestamp()`, plan: null, activeUserId: null }).where(pending);
+    .set({ revokedAt: sql`clock_timestamp()`, plan: null, activeUserId: null, preview: null }).where(pending);
 }
 
 /** Normal one-shot worker cleanup, including ambiguous create failures. */

@@ -34,7 +34,7 @@ const planSchema = z.strictObject({
   }),
   operationKey: uuid,
   source: artifactSchema,
-  task: z.enum(['run', 'build', 'test']),
+  task: z.enum(['run', 'build', 'test', 'preview']),
   limits: limitsSchema,
 });
 export const workspaceSandboxTaskResultSchema = z.strictObject({

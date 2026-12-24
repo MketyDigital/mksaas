@@ -42,6 +42,13 @@ export interface SandboxPreview {
   expiresAt: number;
 }
 
+export interface SandboxPrivatePreview {
+  port: number;
+  expiresAt: number;
+}
+
+export const WORKSPACE_PRIVATE_PREVIEW_PORT = 3000;
+
 export interface CpuSandboxAdapter {
   readonly provider: string;
   readonly version: string;
@@ -60,6 +67,8 @@ export interface CpuSandboxAdapter {
   ): Promise<void>;
   execute(handle: SandboxHandle, task: SandboxTask, signal: AbortSignal): Promise<SandboxTaskResult>;
   preview(handle: SandboxHandle, port: number, signal: AbortSignal): Promise<SandboxPreview>;
+  /** Start a fixed runner with private ingress only; never publish a guest URL. */
+  startPrivatePreview?(handle: SandboxHandle, signal: AbortSignal): Promise<SandboxPrivatePreview>;
   /** Revoke preview access and destroy the session. Retrying an already destroyed session succeeds. */
   destroy(handle: SandboxHandle, signal: AbortSignal): Promise<void>;
 }

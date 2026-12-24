@@ -617,6 +617,13 @@
       "when": 1798050000003,
       "tag": "0087_workspace_sandbox_native_allocation",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798050000004,
+      "tag": "0088_workspace_sandbox_preview",
+      "breakpoints": true
     }
   ]
 }
