@@ -141,6 +141,7 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     await expect(native.beginRevoke(request)).rejects.toThrow('ambiguous');
     await expect(cancelWorkspaceSandboxTask(database, { ...owner, jobId: nativeJob.id })).resolves.toEqual({ state: 'cancelling' });
     await native.recordCreated(request, 'provider-generated-id');
+    await expect(native.assertActive(request, 'provider-generated-id')).rejects.toThrow('not active');
     await expect(native.beginRevoke(request)).resolves.toEqual({ state: 'allocated', nativeId: 'provider-generated-id' });
     await expect(native.confirmDeleted(request, 'wrong-id')).rejects.toThrow('receipt mismatch');
     await native.confirmDeleted(request, 'provider-generated-id');
