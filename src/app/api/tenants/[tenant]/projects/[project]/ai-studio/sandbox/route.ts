@@ -77,7 +77,7 @@ export async function GET(request: Request, context: Context) {
       jobId: jobId!, tenantId: scope.tenantId, projectId: scope.projectId, userId: scope.userId,
     });
     if (!result) return json({ error: 'Sandbox task unavailable.' }, 404);
-    return json(result, result.state === 'pending' ? 202 : 200);
+    return json(result, result.state === 'pending' || result.state === 'reconcile' ? 202 : 200);
   });
 }
 

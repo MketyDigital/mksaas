@@ -8,8 +8,8 @@ import type { Database } from '@/shared/db';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 import { DEFAULT_SANDBOX_LIMITS } from '@/shared/sandbox/contracts';
 
-import { recordWorkspaceSandboxDispatch, recoverWorkspaceSandboxDispatches } from './workspace-sandbox-recovery-store';
-import { enqueueWorkspaceSandboxTask } from './workspace-sandbox-task-plan-store';
+import { finalizeRecoveredWorkspaceSandboxTasks, recordWorkspaceSandboxDispatch, recoverWorkspaceSandboxDispatches, revokeWorkspaceSandboxDispatch } from './workspace-sandbox-recovery-store';
+import { enqueueWorkspaceSandboxTask, loadWorkspaceSandboxTaskPlan, persistWorkspaceSandboxTaskResult, readWorkspaceSandboxTaskResult } from './workspace-sandbox-task-plan-store';
 
 it('journals a leased dispatch before creation and retries only orphan recovery until confirmed', async () => {
   const pg = new PGlite();
@@ -69,6 +69,32 @@ it('journals a leased dispatch before creation and retries only orphan recovery 
     expect(journal.rows[0]).toMatchObject({ plan: null, active_user_id: null, revoked_at: expect.anything() });
     const state = await pg.query("SELECT state->>'status' AS status FROM saas_template.shared_jobs WHERE id = $1", [job.id]);
     expect(state.rows[0]).toMatchObject({ status: 'reconcile' });
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 0 });
+
+    // A different user has a result durably written before a crash in cleanup.
+    await pg.exec("INSERT INTO saas_template.users VALUES ('user-result')");
+    const resultTask = await enqueueWorkspaceSandboxTask(database, {
+      scope: { ...scope, userId: 'user-result' }, source, task: 'build',
+      operationKey: '00000000-0000-4000-8000-000000000008', limits: DEFAULT_SANDBOX_LIMITS,
+    }, async () => {});
+    const resultJob = await jobs.claim({ version: 1, jobId: resultTask.jobId });
+    if (!resultJob) throw new Error('Missing result fixture lease.');
+    const resultInput = { jobId: resultJob.id, tenantId, projectId, leaseToken: resultJob.state.token };
+    await recordWorkspaceSandboxDispatch(database, resultInput, adapter);
+    const prepared = await loadWorkspaceSandboxTaskPlan(database, resultJob.id, tenantId, projectId);
+    if (!prepared) throw new Error('Missing result plan.');
+    await persistWorkspaceSandboxTaskResult(database, {
+      jobId: resultJob.id, leaseToken: resultJob.state.token, requestSha256: prepared.requestSha256,
+      planSha256: prepared.planSha256, result: { status: 'succeeded', output: 'built', outputTruncated: false, runtimeMs: 1 },
+    });
+    await jobs.settle(resultJob.id, resultJob.state.token, 'unknown');
+    const owner = { jobId: resultJob.id, tenantId, projectId, userId: 'user-result' };
+    await expect(readWorkspaceSandboxTaskResult(database, owner)).resolves.toEqual({ state: 'reconcile' });
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 0 });
+    await revokeWorkspaceSandboxDispatch(database, resultInput, adapter, signal);
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 1 });
+    await expect(readWorkspaceSandboxTaskResult(database, owner)).resolves.toMatchObject({ state: 'completed', result: { output: 'built' } });
+    await expect(finalizeRecoveredWorkspaceSandboxTasks(database, signal)).resolves.toEqual({ sandboxFinalized: 0 });
   } finally {
     await pg.close();
   }

@@ -1,11 +1,16 @@
-import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
 import { sharedJobs, workspaceSandboxRecoveries, workspaceSandboxTaskPlans } from '@/shared/db/schema';
+import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 import { assertSandboxRequest } from '@/shared/sandbox/contracts';
 import { recoverWorkspaceSandbox, type WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
 
-import { loadWorkspaceSandboxTaskPlan, prepareWorkspaceSandboxTaskPlan } from './workspace-sandbox-task-plan-store';
+import {
+  loadWorkspaceSandboxTaskPlan,
+  prepareWorkspaceSandboxTaskPlan,
+  workspaceSandboxTaskResultSchema,
+} from './workspace-sandbox-task-plan-store';
 
 type ProviderIdentity = Pick<WorkspaceSandboxRecoveryProvider, 'provider' | 'version'>;
 type Dispatch = { jobId: string; tenantId: string; projectId: string; leaseToken: string };
@@ -137,4 +142,48 @@ export async function recoverWorkspaceSandboxDispatches(
     }
   }
   return { sandboxRevoked, sandboxHeld };
+}
+
+/** Finalize only an existing, lease-written result after confirmed permanent
+ * revocation. A missing result is NOT a failure receipt and remains held.
+ * This step never contacts the provider or repeats execution.
+ */
+export async function finalizeRecoveredWorkspaceSandboxTasks(
+  database: Database, signal: AbortSignal, batchSize = 5,
+) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 20) throw new Error('Invalid sandbox finalization batch.');
+  signal.throwIfAborted();
+  const rows = await database.select({
+    journal: workspaceSandboxRecoveries, job: sharedJobs, stored: workspaceSandboxTaskPlans,
+  }).from(workspaceSandboxRecoveries)
+    .innerJoin(sharedJobs, eq(sharedJobs.id, workspaceSandboxRecoveries.jobId))
+    .innerJoin(workspaceSandboxTaskPlans, eq(workspaceSandboxTaskPlans.jobId, sharedJobs.id))
+    .where(and(eq(sharedJobs.product, 'ai-workspace'), eq(sharedJobs.operation, 'workspace-sandbox-task-v1'),
+      sql`${sharedJobs.state}->>'status' = 'reconcile'`,
+      isNotNull(workspaceSandboxRecoveries.revokedAt), isNull(workspaceSandboxRecoveries.plan),
+      isNull(workspaceSandboxRecoveries.activeUserId),
+      isNotNull(workspaceSandboxTaskPlans.result), isNotNull(workspaceSandboxTaskPlans.completedAt)))
+    .orderBy(workspaceSandboxRecoveries.revokedAt, sharedJobs.id).limit(batchSize);
+  const jobs = createPostgresJobDelivery(database, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
+  let sandboxFinalized = 0;
+  for (const { journal, job, stored } of rows) {
+    if (signal.aborted) break;
+    try {
+      if (job.state.status !== 'reconcile' || job.state.token !== journal.leaseToken ||
+          !journal.revokedAt || !stored.completedAt || !stored.result ||
+          stored.completedAt.getTime() > journal.revokedAt.getTime()) continue;
+      const prepared = await prepareWorkspaceSandboxTaskPlan(stored.plan);
+      if (prepared.plan.scope.tenantId !== job.tenantId || prepared.plan.scope.projectId !== job.projectId ||
+          stored.userId !== prepared.plan.scope.userId || prepared.planSha256 !== stored.planSha256 ||
+          prepared.planSha256 !== journal.planSha256 || prepared.requestSha256 !== job.requestSha256 ||
+          prepared.admission.idempotencyKey !== job.idempotencyKey) continue;
+      const result = workspaceSandboxTaskResultSchema.parse(stored.result);
+      signal.throwIfAborted();
+      if (await jobs.finalizeReconciledJob(prepared.admission.scope, job.id, journal.leaseToken,
+        result.status === 'succeeded' ? 'completed' : 'failed')) sandboxFinalized++;
+    } catch {
+      // Preserve reconciliation if the receipt cannot be verified.
+    }
+  }
+  return { sandboxFinalized };
 }

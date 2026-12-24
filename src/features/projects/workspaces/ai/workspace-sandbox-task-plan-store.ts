@@ -37,7 +37,7 @@ const planSchema = z.strictObject({
   task: z.enum(['run', 'build', 'test']),
   limits: limitsSchema,
 });
-const resultSchema = z.strictObject({
+export const workspaceSandboxTaskResultSchema = z.strictObject({
   status: z.enum(['succeeded', 'failed', 'timed-out', 'cancelled']),
   output: z.string().max(65_536),
   outputTruncated: z.boolean(),
@@ -126,7 +126,7 @@ export async function persistWorkspaceSandboxTaskResult(
   database: Pick<Database, 'transaction'>,
   input: { jobId: string; leaseToken: string; requestSha256: string; planSha256: string; result: unknown },
 ) {
-  const result = resultSchema.parse(input.result);
+  const result = workspaceSandboxTaskResultSchema.parse(input.result);
   return database.transaction(async (tx) => {
     const [row] = await tx.select({ stored: workspaceSandboxTaskPlans, job: sharedJobs })
       .from(workspaceSandboxTaskPlans)
@@ -146,7 +146,7 @@ export async function persistWorkspaceSandboxTaskResult(
       throw new Error('Workspace sandbox task result plan mismatch.');
     }
     if (row.stored.result) {
-      if (JSON.stringify(resultSchema.parse(row.stored.result)) !== JSON.stringify(result)) {
+      if (JSON.stringify(workspaceSandboxTaskResultSchema.parse(row.stored.result)) !== JSON.stringify(result)) {
         throw new Error('Workspace sandbox task result conflict.');
       }
       return;
@@ -182,11 +182,16 @@ export async function readWorkspaceSandboxTaskResult(
     throw new Error('Workspace sandbox task result integrity mismatch.');
   }
   const state = row.job.state.status;
+  if (state === 'reconcile') return { state: 'reconcile' as const };
   if (state !== 'completed' && state !== 'failed') return { state: 'pending' as const };
+  if (!row.stored.result && !row.stored.completedAt && state === 'failed') {
+    // Retry exhaustion can fail a job without ever dispatching customer code.
+    return { state, result: null, completedAt: null };
+  }
   if (!row.stored.result || !row.stored.completedAt) {
     throw new Error('Settled workspace sandbox task result is unavailable.');
   }
-  const result = resultSchema.parse(row.stored.result);
+  const result = workspaceSandboxTaskResultSchema.parse(row.stored.result);
   if ((state === 'completed') !== (result.status === 'succeeded')) {
     throw new Error('Workspace sandbox task result disagrees with its job state.');
   }

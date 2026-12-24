@@ -160,4 +160,10 @@ describe('workspace sandbox task API', () => {
       userId: 'user-1',
     });
   });
+  it('reports reconciliation distinctly without exposing provisional output', async () => {
+    jest.mocked(readWorkspaceSandboxTaskResult).mockResolvedValue({ state: 'reconcile' });
+    const response = await GET(request('GET', 'https://example.test/api/sandbox?jobId=66666666-6666-4666-8666-666666666666'), context());
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({ state: 'reconcile' });
+  });
 });

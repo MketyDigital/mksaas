@@ -3,7 +3,7 @@ import { app } from '@azure/functions';
 import { ManagedIdentityCredential } from '@azure/identity';
 
 import { createSharedJobWorker } from '@/features/ai-runtime/server/shared-job-worker';
-import { recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
+import { finalizeRecoveredWorkspaceSandboxTasks, recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { createArtifactVerificationHandlers } from '@/shared/infrastructure/artifact-verification-job';
@@ -93,6 +93,7 @@ export function startSharedJobFunctions(
         sandboxRevoked += counts.sandboxRevoked;
         sandboxHeld += counts.sandboxHeld;
       }
-      return { sandboxRevoked, sandboxHeld };
+      const finalized = signal.aborted ? { sandboxFinalized: 0 } : await finalizeRecoveredWorkspaceSandboxTasks(database, signal, 5);
+      return { sandboxRevoked, sandboxHeld, ...finalized };
     }) : undefined);
 }
