@@ -5,6 +5,8 @@ ALTER TABLE growth_content ADD COLUMN studio_missing_count INTEGER NOT NULL DEFA
 ALTER TABLE growth_content ADD COLUMN studio_archived_at INTEGER;
 ALTER TABLE growth_content ADD COLUMN studio_probe_message_id INTEGER;
 ALTER TABLE growth_content ADD COLUMN studio_source_time INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE growth_content ADD COLUMN studio_source_update_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE growth_content ADD COLUMN studio_is_current INTEGER NOT NULL DEFAULT 1;
 
 -- Existing actions may reference older revisions; bring their payloads up to date.
 UPDATE growth_content AS old SET
@@ -17,5 +19,10 @@ WHERE old.source_chat_id IS NOT NULL AND old.source_message_id IS NOT NULL
  AND EXISTS(SELECT 1 FROM growth_content newer WHERE newer.customer_id=old.customer_id AND newer.assistant_id=old.assistant_id
  AND newer.campaign_id=old.campaign_id AND newer.source_chat_id=old.source_chat_id AND newer.source_message_id=old.source_message_id AND newer.revision>old.revision);
 
+UPDATE growth_content AS co SET studio_source_update_id=(
+ SELECT MAX(latest.revision) FROM growth_content latest WHERE latest.customer_id=co.customer_id AND latest.assistant_id=co.assistant_id AND latest.campaign_id=co.campaign_id AND latest.source_chat_id=co.source_chat_id AND latest.source_message_id=co.source_message_id),
+ studio_is_current=CASE WHEN EXISTS(SELECT 1 FROM growth_content newer WHERE newer.customer_id=co.customer_id AND newer.assistant_id=co.assistant_id AND newer.campaign_id=co.campaign_id AND newer.source_chat_id=co.source_chat_id AND newer.source_message_id=co.source_message_id AND newer.revision>co.revision) THEN 0 ELSE 1 END
+ WHERE source_chat_id IS NOT NULL AND source_message_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_growth_studio_due ON growth_content(studio_next_check_at,customer_id,assistant_id,campaign_id,source_chat_id,source_message_id)
- WHERE source_chat_id IS NOT NULL AND source_message_id IS NOT NULL AND studio_archived_at IS NULL;
+ WHERE source_chat_id IS NOT NULL AND source_message_id IS NOT NULL AND studio_archived_at IS NULL AND studio_is_current=1;
