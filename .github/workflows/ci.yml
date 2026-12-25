@@ -53,6 +53,8 @@ jobs:
         run: pnpm test:braces-depth
 
       - name: Run tests
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
         run: pnpm test
 
       - name: Run Studio CPU media fixture
