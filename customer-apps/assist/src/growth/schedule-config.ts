@@ -110,7 +110,7 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
    const q=await db.prepare("SELECT * FROM growth_sequences WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=?").bind(...scope,path[5]).first<any>();
    if(!q||q.sequence_key!==seq.key)return json({error:"growth_sequence_not_found"},404);
    for(const step of seq.steps){
-    if(!await db.prepare("SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,step.contentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);
+    if(!await db.prepare("SELECT 1 FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,step.contentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);
     if(!await scheduledActionsValid(db,scope,row.verified_bot_username,step))return json({error:"growth_schedule_actions_invalid"},400);
    }
    const token=crypto.randomUUID(),at=now();
@@ -176,7 +176,7 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
     AND due_at=? AND content_id=? AND audience=? AND action_mode=? AND action_keys_json=?
     AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=growth_broadcasts.id)
     AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=growth_broadcasts.customer_id AND g.assistant_id=growth_broadcasts.assistant_id AND g.id=growth_broadcasts.campaign_id AND g.status IN ('draft','paused','active'))
-    AND EXISTS(SELECT 1 FROM growth_content co WHERE co.customer_id=growth_broadcasts.customer_id AND co.assistant_id=growth_broadcasts.assistant_id AND co.campaign_id=growth_broadcasts.campaign_id AND co.id=? AND (co.kind='text' OR co.source_bot_id=?))
+    AND EXISTS(SELECT 1 FROM growth_content co WHERE co.customer_id=growth_broadcasts.customer_id AND co.assistant_id=growth_broadcasts.assistant_id AND co.campaign_id=growth_broadcasts.campaign_id AND co.id=? AND co.studio_archived_at IS NULL AND (co.kind='text' OR co.source_bot_id=?))
     AND NOT EXISTS(SELECT 1 FROM json_each(?) j WHERE NOT EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=growth_broadcasts.customer_id AND a.assistant_id=growth_broadcasts.assistant_id AND a.campaign_id=growth_broadcasts.campaign_id AND a.action_key=j.value))`).bind(body.contentId,body.audience,body.dueAt,actions.actionMode,JSON.stringify(actions.actionKeys),...scope,path[5],body.expectedDueAt,body.expectedContentId,body.expectedAudience,body.expectedActionMode,body.expectedActionKeys,body.contentId,row.verified_bot_id??"",JSON.stringify(actions.actionKeys)).run();
    return Number(result.meta.changes||0)?json({ok:true}):json({error:"growth_broadcast_started_or_changed"},409);
   }
@@ -187,7 +187,7 @@ export async function handleGrowthScheduleApi(request:Request,db:D1Database,sess
  if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
  if(request.method!=="POST"||path.length!==5)return json({error:"method_not_allowed"},405);
  const body=await request.json<any>().catch(()=>null),at=now();
- const contentExists=async(id:string)=>Boolean(await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,id,row.verified_bot_id??"").first());
+ const contentExists=async(id:string)=>Boolean(await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,id,row.verified_bot_id??"").first());
  if(kind==="sequences"){
   let seq;try{seq=normalizeSequence(body)}catch{return json({error:"invalid_growth_sequence"},400)}
   if(!["draft","paused","active"].includes(row.status))return json({error:"growth_campaign_archived"},409);

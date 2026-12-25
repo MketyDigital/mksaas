@@ -1,5 +1,11 @@
 # Current Repository Workstream Status
 
+## 2026-12-25 — P5.01 offline evidence and `main` reconciliation
+
+[CI run 51622192853](https://github.com/MketyDigital/mksaas/actions/runs/51622192853) passed all nine jobs on `978ad82dc641fc0608595bc20230ef4e9447d5ae`, including the pinned sandbox SDK and network-disabled guest image checks (1,972 tests passed, one skipped). This verifies the promoted SDK revision offline, not live Azure execution.
+
+Draft [PR #551](https://github.com/MketyDigital/mksaas/pull/551) is being reconciled locally with `main` at `e069bd0ce7b82482d27ea3a236066271885dcb09`. The two package conflicts are resolved: the manifest retains `main`'s advisory override scopes and the branch's SDK pins, and the regenerated lockfile changes only override declarations. The frozen lockfile check and low-severity dependency audit passed. Keep P5.01 open until full CI and both offline probes pass on the reconciled revision; then start P5.02. Live integration remains P6.00. No deployments, migration execution, provider activation, or standalone application changes are part of this batch.
+
 ## 2026-12-24 — P5.01 sandbox execution continuation
 
 Follow-up: trusted worker source/entitlement composition, SHA-256 binding, and migration 0086 durable owner-scoped cancellation are committed. Cancellation of dispatched work remains pending until permanent revocation is confirmed. Migration 0087 adds the native allocation identity and create/revoke fence; the Azure CPU/recovery adapter now composes the allocation store and a trusted transport contract. The isolated preview gateway boundary is implemented offline. Focused local preview-gateway fixture checks passed; concrete SDK binding, isolation evidence, migration 0088 adds durable preview lease and launch-code exchange storage; worker/API/host composition is now implemented offline; workbench launch controls and regression fixtures are now implemented offline; the SDK-facing create/file/exec/delete/private TCP transport is implemented against documented shapes; installed SDK compatibility, guest runner and image build recipe are implemented offline; trusted control evidence, installed SDK compatibility, image build, deployment and full checks remain open.

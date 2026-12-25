@@ -81,3 +81,15 @@ test("personalized Growth text and captions preserve formatting and fallback saf
  assert.equal(caption.body.caption.length,1024);
  assert.equal(content.text,text);
 });
+
+test("direct resource buttons opt only their configured menu into inline URLs",async()=>{
+ const {growthDirectResourceUrl}=await import("../src/growth/telegram.ts");
+ const resource="https://t.me/+exampleInvite123";
+ const actions=[{key:"vip",label:"Join VIP"},{key:"reviews",label:"Testimonials",directResourceUrl:resource}];
+ assert.deepEqual(growthActionMarkup("reply","ExampleBot",actions).inline_keyboard,[[{text:"Join VIP",callback_data:"gr:vip"}],[{text:"Testimonials",url:resource}]]);
+ assert.equal(growthActionMarkup("deep_link","ExampleBot",actions).inline_keyboard[1][0].url,resource);
+ assert.equal(growthDirectResourceUrl({kind:"content",config_json:JSON.stringify({resourceLink:{url:resource,label:"Reviews"}})}),undefined);
+ assert.equal(growthDirectResourceUrl({kind:"content",config_json:JSON.stringify({resourceLink:{url:resource,label:"Reviews"},openResourceDirectly:true})}),resource);
+ assert.throws(()=>growthDirectResourceUrl({kind:"content",config_json:JSON.stringify({openResourceDirectly:true})}));
+ assert.deepEqual(growthActionMarkup("reply","ExampleBot",actions.slice(0,1)).keyboard,[[{text:"Join VIP"}]]);
+});

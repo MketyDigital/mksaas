@@ -5,8 +5,8 @@ import { growthDeliveryLimits, processGrowthDeliveries } from "./growth/delivery
 import { handleGrowthPrivateAction, handleGrowthCallback, withdrawGrowthConsent, isGrowthOptOut, isGrowthOnlyOptOut, handleGrowthSubscription, isExplicitOwnerGrowthInteraction } from "./growth/actions";
 import { growthCallbackAction, isVipTemplateWelcome } from "./growth/telegram";
 import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./growth/acquisition";
-import { handleGrowthCampaignApi } from "./growth/config";
-import { ingestGrowthStudioPost } from "./growth/studio";
+import { handleGrowthCampaignApi, growthTelegramCall } from "./growth/config";
+import { ingestGrowthStudioPost, reconcileGrowthStudio } from "./growth/studio";
 import { handleGrowthPolicyApi } from "./growth/policy";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
@@ -35,7 +35,7 @@ import { mediaUsageEconomics } from "./billing/media-economics";
 import { deriveCustomerBaseRates, deriveCustomerMediaBaseRates } from "./billing/provider-derived-pricing";
 import { prepareUsageLimitFollowup } from "./handoff/usage-limit-followup";
 import { processOwnerCreditAlertOutbox as processCreditAlertOutbox } from "./billing/credit-alerts";
-import { classifyFollowUpAnalysisFailure, followUpDueAt, followUpRetryAt, hasExplicitFollowUpTiming, isClearCustomerDeferral, isFollowUpOptOut, mayContainFollowUpSignal, missesDefaultFollowUpWindow, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
+import { classifyFollowUpAnalysisFailure, followUpTelegramAlertScope, followUpDueAt, followUpRetryAt, hasExplicitFollowUpTiming, isClearCustomerDeferral, isFollowUpOptOut, mayContainFollowUpSignal, missesDefaultFollowUpWindow, parseFollowUpAnalysis, parseTelegramRetryAfter } from "./conversation/followups";
 import {
   RetryableInferenceError,
   claimModelCapacity,
@@ -2300,6 +2300,10 @@ export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> 
   });
 }
 
+export async function processDueGrowthStudio(env:AssistEnv):Promise<void>{
+ await reconcileGrowthStudio(env.DB,{getToken:id=>getAssistantSecret(env,id,"telegram_bot_token"),read:growthTelegramCall});
+}
+
 export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {
   await recoverGrowthJoins(env.DB, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") });
 }
@@ -2916,7 +2920,7 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
   conversationId: string; reason: string; draft: string; allowSend: boolean;
 }) {
   const event = input.eventId ? await env.DB.prepare(
-    `SELECT e.id,e.customer_id,e.assistant_id,e.conversation_id,e.status,e.blocked_reason,e.draft_text,
+    `SELECT e.id,e.customer_id,e.assistant_id,e.conversation_id,e.status,e.blocked_reason,e.draft_text,e.trigger_type,
             o.draft_text AS opportunity_draft,o.category,o.explanation,o.confidence,a.name AS assistant_name
      FROM follow_up_events e
      JOIN conversation_opportunities o ON o.id=e.opportunity_id AND o.customer_id=e.customer_id AND o.assistant_id=e.assistant_id
@@ -2936,6 +2940,8 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
   const conversationId=String(event?.conversation_id || input.conversationId || "unknown");
   const assistantName=String(event?.assistant_name || input.assistantName || assistantId);
   const reason=String(event?.blocked_reason || savedOpportunity?.blocked_reason || input.reason || "owner_action_required");
+  const alertScope=followUpTelegramAlertScope(reason,event?.trigger_type==="owner_now");
+  if(!alertScope) return;
   const draft=reason==="delivery_outcome_unknown" ? "" : String(event ? (event.opportunity_draft || "") : (savedOpportunity?.draft_text || input.draft || "")).slice(0,1200);
   const details=event||savedOpportunity;
   const sendAvailable=Boolean(eventId)&&Boolean(draft.trim())&&input.allowSend&&reason!=="delivery_outcome_unknown";
@@ -2979,6 +2985,16 @@ async function notifyFollowUpAction(env: AssistEnv, input: {
       }catch{}
     }));
   }
+  // Persist the alert claim before contacting Telegram. A duplicate worker or a
+  // new conversation affected by the same configuration problem must not fan out.
+  if(!tokenByAssistant.size) return;
+  const alertAt=unix();
+  const alertKey=await resilienceSha256Text(JSON.stringify([customerId,assistantId,reason,
+    alertScope==="assistant"?Math.floor(alertAt/86400):eventId||input.opportunityId||conversationId]));
+  const alertClaim=await env.DB.prepare(
+    "INSERT OR IGNORE INTO audit_events(id,actor_type,customer_id,action,target_type,target_id,created_at) VALUES (?,'system',?,'follow_up.telegram_escalation_claimed',?,?,?)"
+  ).bind("followup_alert_"+alertKey,customerId,alertScope==="assistant"?"assistant":"follow_up_event",alertScope==="assistant"?assistantId:eventId||conversationId,alertAt).run();
+  if(!Number(alertClaim.meta.changes||0)) return;
   const reasonLabel=followUpOwnerReasonLabel(reason);
   const directText=[
     `Mkety Assist follow-up · ${assistantName}`,

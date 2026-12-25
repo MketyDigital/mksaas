@@ -112,3 +112,11 @@ export function parseTelegramRetryAfter(response: any): number | null {
   const retryAfter = Number(response?.parameters?.retry_after);
   return Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(86400, Math.trunc(retryAfter)) : null;
 }
+
+/** Telegram is an escalation channel, not a copy of the portal follow-up queue. */
+export function followUpTelegramAlertScope(reason: string, manualAttempt = false): "assistant" | "event" | null {
+  if (reason === "delivery_outcome_unknown") return "event";
+  if (["business_connection_disabled", "business_reply_right_missing", "assistant_telegram_token_unavailable"].includes(reason)) return "assistant";
+  if (manualAttempt && ["telegram_delivery_rejected", "telegram_rate_limited_after_retries", "conversation_destination_missing"].includes(reason)) return "event";
+  return null;
+}

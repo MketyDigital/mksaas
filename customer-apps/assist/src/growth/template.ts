@@ -26,7 +26,7 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
  const guard="EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.customer_id=? AND g.assistant_id=? AND g.id=? AND g.status IN ('draft','paused'))";
  const contentId=async (selected:unknown,fallback:unknown,field:string)=>{
   if(typeof selected==="string"&&selected){
-   const found=await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND (kind='text' OR source_bot_id=?)").bind(...scope,selected,row.verified_bot_id??"").first();
+   const found=await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,selected,row.verified_bot_id??"").first();
    if(!found)throw Error("growth_template_"+field+"_saved_content_unavailable");return selected;
   }
   const value=clean(fallback,4096);if(!value)throw Error("growth_template_"+field+"_content_text_or_link_required");

@@ -17,7 +17,7 @@ async function fixture(){
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0070_growth_activation_safety.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql","0080_growth_upstream_qualification.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0076_growth_delivery_fairness.sql","0070_growth_activation_safety.sql","0072_growth_activation.sql","0079_growth_configuration_integrity.sql","0080_growth_upstream_qualification.sql","0081_growth_studio_sync.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1);`);
@@ -476,4 +476,14 @@ test("awaiting proof remains eligible for conversion messages but submitted proo
   assert.ok(deliveries.filter(x=>x.audience==="non_vip").every(x=>pending?x.status==="suppressed"&&x.last_error==="vip_verification_pending":x.status==="sent"),state);
   db.close();
  }
+});
+
+test("archived Studio content is suppressed before any Telegram request",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec("UPDATE growth_content SET source_chat_id='-100333',source_message_id='42',studio_archived_at=900; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('b','c','a','g','content','all',1,'scheduled',1)");
+ await processGrowthDeliveries(adapter,{now:()=>1000,getToken:async()=>{throw Error("unexpected token read")},canDeliver:async()=>true,call:async(_t,m)=>{calls.push(m);return {ok:true}}});
+ assert.equal(calls.length,0);
+ assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
+ assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"studio_source_unavailable");
+ db.close();
 });

@@ -20,7 +20,7 @@ async function fixture(){
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0075_growth_evidence_purge.sql","0076_growth_delivery_fairness.sql","0077_growth_evidence_retention.sql","0079_growth_configuration_integrity.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0075_growth_evidence_purge.sql","0076_growth_delivery_fairness.sql","0077_growth_evidence_retention.sql","0079_growth_configuration_integrity.sql","0081_growth_studio_sync.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
@@ -267,6 +267,7 @@ test("owner exception is read-only and limited to actual campaign actions or exp
  const check=patch=>isExplicitOwnerGrowthInteraction(adapter,"c","a",{...msg,...patch});
  assert.equal(await check({}),false);
  assert.equal(await check({text:"/start g_info"}),false);
+ assert.equal(await check({text:"/start"}),true);
  assert.equal(await check({text:"/start gc_g"}),true);
  assert.equal(await check({text:"/start gc_other"}),false);
  assert.equal(await check({text:"/stop"}),false);
@@ -490,7 +491,8 @@ test("template resource links stay behind the Start action and support external 
  const payload=growthTelegramPayload("123",{kind:"text",text:"Read reviews"},{inline_keyboard:[[{text:link.label,url:link.url}]]});
  assert.deepEqual(payload.body.reply_markup.inline_keyboard,[[{text:"View reviews",url:"https://t.me/example_reviews/123"}]]);
  assert.equal(normalizeGrowthResourceLink("https://example.com/watch?v=abc","Watch").url,"https://example.com/watch?v=abc");
- for(const bad of ["javascript:alert(1)","http://example.com","https://user:password@example.com","https://example.com/a b"])assert.throws(()=>normalizeGrowthResourceLink(bad,"Open"));
+ const credentialUrl=new URL("https://example.com");credentialUrl.username="fixture-user";credentialUrl.password="fixture-password";
+ for(const bad of ["javascript:alert(1)","http://example.com",credentialUrl.href,"https://example.com/a b"])assert.throws(()=>normalizeGrowthResourceLink(bad,"Open"));
  assert.throws(()=>normalizeGrowthResourceLink("https://example.com",""));
  assert.equal(normalizeGrowthResourceLink("",""),undefined);
 });
@@ -521,5 +523,78 @@ test("template child actions are consumed before AI, while normal questions fall
  assert.equal(vipCalls.length,2);
  assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...message,date:at+4,text:"Can you explain the process?"},"55",deps),false);
  assert.equal(db.prepare("SELECT first_name FROM growth_contacts").get().first_name,"Daniel");
+ db.close();
+});
+
+test("replacement campaign welcome retains current template buttons when media cannot load",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ db.exec(`UPDATE growth_campaigns SET acquisition_mode='bot_first';
+ INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('new-action','c','a','g','newvip','I want to join VIP','ai','{}',1);
+ UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json='["newvip"]';
+ UPDATE growth_content SET text=' ' WHERE id='content';`);
+ const msg={chat:{type:"private",id:456},from:{id:456},date:1000,text:"/start"};
+ const deps={now:()=>1001,token:"token",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"member"}:{message_id:5}}}};
+ assert.equal(await handleGrowthCampaignStart(adapter,"c","a",msg,"49",deps),true);
+ const sent=calls.find(x=>x[0]==="sendMessage");
+ assert.equal(sent[1].reply_markup.keyboard[0][0].text,"I want to join VIP");
+ db.close();
+});
+
+test("saved direct testimonials resource is editable and scoped to its campaign",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const {actionMarkup}=await import("../src/growth/acquisition.ts");
+ const {growthStartLink}=await import("../src/growth/telegram.ts");
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const invoke=(body,method="POST")=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/actions",{method,body:JSON.stringify(body)}),adapter,owner,deps);
+ const suffix="a".repeat(32),vip="tplvip_"+suffix,reviews="tplreviews_"+suffix;
+ assert.equal((await invoke({key:vip,label:"I want to join VIP",kind:"ai"})).status,201);
+ const input={key:reviews,label:"Testimonials / Reviews",kind:"content",contentId:"content",resourceUrl:"https://t.me/+exampleInvite123",resourceLabel:"Open reviews",openResourceDirectly:true};
+ assert.equal((await invoke(input)).status,201);
+ const row={customer_id:"c",assistant_id:"a",campaign_id:"g",welcome_mode:"reply",verified_bot_username:"ExampleBot",welcome_action_keys_json:JSON.stringify([vip,reviews])};
+ let markup=await actionMarkup(adapter,row);
+ assert.equal(markup.inline_keyboard[1][0].url,input.resourceUrl);
+ assert.equal(markup.inline_keyboard[0][0].callback_data,"gr:"+vip);
+ assert.equal(growthStartLink(row.verified_bot_username,vip),"https://t.me/ExampleBot?start=g_"+vip);
+ const expected=db.prepare("SELECT label,kind,config_json FROM growth_actions WHERE action_key=?").get(reviews);
+ assert.equal((await invoke({...input,openResourceDirectly:false,expected},"PATCH")).status,200);
+ markup=await actionMarkup(adapter,row);
+ assert.equal(markup.keyboard[1][0].text,input.label);
+ assert.equal(JSON.parse(db.prepare("SELECT config_json FROM growth_actions WHERE action_key=?").get(reviews).config_json).resourceLink.url,input.resourceUrl);
+ db.close();
+});
+
+test("opted-in VIP template hides joining action and protects existing members using a direct link",async()=>{
+ const {db,adapter}=await fixture(),calls=[],at=Math.floor(Date.now()/1000)-10;
+ const keys=["tplvip_","tplinfo_","tplreviews_","tplyes_","tplno_"].map(x=>x+"b".repeat(32));
+ const labels=["Join VIP","About indices","Reviews","Existing account","New account"];
+ const kinds=["menu","content","content","vip","vip"],configs=[{actionKeys:keys.slice(3),message:"Choose account",hideForVipMembers:true},{contentId:"content"},{contentId:"content",resourceLink:{url:"https://t.me/+exampleInvite123",label:"Reviews"},openResourceDirectly:true},{methodId:"m"},{methodId:"m"}];
+ db.exec("INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) VALUES ('m','c','a','g','partner_signup','Verification','Send screenshot',1,0,1)");
+ for(const i of [1,2,3,4,0])db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,?,?,1)").run("action"+i,keys[i],labels[i],kinds[i],JSON.stringify(configs[i]));
+ db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify(keys.slice(0,3)));
+ let member=true;
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:member?"member":"left"}:m==="getMyCommands"?[]:m==="sendMessage"?{message_id:5}:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ const welcome=calls.find(([m])=>m==="sendMessage")[1];
+ assert.deepEqual(welcome.reply_markup.inline_keyboard.map(x=>x[0].text),labels.slice(1,3));
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/start g_"+keys[0]};
+ calls.length=0;
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="You are already a VIP member."));
+ assert.ok(!calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ member=false;calls.length=0;
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+2},"52",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
+ // Reopening the same link in a new update must not turn a prospect into a member.
+ calls.length=0;
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+3},"53",deps),true);
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
+ assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.reply_markup?.inline_keyboard?.some(r=>r.some(x=>x.text===labels[0]))));
+ assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_entitlements").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_applications").get().n,0);
  db.close();
 });
