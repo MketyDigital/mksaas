@@ -1,6 +1,11 @@
 # Current Repository Workstream Status
 
 
+## 2026-12-26 — P5.02 CPU render commercial bridge
+
+Implement server-only Studio CPU render ledger admission using the existing contract ledger: validate current job lease, project/agreement/capability and exact pinned source rights; require approved bounded price with provider cost reservation; deduplicate by durable job/output identity; record and settle only complete measured receipts, retain holds on unknown usage, release only proven non-dispatch. Fixtures cover denial, duplicate, missing/over-limit measurement and scoped pricing. No default rate, synthetic actual measurement, provider activation or worker registration change. CPU tariff selection and trusted measured evidence transport remain required before enabling dispatch; rendered output stays private pending separate provenance/grant work. P5.02 IN_PROGRESS; CI pending. No standalone/production changes, migration execution, provisioning or Factsport repository edits.
+
+
 ## 2026-12-26 — P5.02 analysis-source composition
 
 Add internal authenticated Studio analysis-source runtime: derive agreement/engagement and approved immutable source from server records, require injected bounded CPU probe admission, enqueue through existing durable store, read only the exact agreement, and recheck current rights and source identity before returning any state or index scope. Add revoked/changed source regression fixtures. No public route or provider dispatch; admission adapter, Indexer commercial lifecycle, render and speech APIs remain open. P5.02 IN_PROGRESS; new tests pending CI. No standalone or production writes, provisioning, migrations or Factsport repository edits.
