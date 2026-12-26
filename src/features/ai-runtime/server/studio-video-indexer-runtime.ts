@@ -6,7 +6,7 @@ import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
 import { createAzureVideoIndexerAccessTokenProvider } from './studio-video-indexer-credentials';
 
 const disabledSchema = z.object({ enabled: z.literal(false) }).passthrough();
-const configSchema = z.strictObject({
+export const studioIndexerConfigSchema = z.strictObject({
   enabled: z.literal(true),
   location: z.string().min(1).max(40),
   accountId: z.uuid(),
@@ -31,7 +31,7 @@ export function createStudioVideoIndexerRuntime(rawConfig: unknown, dependencies
 }) {
   const disabled = disabledSchema.safeParse(rawConfig);
   if (disabled.success) return null;
-  const config = configSchema.parse(rawConfig);
+  const config = studioIndexerConfigSchema.parse(rawConfig);
   const getAccessToken = createAzureVideoIndexerAccessTokenProvider({
     subscriptionId: config.subscriptionId,
     resourceGroup: config.resourceGroup,

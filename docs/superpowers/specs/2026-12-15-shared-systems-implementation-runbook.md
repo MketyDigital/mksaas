@@ -1154,3 +1154,14 @@ Add immutable index-scope commercial bridge: reserve before dispatch, deny dupli
 ### 2026-12-26 — P5.02 CPU render provenance review
 
 Bind CPU render output and commercial receipt to the same tenant, project, agreement and job identity. Before Ops can approve a rendered artifact, require the completed immutable render plan and matching output, settled bounded CPU usage, and current source rights. Preserve the separate generated-media receipt path. Add scoped identity regression fixtures. P5.02 remains IN_PROGRESS. Full integration tests and exact-head CI remain pending. No live providers, provisioning, migrations, deployments or standalone/Factsport changes.
+
+
+### 2026-12-26 — P5.02 offline integration candidate
+
+The Studio API now has separately gated render submission, analysis advancement, durable speech submission/status/cancellation, and cancellation for scoped CPU and video jobs. Existing reviewed video requests and private media delivery remain the generation and artifact access boundaries. No customer endpoint may supply a tariff, provider configuration, rights decision or measurement.
+
+Migration 0089 adds immutable speech plans, cancellation controls, scoped media policy reviews and reviewed Indexer metering evidence. Platform Control operators can approve a paused policy, separately enable it, record independently verified Indexer usage and reconcile a stopped cancelled job. The CPU render meter measures elapsed isolated worker wall time within the approved bound. Its configured provider allocation rate is an estimate requiring supplier reconciliation. Indexer completion alone is insufficient to settle usage. The provider-bound reviewed receipt is required before evidence is returned.
+
+All feature flags remain off by default. Enablement requires current agreement, project, rights and funded contract checks, reviewed tariffs, and the corresponding worker and provider configuration. No live rates or evidence have been invented. No tracking model has cleared the P0 license and weight gate, so tracking remains unavailable. The provider-neutral tracking contract remains in place for a future permitted backend.
+
+P5.02 remains IN_PROGRESS until exact-head CI, migration metadata and regression checks pass. P6.00 retains live provider and cost acceptance, cleanup and license gates. P7 release and P8 Factsport changes remain separate approvals. No production migration, deployment, provisioning, or standalone repository changes were made.

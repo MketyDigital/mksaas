@@ -4,7 +4,7 @@ import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilit
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioVideoPlans } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioVideoPlans, studioMediaJobs } from '@/shared/db/schema';
 import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
@@ -31,6 +31,11 @@ export async function recoverStudioVideoJobs(database:Database,batchSize=20){
   const jobs=createPostgresJobDelivery(database,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000});
   let videoFinalized=0,videoHeld=0;
   for(const {job,stored,usage,agreement,engagement} of rows){
+    // Cancellation requires provider-stop evidence before any terminal
+    // finalization or GPU release. Retain the hold for operator reconciliation.
+    const [control] = await database.select({ cancelled: studioMediaJobs.cancelRequestedAt }).from(studioMediaJobs)
+      .where(eq(studioMediaJobs.jobId, job.id)).limit(1);
+    if (control?.cancelled) { videoHeld++; continue; }
     await database.update(productContractUsage).set({recoveryAttemptedAt:new Date()}).where(eq(productContractUsage.id,usage.id));
     try{
       if(job.state.status!=='reconcile'||!job.state.token)throw new Error('No matching lease.');

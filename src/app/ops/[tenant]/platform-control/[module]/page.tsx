@@ -1,3 +1,4 @@
+import { StudioMediaPolicyOpsPanel } from '@/features/ai-runtime/components/StudioMediaPolicyOpsPanel';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
@@ -449,6 +450,7 @@ async function renderPlatformControlModulePage({ params, searchParams }: Platfor
 
       {isAiOperations && process.env.MKETY_WORKSPACE_VOICE_ADMIN_ENABLED === 'true' ? <WorkspaceSpeechOpsPanel tenant={tenant}/> : null}
 
+      {isAiOperations && process.env.MKETY_STUDIO_MEDIA_POLICY_ADMIN_ENABLED === 'true' ? <StudioMediaPolicyOpsPanel tenant={tenant}/> : null}
       {isAiOperations && process.env.MKETY_STUDIO_CONTRACT_ADMIN_ENABLED === 'true' ? <StudioAgreementOpsPanel tenant={tenant}/> : null}
 
       {isAiOperations ? (

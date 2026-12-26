@@ -3,14 +3,14 @@ import { eq } from 'drizzle-orm';
 
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
-import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioVideoPlans } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioVideoPlans, studioMediaJobs } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { prepareStudioVideoPlan } from './studio-video-plan';
 import { recoverStudioVideoJobs } from './studio-video-recovery';
 
 it('finalizes exactly the receipt-bound video attempt without redispatch; unknown work keeps its GPU hold',async()=>{
-  const fixture=await enterprisePostgres([privateArtifactRevisions,productContracts,productContractUsage,productEngagements,sharedGpuSlots,sharedJobs,studioVideoPlans]);
+  const fixture=await enterprisePostgres([privateArtifactRevisions,productContracts,productContractUsage,productEngagements,sharedGpuSlots,sharedJobs,studioVideoPlans,studioMediaJobs]);
   try{
     const {database}=fixture;
     const tenantId=crypto.randomUUID(),projectId=crypto.randomUUID(),token=crypto.randomUUID();

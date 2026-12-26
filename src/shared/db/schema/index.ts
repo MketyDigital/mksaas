@@ -80,3 +80,6 @@ export * from './workspace-builder-revisions';
 export * from './video-index-cache';
 export * from './workspace-sandbox-task-plans';
 export * from './workspace-sandbox-recoveries';
+
+export * from './studio-media-jobs';
+export * from './studio-media-policies';

@@ -165,3 +165,10 @@ P3.01: original documents and cumulative tenant storage allowance implemented (0
 ### 2026-12-26 — P5.02 CPU render provenance review
 
 Bind CPU render output and commercial receipt to the same tenant, project, agreement and job identity. Before Ops can approve a rendered artifact, require the completed immutable render plan and matching output, settled bounded CPU usage, and current source rights. Preserve the separate generated-media receipt path. Add scoped identity regression fixtures. P5.02 remains IN_PROGRESS. Full integration tests and exact-head CI remain pending. No live providers, provisioning, migrations, deployments or standalone/Factsport changes.
+
+
+### 2026-12-26 — P5.02 offline API and policy integration
+
+Added scoped, disabled-by-default Studio media tariff review and Indexer evidence controls, metered CPU render registration and submission, the analysis lifecycle endpoint, and durable speech jobs with scoped status and cancellation. Speech and render outputs remain private until rights review. Cancellation fences active leases and retains ambiguous usage and GPU holds until privileged stop and accounting review. Added migration 0089 and regression fixtures. No approved rates, provider credentials, license clearance, infrastructure or live activation are supplied by this change.
+
+P5.02 remains IN_PROGRESS pending exact-head CI and migration verification. Sports tracking remains disabled because the P0 review did not establish permitted football weights. P6.00 owns live provider, isolation, cost and cleanup acceptance. No production, standalone or Factsport changes were made.
