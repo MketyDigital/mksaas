@@ -23,7 +23,7 @@ async function agreement(database:ReadDb,contractId:string,projectId:string,now:
   if(!row||row.contract.status!=='active'||!row.contract.acceptedAt||!row.contract.provisionedAt||
     row.contract.startsAt>now||row.contract.endsAt<=now)throw unavailable();
   const terms=productTerms.parse(row.contract.terms);
-  if(!terms.studioProjectIds?.includes(projectId)||!terms.capabilities.includes('video-generation'))throw unavailable();
+  if(!terms.studioProjectIds?.includes(projectId)||!terms.capabilities.includes('video-generation')||(terms.studioTrial&&process.env.MKETY_STUDIO_TRIALS_ENABLED!=='true'))throw unavailable();
   return {...row,terms};
 }
 /** Approval is evidence of an operator review, not a license grant. All
@@ -66,6 +66,9 @@ export function createStudioVideoApprovals(database:Pick<Database,'select'|'tran
       if(process.env.MKETY_STUDIO_VIDEO_ENABLED!=='true'||plan.request.scope.product!=='studio')throw unavailable();
       const {projectId,tenantId}=plan.request.scope;
       const current=await agreement(database,plan.contractId,projectId,now);
+      const trial=current.terms.studioTrial;
+      const duration=plan.request.mode==='video'?plan.request.sourceDurationMs:plan.request.durationMs;
+      if(trial&&(!trial.modes.includes(plan.request.mode)||duration>trial.maxDurationMs))throw unavailable();
       if(current.engagement.id!==plan.contract.engagementId||current.engagement.tenantId!==tenantId||plan.contract.tenantId!==tenantId||
         current.contract.termsSha256!==plan.termsSha256||current.terms.rateVersion!==plan.policy.rateVersion)throw unavailable();
       const [row]=await database.select().from(studioVideoApprovals).where(and(eq(studioVideoApprovals.contractId,plan.contractId),

@@ -10,7 +10,7 @@ type Agreement = { contractId: string; engagementId: string; tenantName: string;
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
 type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
-type Terms = { studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
+type Terms = { studioTrial?: { maxAttempts: number; maxDurationMs: number; modes: string[] }; studioPromotionPercent?: number; studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
 export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = false }: { briefsEnabled: boolean; salesEmail: string; speechEnabled?: boolean }) {
@@ -169,7 +169,8 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
             <button className="rounded border px-3 py-2" disabled={busy || !reviewed} onClick={() => void respond('accept')}>Accept agreement</button>
             <button className="ml-2 rounded border px-3 py-2" disabled={busy || !reviewed} onClick={() => void respond('reject')}>Reject agreement</button>
           </div> : null}
-          {terms.currency === 'USD' && ['accepted', 'active'].includes(contract?.status ?? '') ? <div className="space-y-2">
+          {terms.studioTrial ? <p className="text-sm">Complimentary trial. No payment required. Your account team will activate the accepted trial and issue a separate paid agreement when you are ready.</p> : null}
+          {terms.currency === 'USD' && !terms.studioTrial && ['accepted', 'active'].includes(contract?.status ?? '') ? <div className="space-y-2">
             <label className="block text-sm">Funding amount in USD cents (100 = $1)
               <input className="ml-2 rounded border bg-background p-2" inputMode="numeric" value={funding} maxLength={16} disabled={busy} onChange={(event) => setFunding(event.target.value)} />
             </label>

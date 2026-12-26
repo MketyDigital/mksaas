@@ -34,7 +34,7 @@ async function eligible(database:ReadDb,contractId:string,userId:string,now:Date
   const row=rows[0];
   if(rows.length!==1||!row||row.contract.status!=='active'||!row.contract.acceptedAt||!row.contract.provisionedAt||row.contract.startsAt>now||row.contract.endsAt<=now)throw unavailable();
   const terms=productTerms.parse(row.contract.terms);
-  if(!studioContractRole(terms,row.subject)||!terms.capabilities.includes('video-generation'))throw unavailable();
+  if(!studioContractRole(terms,row.subject)||!terms.capabilities.includes('video-generation')||(terms.studioTrial&&process.env.MKETY_STUDIO_TRIALS_ENABLED!=='true'))throw unavailable();
   return {...row,terms};
 }
 export function createStudioVideoRequests(database:Database){
@@ -42,7 +42,7 @@ export function createStudioVideoRequests(database:Database){
     async estimate(raw:unknown,userId:string,now=new Date()){
       const input=z.strictObject({contractId:id,projectId:id,mode:z.enum(['text','image','audio','video']),durationMs:z.number().int().min(1000).max(30000)}).parse(raw);
       const {contract,engagement,terms}=await eligible(database,input.contractId,userId,now);
-      if(!terms.studioProjectIds?.includes(input.projectId))throw unavailable();
+      if(!terms.studioProjectIds?.includes(input.projectId)||(terms.studioTrial&&(!terms.studioTrial.modes.includes(input.mode)||input.durationMs>terms.studioTrial.maxDurationMs)))throw unavailable();
       const [project]=await database.select({id:projects.id}).from(projects).where(and(eq(projects.id,input.projectId),eq(projects.tenantId,engagement.tenantId)));
       if(!project)throw unavailable();
       const rows=await database.select({policy:studioVideoApprovals.policy}).from(studioVideoApprovals)
@@ -67,7 +67,7 @@ export function createStudioVideoRequests(database:Database){
         if(!locked)throw unavailable();
         const {contract,engagement,terms}=await eligible(tx,input.contractId,userId,now);
         const [project]=await tx.select({id:projects.id}).from(projects).where(and(eq(projects.id,input.projectId),eq(projects.tenantId,engagement.tenantId)));
-        if(!project||!terms.studioProjectIds?.includes(project.id))throw unavailable();
+        if(!project||!terms.studioProjectIds?.includes(project.id)||(terms.studioTrial&&(!terms.studioTrial.modes.includes(input.mode)||input.durationMs>terms.studioTrial.maxDurationMs)))throw unavailable();
         const scope={product:'studio' as const,tenantId:engagement.tenantId,projectId:project.id};
         let source;
         if(input.mode!=='text'){
@@ -90,6 +90,10 @@ export function createStudioVideoRequests(database:Database){
         const [usage]=await tx.select({count:sql<string>`count(*)::text`}).from(studioVideoRequests)
           .where(and(eq(studioVideoRequests.contractId,contract.id),sql`${studioVideoRequests.createdAt} > clock_timestamp() - interval '24 hours'`));
         if(BigInt(usage.count)>=20n)throw new Error('Daily video intake allowance reached.');
+        if(terms.studioTrial){
+          const [total]=await tx.select({count:sql<string>`count(*)::text`}).from(studioVideoRequests).where(eq(studioVideoRequests.contractId,contract.id));
+          if(BigInt(total.count)>=BigInt(terms.studioTrial.maxAttempts))throw new Error('Trial request allowance reached.');
+        }
         const [created]=await tx.insert(studioVideoRequests).values({contractId:contract.id,projectId:project.id,requestedBy:userId,operationKey:input.operationKey,termsSha256:contract.termsSha256,request})
           .returning({id:studioVideoRequests.id,status:studioVideoRequests.status});
         return created;

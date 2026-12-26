@@ -4,7 +4,7 @@ import { createMketyPaymentReference } from '@/features/payments/reference';
 import type { Database } from '@/shared/db';
 import {
   billingCheckouts, billingPeriods, billingPlans, billingPlanVersions, billingSettlements, billingSubscriptions,
-  privateArtifactRevisions, productContractFunding, productContracts, productContractUsage, productEngagements,
+  privateArtifactRevisions, productContractFunding, productContracts, productContractUsage, productEngagements, tenants,
 } from '@/shared/db/schema';
 
 import {
@@ -51,7 +51,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
       .from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
     const next = BigInt(usage.total) + amount;
     const availableFunding = await funded(tx, contractId) - BigInt(terms.serviceFeeMinor);
-    if (next > BigInt(terms.spendingLimitMinor) || next > availableFunding) {
+    const serviceAllowance = terms.studioTrial ? BigInt(terms.spendingLimitMinor) : availableFunding * 100n / BigInt(terms.studioPromotionPercent ?? 100);
+    if (next > BigInt(terms.spendingLimitMinor) || next > serviceAllowance) {
       throw new Error('Contract allowance exhausted.');
     }
     return availableFunding;
@@ -71,7 +72,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
     },
     async draft(scope: ContractScope, actor: string, input: unknown) {
       const { terms, hash } = normalizeProductTerms(input);
-      if (scope.productKey !== 'studio' && terms.studioUploads) throw new Error('Studio upload allowance is product-specific.');
+      if (scope.productKey !== 'studio' && (terms.studioUploads || terms.studioTrial || terms.studioPromotionPercent !== undefined)) throw new Error('Studio allowance is product-specific.');
+      if (terms.studioTrial && process.env.MKETY_STUDIO_TRIALS_ENABLED !== 'true') throw new Error('Studio trial unavailable.');
       return database.transaction(async (tx) => {
         const engagement = await lock(tx, scope);
         let planId = engagement.billingPlanId;
@@ -104,7 +106,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
         });
         if (scope.productKey !== 'studio' || terms.currency !== 'USD' ||
             !['draft', 'offered', 'accepted', 'active'].includes(row.status) || row.endsAt <= now ||
-            BigInt(policy.limitUsdMicros) > (BigInt(terms.commitmentMinor) - BigInt(terms.serviceFeeMinor)) * 10_000n) {
+            BigInt(policy.limitUsdMicros) > (terms.studioTrial ? BigInt(terms.spendingLimitMinor) : BigInt(terms.commitmentMinor) - BigInt(terms.serviceFeeMinor)) * 10_000n) {
           throw new Error('Provider cost policy unavailable.');
         }
         if (row.internalCostPolicy !== null) {
@@ -215,6 +217,18 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const terms = productTerms.parse(row.terms);
         if (row.status !== 'accepted' || !row.acceptedAt || row.startsAt > now || row.endsAt <= now ||
           await funded(tx, row.id) < BigInt(terms.minimumFundingMinor)) throw new Error('Accepted funded contract required.');
+        if (terms.studioTrial) {
+          const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
+          if (scope.productKey !== 'studio' || process.env.MKETY_STUDIO_TRIALS_ENABLED !== 'true' || !policy.success || policy.data.termsSha256 !== row.termsSha256) throw new Error('Approved Studio trial required.');
+          // Serialize across all engagements of this tenant before granting a one-time trial.
+          const [tenant] = await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, scope.tenantId)).for('update');
+          if (!tenant) throw new Error('Trial tenant unavailable.');
+          const [prior] = await tx.select({ id: productContracts.id }).from(productContracts)
+            .innerJoin(productEngagements, eq(productEngagements.id, productContracts.engagementId))
+            .where(and(eq(productEngagements.tenantId, scope.tenantId), eq(productEngagements.productKey, 'studio'),
+              isNotNull(productContracts.provisionedAt), sql`${productContracts.terms} ? 'studioTrial'`)).limit(1);
+          if (prior) throw new Error('Studio trial already used.');
+        }
         await tx.update(productContracts).set({ status: 'superseded', closedBy: actor, closedAt: now }).where(and(
           eq(productContracts.engagementId, scope.engagementId), eq(productContracts.status, 'active'),
         ));
@@ -259,6 +273,11 @@ export function createProductContractService(database: Pick<Database, 'transacti
           }
           return { created: false, rateVersion: terms.rateVersion };
         }
+        if (terms.studioTrial) {
+          if (scope.productKey !== 'studio' || process.env.MKETY_STUDIO_TRIALS_ENABLED !== 'true' || capability !== 'video-generation' || !pricing || pricing.price.provider !== 'ltx-self-hosted') throw new Error('Studio trial work unavailable.');
+          const [attempts] = await tx.select({ count: sql<string>`count(*)::text` }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+          if (BigInt(attempts.count) >= BigInt(terms.studioTrial.maxAttempts)) throw new Error('Studio trial attempts exhausted.');
+        }
         const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor);
         if (pricing) {
           const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
@@ -276,7 +295,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
           }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
           const nextCost = BigInt(cost.spent) + pricing.providerReserved;
           if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(policy.data.limitUsdMicros) ||
-              nextCost > availableFunding * 10_000n) throw new Error('Studio provider cost envelope exhausted or requires review.');
+              (!terms.studioTrial && nextCost > availableFunding * 10_000n)) throw new Error('Studio provider cost envelope exhausted or requires review.');
         }
         await tx.insert(productContractUsage).values({
           contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null,
@@ -292,7 +311,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
       return database.transaction(async (tx) => {
         const row = await read(tx, scope, contractId);
         const terms = productTerms.parse(row.terms);
-        if (scope.productKey !== 'studio' || row.status !== 'active' || row.startsAt > now || row.endsAt <= now ||
+        if (scope.productKey !== 'studio' || terms.studioTrial || row.status !== 'active' || row.startsAt > now || row.endsAt <= now ||
           !terms.capabilities.includes(input.capability) || terms.rateVersion !== input.rateVersion ||
           !/^reuse:[a-f0-9]{64}$/.test(input.requestKey) || !/^[a-f0-9]{64}$/.test(input.resultFingerprint) ||
           input.amountMinor <= 0n || input.amountMinor > 9_999_999_999_999_999n) throw new Error('Contract reuse service unavailable.');

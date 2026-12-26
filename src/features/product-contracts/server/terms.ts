@@ -12,6 +12,8 @@ export const productTerms = z.strictObject({
   studioProjectIds: z.array(z.uuid()).min(1).max(100).optional(),
   studioUploads: z.strictObject({ totalBytes: minor.refine((value) => value !== '0'), maxFiles: z.number().int().min(1).max(1000000),
     maxFileBytes: z.number().int().min(1).max(8000000) }).optional(),
+  studioPromotionPercent: z.union([z.literal(60), z.literal(70), z.literal(80)]).optional(),
+  studioTrial: z.strictObject({ maxAttempts: z.number().int().min(1).max(3), maxDurationMs: z.number().int().min(1000).max(15000), modes: z.array(z.enum(['text', 'image', 'audio', 'video'])).min(1).max(4) }).optional(),
   startsAt: z.iso.datetime(),
   endsAt: z.iso.datetime(),
   currency: z.enum(['USD', 'NGN']),
@@ -39,8 +41,19 @@ export const productTerms = z.strictObject({
       (terms.currency !== 'USD' || BigInt(providerLimit) > (commitment - fee) * 10_000n)) {
     context.addIssue({ code: 'custom', message: 'Invalid USD provider cost ceiling.' });
   }
-  if (!(Date.parse(terms.startsAt) < Date.parse(terms.endsAt)) || minimum <= fee || minimum > commitment ||
-    spend > commitment - fee || (terms.fundingMode === 'full_period' && minimum !== commitment)) {
+  const periodMs = Date.parse(terms.endsAt) - Date.parse(terms.startsAt);
+  if (terms.studioTrial) {
+    if (terms.studioPromotionPercent !== undefined || terms.currency !== 'USD' || commitment !== 0n || minimum !== 0n || fee !== 0n ||
+      spend < 1n || spend > 500n || periodMs <= 0 || periodMs > 7 * 86400000 || terms.engagementType !== 'fixed_project' ||
+      terms.fundingMode !== 'full_period' || terms.studioProjectIds?.length !== 1 || Boolean(terms.memberSubjects?.length) ||
+      !terms.capabilities.includes('video-generation') || terms.capabilities.some(cap => !['video-generation', 'media-delivery', 'media-upload'].includes(cap)) ||
+      new Set(terms.studioTrial.modes).size !== terms.studioTrial.modes.length) context.addIssue({ code: 'custom', message: 'Invalid Studio trial limits.' });
+    return;
+  }
+  if (terms.studioPromotionPercent !== undefined && terms.currency !== 'USD') context.addIssue({ code: 'custom', message: 'Studio promotion requires USD.' });
+  const allowed = (commitment - fee) * 100n / BigInt(terms.studioPromotionPercent ?? 100);
+  if (!(periodMs > 0) || minimum <= fee || minimum > commitment ||
+    spend > allowed || (terms.fundingMode === 'full_period' && minimum !== commitment)) {
     context.addIssue({ code: 'custom', message: 'Invalid term or funding limits.' });
   }
 });
@@ -67,6 +80,8 @@ export function customerProductTerms(terms: z.infer<typeof productTerms>) {
   return {
     legalVersion: terms.legalVersion, parties: terms.parties, signatorySubject: terms.signatorySubject,
     memberSubjects: terms.memberSubjects, studioProjectIds: terms.studioProjectIds, studioUploads: terms.studioUploads,
+    ...(terms.studioPromotionPercent === undefined ? {} : { studioPromotionPercent: terms.studioPromotionPercent }),
+    ...(terms.studioTrial === undefined ? {} : { studioTrial: terms.studioTrial }),
     startsAt: terms.startsAt, endsAt: terms.endsAt,
     currency: terms.currency, commitmentMinor: terms.commitmentMinor, minimumFundingMinor: terms.minimumFundingMinor,
     serviceFeeMinor: terms.serviceFeeMinor, spendingLimitMinor: terms.spendingLimitMinor,

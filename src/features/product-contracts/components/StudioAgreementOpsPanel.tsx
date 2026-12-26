@@ -22,6 +22,7 @@ export async function StudioAgreementOpsPanel({ tenant }: { tenant: string }) {
         <label className="block text-sm">Customer tenant UUID <input required name="tenantId" className="w-full rounded border bg-background p-2" /></label>
         <label className="block text-sm">Engagement key <input required name="engagementKey" className="w-full rounded border bg-background p-2" /></label>
         <label className="block text-sm">Exact agreement terms JSON <textarea required name="terms" rows={8} maxLength={64000} className="w-full rounded border bg-background p-2 font-mono" /></label>
+        <p className="text-xs">Complimentary trial: studioTrial with maxAttempts (1–3), maxDurationMs (1000–15000), modes; zero commitment/minimum/service fee, full_period, fixed_project, one named signatory and project, USD, up to 7 days and 500 cents noncash allowance. Approve internal provider cost separately before provisioning. Paid promotion: studioPromotionPercent (60, 70 or 80) expands service allowance from verified payment, not refundable cash.</p>
         <p className="text-xs">For uploads explicitly include media-upload, allowed studioProjectIds, and studioUploads with totalBytes (integer string), maxFiles and maxFileBytes (integers). Omission denies new uploads. No defaults or automatic amendments.</p>
         <ConfirmSubmitButton confirmMessage="Create a new Studio draft agreement? No offer, funding or access is activated.">Create draft</ConfirmSubmitButton>
       </form>

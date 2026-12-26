@@ -27,6 +27,17 @@ it('pins deterministic terms and rejects malformed or inconsistent funding', () 
   expect(() => normalizeProductTerms({ ...terms, fundingMode: 'full_period' })).toThrow();
 });
 
+it('validates noncash trial and paid promotion without changing legacy terms', () => {
+  const project = '11111111-1111-4111-8111-111111111111';
+  const trial = { ...terms, startsAt: '2026-09-17T00:00:00Z', endsAt: '2026-09-19T00:00:00Z', commitmentMinor: '0', minimumFundingMinor: '0', serviceFeeMinor: '0', spendingLimitMinor: '100', fundingMode: 'full_period', capabilities: ['video-generation', 'media-delivery'], studioProjectIds: [project], studioTrial: { maxAttempts: 1, maxDurationMs: 5000, modes: ['text'] } };
+  expect(normalizeProductTerms(trial).terms.studioTrial?.maxAttempts).toBe(1);
+  expect(() => normalizeProductTerms({ ...trial, minimumFundingMinor: '1' })).toThrow();
+  expect(() => normalizeProductTerms({ ...trial, capabilities: ['video-generation', 'language'] })).toThrow();
+  expect(() => normalizeProductTerms({ ...trial, studioPromotionPercent: 70 })).toThrow();
+  expect(() => normalizeProductTerms({ ...terms, studioPromotionPercent: 70, spendingLimitMinor: '1285' })).not.toThrow();
+  expect(() => normalizeProductTerms({ ...terms, studioPromotionPercent: 70, spendingLimitMinor: '1286' })).toThrow();
+});
+
 it('grants agreement rights only to named subjects and preserves older terms hashes', () => {
   const original = normalizeProductTerms(terms);
   const members = normalizeProductTerms({ ...terms, memberSubjects: ['seat-b', 'seat-a', 'seat-b'] });
