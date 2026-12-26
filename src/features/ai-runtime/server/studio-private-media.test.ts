@@ -8,7 +8,7 @@ jest.mock('@azure/identity', () => ({ ManagedIdentityCredential: jest.fn(() => (
 jest.mock('./private-media-capabilities', () => ({ createPrivateMediaCapabilities: jest.fn(() => ({ media: jest.fn() })) }));
 
 it('requires private shared Blob configuration and rejects public or inaccessible containers', async () => {
-  const flags = ['MKETY_SHARED_JOB_BLOB_ACCOUNT', 'MKETY_SHARED_JOB_BLOB_CONTAINER', 'MKETY_STUDIO_STORAGE_CLIENT_ID'];
+  const flags = ['MKETY_SHARED_JOB_BLOB_ACCOUNT', 'MKETY_SHARED_JOB_BLOB_CONTAINER', 'MKETY_STUDIO_STORAGE_CLIENT_ID', 'MKETY_STUDIO_STORAGE_AUTH_MODE', 'MKETY_STUDIO_STORAGE_TENANT_ID', 'MKETY_STUDIO_STORAGE_CLIENT_SECRET'];
   const previous = flags.map((key) => process.env[key]);
   try {
     flags.forEach((key) => delete process.env[key]);
@@ -18,7 +18,7 @@ it('requires private shared Blob configuration and rejects public or inaccessibl
     process.env.MKETY_SHARED_JOB_BLOB_ACCOUNT = 'fixtureaccount';
     process.env.MKETY_SHARED_JOB_BLOB_CONTAINER = 'private-media';
     process.env.MKETY_STUDIO_STORAGE_CLIENT_ID = 'invalid';
-    expect(() => createStudioPrivateMedia(database, fetcher)).toThrow('configuration');
+    expect(() => createStudioPrivateMedia(database, fetcher)).toThrow('identity unavailable');
     delete process.env.MKETY_STUDIO_STORAGE_CLIENT_ID;
     const media = createStudioPrivateMedia(database, fetcher);
     expect(mockGetToken).not.toHaveBeenCalled();
