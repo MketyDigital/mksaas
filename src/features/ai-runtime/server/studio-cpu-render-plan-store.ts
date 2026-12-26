@@ -139,20 +139,24 @@ export async function persistStudioCpuRenderResult(database: Pick<Database, 'tra
   });
 }
 
+/** Internal result lookup. The caller must authorize the agreement and current media rights. */
 export async function readStudioCpuRenderResult(database: Pick<Database, 'select'>, input: {
   jobId: string;
   tenantId: string;
   projectId: string;
+  contractId: string;
 }) {
   const [row] = await database.select({ stored: studioCpuRenderPlans, job: sharedJobs })
     .from(studioCpuRenderPlans)
     .innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuRenderPlans.jobId))
     .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
       eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'studio'),
-      eq(sharedJobs.operation, 'studio-cpu-render-v1')));
-  if (!row) return null;
+      eq(sharedJobs.operation, 'studio-cpu-render-v1'), eq(studioCpuRenderPlans.contractId, input.contractId)));
+  if (!row || row.stored.contractId !== input.contractId) return null;
   const prepared = await prepareStudioCpuRenderPlan(row.stored.plan);
-  if (row.stored.planSha256 !== prepared.planSha256 ||
+  if (prepared.plan.contractId !== input.contractId || prepared.plan.tenantId !== input.tenantId ||
+      prepared.plan.projectId !== input.projectId ||
+      row.stored.planSha256 !== prepared.planSha256 ||
       row.job.requestSha256 !== prepared.requestSha256 ||
       row.job.idempotencyKey !== prepared.admission.idempotencyKey) {
     throw new Error('CPU render result integrity mismatch.');

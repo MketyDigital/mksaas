@@ -1,4 +1,4 @@
-import { prepareStudioCpuRenderPlan } from './studio-cpu-render-plan-store';
+import { prepareStudioCpuRenderPlan, readStudioCpuRenderResult } from './studio-cpu-render-plan-store';
 
 const base = {
   contractId: '33333333-3333-4333-8333-333333333333',
@@ -50,5 +50,52 @@ describe('prepareStudioCpuRenderPlan', () => {
       ...base,
       request: { ...base.request, operation: 'shell', command: 'ffmpeg' },
     })).rejects.toThrow();
+  });
+});
+
+
+describe('readStudioCpuRenderResult', () => {
+  const scope = { jobId: '88888888-8888-4888-8888-888888888888', tenantId: base.tenantId,
+    projectId: base.projectId, contractId: base.contractId };
+  const result = { artifactId: '77777777-7777-4777-8777-777777777777', status: 'rights-review-required',
+    sha256: 'b'.repeat(64), contentType: 'video/mp4', durationMs: 1000, version: 'cpu-processing-v1', compute: 'cpu' };
+  const completedAt = new Date('2026-12-26T07:00:00Z');
+
+  async function databaseFor(status: string, output: unknown = null) {
+    const prepared = await prepareStudioCpuRenderPlan(base);
+    const row = {
+      stored: { contractId: base.contractId, planSha256: prepared.planSha256, plan: base,
+        result: output, completedAt: output ? completedAt : null },
+      job: { requestSha256: prepared.requestSha256, idempotencyKey: prepared.admission.idempotencyKey,
+        state: { status } },
+    };
+    const query = { from: jest.fn().mockReturnThis(), innerJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockResolvedValue([row]) };
+    return { database: { select: jest.fn().mockReturnValue(query) } as never, row };
+  }
+
+  test('returns a completed output only under the matching agreement', async () => {
+    const { database } = await databaseFor('completed', result);
+    await expect(readStudioCpuRenderResult(database, scope)).resolves.toEqual({ state: 'completed', result, completedAt });
+  });
+
+  test.each(['queued', 'failed', 'completed'])('denies another agreement even if a %s row is returned', async (status) => {
+    const { database } = await databaseFor(status, status === 'completed' ? result : null);
+    await expect(readStudioCpuRenderResult(database, {
+      ...scope, contractId: '99999999-9999-4999-8999-999999999999',
+    })).resolves.toBeNull();
+  });
+
+  test('denies an inconsistent stored contract and embedded plan', async () => {
+    const { database, row } = await databaseFor('completed', result);
+    row.stored.contractId = '99999999-9999-4999-8999-999999999999';
+    await expect(readStudioCpuRenderResult(database, {
+      ...scope, contractId: row.stored.contractId,
+    })).rejects.toThrow('CPU render result integrity mismatch.');
+  });
+
+  test.each([['queued', 'pending'], ['failed', 'failed']])('preserves %s state for the matching agreement', async (status, state) => {
+    const { database } = await databaseFor(status);
+    await expect(readStudioCpuRenderResult(database, scope)).resolves.toEqual({ state });
   });
 });

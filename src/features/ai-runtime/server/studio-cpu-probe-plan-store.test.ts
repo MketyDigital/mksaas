@@ -72,6 +72,7 @@ describe('readStudioCpuProbeResult', () => {
       jobId: '88888888-8888-4888-8888-888888888888',
       tenantId: raw.tenantId,
       projectId: raw.projectId,
+      contractId: raw.contractId,
     })).resolves.toEqual(expect.objectContaining({
       contractId: raw.contractId,
       tenantId: raw.tenantId,
@@ -89,6 +90,7 @@ describe('readStudioCpuProbeResult', () => {
       jobId: '88888888-8888-4888-8888-888888888888',
       tenantId: raw.tenantId,
       projectId: raw.projectId,
+      contractId: raw.contractId,
     })).resolves.toEqual({ state: 'pending' });
 
     const failed = await databaseFor('failed');
@@ -96,7 +98,18 @@ describe('readStudioCpuProbeResult', () => {
       jobId: '88888888-8888-4888-8888-888888888888',
       tenantId: raw.tenantId,
       projectId: raw.projectId,
+      contractId: raw.contractId,
     })).resolves.toEqual({ state: 'failed' });
+  });
+
+  test.each(['queued', 'failed', 'completed'])('denies another agreement even if a %s row is returned', async (status) => {
+    const { database } = await databaseFor(status);
+    await expect(readStudioCpuProbeResult(database, {
+      jobId: '88888888-8888-4888-8888-888888888888',
+      tenantId: raw.tenantId,
+      projectId: raw.projectId,
+      contractId: '99999999-9999-4999-8999-999999999999',
+    })).resolves.toBeNull();
   });
 
   test('rejects completed rows with missing result or plan integrity mismatch', async () => {
@@ -105,6 +118,7 @@ describe('readStudioCpuProbeResult', () => {
       jobId: '88888888-8888-4888-8888-888888888888',
       tenantId: raw.tenantId,
       projectId: raw.projectId,
+      contractId: raw.contractId,
     })).rejects.toThrow('Completed CPU probe result is unavailable.');
 
     missing.row.stored.planSha256 = 'f'.repeat(64);
@@ -112,6 +126,7 @@ describe('readStudioCpuProbeResult', () => {
       jobId: '88888888-8888-4888-8888-888888888888',
       tenantId: raw.tenantId,
       projectId: raw.projectId,
+      contractId: raw.contractId,
     })).rejects.toThrow('CPU probe result integrity mismatch.');
   });
 });

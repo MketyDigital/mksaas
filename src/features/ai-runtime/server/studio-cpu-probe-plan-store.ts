@@ -117,21 +117,24 @@ export async function persistStudioCpuProbeResult(database: Pick<Database, 'tran
  * worker timing or accepting a partial result. A completed job without its
  * write-once result is an integrity error.
  */
+/** Internal result lookup. The caller must authorize the agreement and current media rights. */
 export async function readStudioCpuProbeResult(database: Pick<Database, 'select'>, input: {
   jobId: string;
   tenantId: string;
   projectId: string;
+  contractId: string;
 }) {
   const [row] = await database.select({ stored: studioCpuProbePlans, job: sharedJobs })
     .from(studioCpuProbePlans)
     .innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuProbePlans.jobId))
     .where(and(eq(sharedJobs.id, input.jobId), eq(sharedJobs.tenantId, input.tenantId),
       eq(sharedJobs.projectId, input.projectId), eq(sharedJobs.product, 'studio'),
-      eq(sharedJobs.operation, 'studio-cpu-probe-v1')));
-  if (!row) return null;
+      eq(sharedJobs.operation, 'studio-cpu-probe-v1'), eq(studioCpuProbePlans.contractId, input.contractId)));
+  if (!row || row.stored.contractId !== input.contractId) return null;
 
   const prepared = await prepareStudioCpuProbePlan(row.stored.plan);
-  if (row.stored.contractId !== prepared.plan.contractId ||
+  if (prepared.plan.contractId !== input.contractId || prepared.plan.tenantId !== input.tenantId ||
+      prepared.plan.projectId !== input.projectId ||
       row.stored.planSha256 !== prepared.planSha256 ||
       row.job.requestSha256 !== prepared.requestSha256 ||
       row.job.idempotencyKey !== prepared.admission.idempotencyKey) {
