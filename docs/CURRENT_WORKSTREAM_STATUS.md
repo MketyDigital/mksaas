@@ -1,5 +1,10 @@
 # Current Repository Workstream Status
 
+
+## 2026-12-26 — P5.02 analysis-source composition
+
+Add internal authenticated Studio analysis-source runtime: derive agreement/engagement and approved immutable source from server records, require injected bounded CPU probe admission, enqueue through existing durable store, read only the exact agreement, and recheck current rights and source identity before returning any state or index scope. Add revoked/changed source regression fixtures. No public route or provider dispatch; admission adapter, Indexer commercial lifecycle, render and speech APIs remain open. P5.02 IN_PROGRESS; new tests pending CI. No standalone or production writes, provisioning, migrations or Factsport repository edits.
+
 ## 2026-12-26 — P5.01 offline closure and P5.02 first agreement boundary
 
 Exact draft head `f28baa2a98be101c4e84c0d30fbcaf898b41ad4f` passed [PR CI 51913636978](https://github.com/MketyDigital/mksaas/actions/runs/51913636978), [SDK migration probe 51913636980](https://github.com/MketyDigital/mksaas/actions/runs/51913636980), and [manual CI 51914303298](https://github.com/MketyDigital/mksaas/actions/runs/51914303298) with both offline sandbox probes. Manual CI: all nine jobs passed, 465 suites / 1,972 tests passed, one skipped, all 22 grouped preview/allocation/guest checks passed. SDK probe regression, lint, Vinext and Node/Worker builds passed. P5.01 DONE for offline implementation; P5.02 IN_PROGRESS, 20/27 steps done. Native provider policy, credential, lifecycle/cleanup, costs and actual isolation remain P6.00.

@@ -66,6 +66,11 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
     if (!id.safeParse(probeJob.jobId).success) throw new Error('Invalid CPU probe job reference.');
 
     const probe = probeResultSchema.parse(await dependencies.readCpuProbeResult(probeJob.jobId, input, signal));
+    await dependencies.authorize(input, signal);
+    signal.throwIfAborted();
+    const current = sourceSchema.parse(await dependencies.resolveApprovedSource(input, signal));
+    if (JSON.stringify(current) !== JSON.stringify(source)) throw new Error('Approved video source changed.');
+    signal.throwIfAborted();
     if (probe.state !== 'completed') return { state: probe.state, jobId: probeJob.jobId };
     if (probe.contractId !== input.contractId || probe.tenantId !== input.tenantId ||
         probe.projectId !== input.projectId) {
@@ -78,8 +83,6 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
     const expectedPreset = source.contentType === 'audio/wav' ? 'standard-audio' : 'standard-video';
     if (probe.inspection.preset !== expectedPreset) throw new Error('CPU probe preset mismatch.');
 
-    await dependencies.authorize(input, signal);
-    signal.throwIfAborted();
     return videoIndexScopeSchema.parse({
         product: 'studio',
         tenantId: input.tenantId,

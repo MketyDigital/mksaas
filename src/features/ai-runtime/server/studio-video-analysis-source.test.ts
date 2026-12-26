@@ -76,4 +76,32 @@ describe('createStudioVideoAnalysisSourceResolver', () => {
       inspection: { durationMs: 1234, preset: 'standard-audio', version: 'cpu-probe-v1' },
     })(input, signal)).rejects.toThrow('CPU probe preset mismatch.');
   });
+
+  test.each(['pending', 'failed'] as const)('does not reveal %s after rights change', async (state) => {
+    const resolve = createStudioVideoAnalysisSourceResolver({
+      authorize: jest.fn().mockResolvedValue(undefined),
+      resolveApprovedSource: jest.fn().mockResolvedValueOnce(source).mockResolvedValueOnce(null),
+      ensureCpuProbe: jest.fn().mockResolvedValue({ jobId: '88888888-8888-4888-8888-888888888888' }),
+      readCpuProbeResult: jest.fn().mockResolvedValue({ state }),
+      version: 'video-index-v1',
+    });
+    await expect(resolve(input, new AbortController().signal)).rejects.toThrow();
+  });
+
+  test('rejects a changed source revision even with a completed probe', async () => {
+    const resolve = createStudioVideoAnalysisSourceResolver({
+      authorize: jest.fn().mockResolvedValue(undefined),
+      resolveApprovedSource: jest.fn().mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...source, sha256: 'd'.repeat(64) }),
+      ensureCpuProbe: jest.fn().mockResolvedValue({ jobId: '88888888-8888-4888-8888-888888888888' }),
+      readCpuProbeResult: jest.fn().mockResolvedValue({
+        state: 'completed', contractId: input.contractId, tenantId: input.tenantId, projectId: input.projectId,
+        planSha256: 'c'.repeat(64), source,
+        inspection: { durationMs: 1234, preset: 'standard-video', version: 'cpu-probe-v1' },
+        completedAt: new Date('2026-12-22T12:00:00Z'),
+      }),
+      version: 'video-index-v1',
+    });
+    await expect(resolve(input, new AbortController().signal)).rejects.toThrow('Approved video source changed.');
+  });
 });
