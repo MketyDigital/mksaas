@@ -172,3 +172,10 @@ Bind CPU render output and commercial receipt to the same tenant, project, agree
 Added scoped, disabled-by-default Studio media tariff review and Indexer evidence controls, metered CPU render registration and submission, the analysis lifecycle endpoint, and durable speech jobs with scoped status and cancellation. Speech and render outputs remain private until rights review. Cancellation fences active leases and retains ambiguous usage and GPU holds until privileged stop and accounting review. Added migration 0089 and regression fixtures. No approved rates, provider credentials, license clearance, infrastructure or live activation are supplied by this change.
 
 P5.02 remains IN_PROGRESS pending exact-head CI and migration verification. Sports tracking remains disabled because the P0 review did not establish permitted football weights. P6.00 owns live provider, isolation, cost and cleanup acceptance. No production, standalone or Factsport changes were made.
+
+
+### 2026-12-26 — P5.02 offline acceptance
+
+P5.02 is DONE for offline acceptance at code revision `70dba17569ee08a58593e6f6cce6c752f7bb89fc`. [CI 51929307191](https://github.com/MketyDigital/mksaas/actions/runs/51929307191) passed the full test suite, migration metadata verification, CPU media fixture, disabled shared-job worker load, type-check, lint, build, audit, commercial PostgreSQL and component preview. The preceding full run passed 474 suites and 2,007 tests with one skipped; consult the linked run for final counts. Other exact-head smoke workflows also passed. The offline sandbox image and pinned SDK jobs were skipped by the standard PR configuration.
+
+Scoped render, analysis and durable speech APIs, commercial admission and evidence gates, cancellation reconciliation, private artifact provenance and migration 0089 are implemented and disabled by default. The P0 condition for a permitted football tracking backend has not passed, so tracking remains unavailable. P6.00 retains live provider, cost, isolation, cleanup and licensing acceptance. No migrations were executed and no production, standalone or Factsport systems were changed. No resources were provisioned.
