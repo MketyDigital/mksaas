@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { requirePlatformControlAccess } from '@/features/platform-content/server/authorization';
 import { withRequestDatabase } from '@/shared/db/request';
 import { createAzureBlobRetention } from '@/shared/infrastructure/azure-blob-retention';
+import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
 import { requirePermission } from '@/shared/lib/permissions';
 
 import { createWorkspaceOriginalRetention } from './workspace-original-retention';
@@ -26,13 +27,8 @@ export async function reviewWorkspaceOriginalRetention(tenant:string,form:FormDa
       const clientId=process.env.MKETY_WORKSPACE_ORIGINAL_PURGE_CLIENT_ID;
       if(!account||!container||!clientId||clientId===process.env.MKETY_WORKSPACE_ORIGINAL_STORAGE_CLIENT_ID||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(clientId)))throw new Error('Dedicated purge identity unavailable.');
       const signal=AbortSignal.timeout(15000);
-      const {ManagedIdentityCredential}=await import('@azure/identity');
-      const identity=new ManagedIdentityCredential({clientId});
-      const remove=createAzureBlobRetention({account,container,product:'ai-workspace',getStorageToken:async signal=>{
-        const token=await identity.getToken('https://storage.azure.com/.default',{abortSignal:signal});
-        if(!token?.token)throw new Error('Purge token unavailable.');
-        return token.token;
-      }});
+      const getStorageToken=createAzureStorageTokenSource('MKETY_WORKSPACE_ORIGINAL_PURGE',fetch,true);
+      const remove=createAzureBlobRetention({account,container,product:'ai-workspace',getStorageToken});
       await retention.deleteExact(input,actor.userId,(artifact,review)=>remove(artifact,review,signal));
     }else throw new Error('Unknown retention action.');
   });

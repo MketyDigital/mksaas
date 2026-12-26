@@ -90,7 +90,7 @@ test('uses explicit portable management credentials and reuses the ARM token for
     process.env[keys[3]] = 'fixture-secret';
     const fetcher = jest.fn<Promise<Response>, Parameters<typeof fetch>>()
       .mockResolvedValueOnce(jsonResponse({ access_token: 'fixture-arm-token', token_type: 'Bearer', expires_in: 3600 }))
-      .mockResolvedValue(jsonResponse({ accessToken: 'opaque-indexer-token-long-enough' }));
+      .mockImplementation(async () => jsonResponse({ accessToken: 'opaque-indexer-token-long-enough' }));
     const provider = createAzureVideoIndexerAccessTokenProvider(config, { fetcher });
     const signal = new AbortController().signal;
     await expect(provider('read', signal)).resolves.toBe('opaque-indexer-token-long-enough');
