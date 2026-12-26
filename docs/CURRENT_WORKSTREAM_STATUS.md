@@ -1,6 +1,11 @@
 # Current Repository Workstream Status
 
 
+## 2026-12-26 — P5.02 Indexer commercial composition
+
+Add immutable index-scope commercial bridge: reserve before dispatch, deny duplicate, retain ambiguous holds, settle only provider-bound measured receipt and verify settled replay. Compose authenticated source inspection, private media transport, durable Indexer lifecycle, commercial gate on fresh and cached terminal evidence, and separately metered central language explanation with rights rechecks. Add commercial bridge fixture coverage. Server-owned admission, approved tariff and actual metering policy still required; no default policy or customer route is enabled. P5.02 IN_PROGRESS; exact-head CI pending. No live provider, infrastructure, production or standalone changes, migrations or Factsport repository edits.
+
+
 ## 2026-12-26 — P5.02 Studio render submission and status composition
 
 Add strict customer render-command mapping using existing agreement-scoped completed CPU inspections, current approved render source grants and server-derived immutable duration/digest/revision. Trusted admission required before durable enqueue; no submit route wired without approved admission policy. Add separately disabled POST /api/studio/render/status: authenticate Studio session and current agreement/project/capability, recheck pinned source grants, verify ready output artifact identity and digest, return minimal private no-store state and rights-review-only output reference; no signed URL or grant. Add command and route fixtures. Remaining: production trusted tariff/measurement integration, submit route, cancellation, provenance/rights settlement, full analysis and speech job APIs, permitted tracking and exact-head CI. No production or standalone changes, provider calls, migrations or provisioning; P5.02 IN_PROGRESS.
