@@ -1149,3 +1149,8 @@ Add strict customer render-command mapping using existing agreement-scoped compl
 ## 2026-12-26 — P5.02 Indexer commercial composition
 
 Add immutable index-scope commercial bridge: reserve before dispatch, deny duplicate, retain ambiguous holds, settle only provider-bound measured receipt and verify settled replay. Compose authenticated source inspection, private media transport, durable Indexer lifecycle, commercial gate on fresh and cached terminal evidence, and separately metered central language explanation with rights rechecks. Add commercial bridge fixture coverage. Server-owned admission, approved tariff and actual metering policy still required; no default policy or customer route is enabled. P5.02 IN_PROGRESS; exact-head CI pending. No live provider, infrastructure, production or standalone changes, migrations or Factsport repository edits.
+
+
+### 2026-12-26 — P5.02 CPU render provenance review
+
+Bind CPU render output and commercial receipt to the same tenant, project, agreement and job identity. Before Ops can approve a rendered artifact, require the completed immutable render plan and matching output, settled bounded CPU usage, and current source rights. Preserve the separate generated-media receipt path. Add scoped identity regression fixtures. P5.02 remains IN_PROGRESS. Full integration tests and exact-head CI remain pending. No live providers, provisioning, migrations, deployments or standalone/Factsport changes.

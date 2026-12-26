@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 
+import { studioCpuRenderOutputIdentity } from '@/features/product-contracts/server/studio-cpu-render-provenance';
 import { createStudioArtifactRightsService } from '@/features/product-contracts/server/studio-artifact-rights';
 import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import { productTerms } from '@/features/product-contracts/server/terms';
@@ -133,8 +133,7 @@ export function createStudioCpuRenderApi(config: {
       }
       // Bind the result to the ready, exact operation artifact. Do not return a
       // storage path, provider receipt, bearer URL or automatic download grant.
-      const outputKey = 'studio-output:' + input.contractId + ':' + createHash('sha256')
-        .update(JSON.stringify([input.tenantId, input.projectId, input.contractId, 'studio-render-' + input.jobId])).digest('hex');
+      const outputKey = studioCpuRenderOutputIdentity({ ...input, jobId: input.jobId }).artifactKey;
       const [artifact] = await database.select({ id: privateArtifactRevisions.artifactId }).from(privateArtifactRevisions)
         .where(and(eq(privateArtifactRevisions.artifactId, result.result.artifactId),
           eq(privateArtifactRevisions.product, 'studio'), eq(privateArtifactRevisions.tenantId, input.tenantId),

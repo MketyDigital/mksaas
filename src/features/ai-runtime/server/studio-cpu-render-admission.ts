@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { and, eq, gt, sql } from 'drizzle-orm';
 
 import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from '@/features/product-contracts/server/capability-accounting';
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { createStudioArtifactRightsService } from '@/features/product-contracts/server/studio-artifact-rights';
+import { studioCpuRenderOutputIdentity } from '@/features/product-contracts/server/studio-cpu-render-provenance';
 import { productTerms } from '@/features/product-contracts/server/terms';
 import type { Database } from '@/shared/db';
 import { productContracts, productEngagements, sharedJobs } from '@/shared/db/schema';
@@ -28,10 +28,8 @@ type Dependencies = {
 /** Same operation identity as executeAndStoreCpuRender's private output key. */
 export function studioCpuRenderUsageKey(input: ReserveInput) {
   const { job, plan } = input;
-  const hash = createHash('sha256').update(JSON.stringify([
-    job.tenantId, job.projectId, plan.contractId, 'studio-render-' + job.id,
-  ])).digest('hex');
-  return 'capability:' + hash;
+  return studioCpuRenderOutputIdentity({ tenantId: job.tenantId, projectId: job.projectId,
+    contractId: plan.contractId, jobId: job.id }).requestKey;
 }
 
 /** Durable commercial bridge. No implicit tariff, no invented measurement, no

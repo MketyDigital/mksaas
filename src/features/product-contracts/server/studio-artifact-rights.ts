@@ -1,15 +1,18 @@
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { loadStudioCpuRenderPlan, readStudioCpuRenderResult } from '@/features/ai-runtime/server/studio-cpu-render-plan-store';
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioArtifactRights } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioArtifactRights, studioCpuRenderPlans } from '@/shared/db/schema';
 import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
 import { derivedResultKey, type MediaDerivationProfile, planMediaDerivation } from '@/shared/infrastructure/media-derivation-reuse';
+import { planCpuProcessing } from '@/shared/media/cpu-processing';
 import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
 
 import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from './capability-accounting';
 import type { ContractScope } from './service';
 import { isStudioGeneratedCapability, STUDIO_GENERATED_OUTPUT_PREFIX, studioGeneratedRequestKey } from './studio-capability-keys';
+import { studioCpuRenderOutputIdentity } from './studio-cpu-render-provenance';
 import { studioUploadPrefix } from './studio-upload-admission';
 import { productTerms } from './terms';
 
@@ -83,7 +86,7 @@ export function createStudioArtifactRightsService(database: Database) {
             eq(productContractUsage.contractId, row.contract.id), eq(productContractUsage.requestKey, requestKey),
             eq(productContractUsage.status, 'settled'),
           ));
-          if (!usage || !isStudioGeneratedCapability(usage.capability) || !usage.pricingSnapshot || !usage.providerReceipt) {
+          if (!usage || !usage.pricingSnapshot || !usage.providerReceipt) {
             throw new Error('Generated artifact settlement unavailable.');
           }
           const { price } = normalizeCapabilityPrice(usage.pricingSnapshot);
@@ -93,7 +96,43 @@ export function createStudioArtifactRightsService(database: Database) {
           if (price.projectId !== scope.projectId || price.rateVersion !== terms.rateVersion ||
             measured.reserved !== usage.reservedMinor || measured.actual !== usage.actualMinor ||
             measured.providerReserved === null || measured.providerReserved !== usage.reservedProviderCostUsdMicros ||
-            measured.providerActual !== usage.actualProviderCostUsdMicros || !output ||
+            measured.providerActual !== usage.actualProviderCostUsdMicros) {
+            throw new Error('Generated artifact settlement evidence mismatch.');
+          }
+          if (usage.capability === 'video-render') {
+            if (price.provider !== 'studio-cpu' || price.version !== 'cpu-processing-v1' || output || receipt.videoReview) {
+              throw new Error('Render settlement evidence mismatch.');
+            }
+            const [render] = await tx.select({ job: sharedJobs }).from(studioCpuRenderPlans)
+              .innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuRenderPlans.jobId))
+              .where(and(eq(studioCpuRenderPlans.contractId, row.contract.id),
+                eq(sharedJobs.tenantId, contract.tenantId), eq(sharedJobs.projectId, input.projectId),
+                eq(sharedJobs.product, 'studio'), eq(sharedJobs.operation, 'studio-cpu-render-v1'),
+                sql`${studioCpuRenderPlans.result}->>'artifactId' = ${artifact.artifactId}`)).limit(1);
+            if (!render || render.job.state.status !== 'completed') throw new Error('Render provenance unavailable.');
+            const identity = studioCpuRenderOutputIdentity({ tenantId: contract.tenantId, projectId: input.projectId,
+              contractId: row.contract.id, jobId: render.job.id });
+            if (requestKey !== identity.requestKey || artifact.idempotencyKey !== identity.artifactKey) {
+              throw new Error('Render identity mismatch.');
+            }
+            const query = { jobId: render.job.id, tenantId: contract.tenantId, projectId: input.projectId, contractId: row.contract.id };
+            const plan = await loadStudioCpuRenderPlan(tx, query.jobId, query.tenantId, query.projectId);
+            const result = await readStudioCpuRenderResult(tx, query);
+            if (!plan || plan.contractId !== row.contract.id || result?.state !== 'completed' ||
+              result.result.artifactId !== artifact.artifactId || result.result.sha256 !== artifact.sha256 ||
+              result.result.contentType !== artifact.contentType) throw new Error('Render output mismatch.');
+            for (const source of planCpuProcessing(plan.request).sources) {
+              const [sourceRow] = await tx.select({ artifact: privateArtifactRevisions, grant: studioArtifactRights })
+                .from(studioArtifactRights)
+                .innerJoin(privateArtifactRevisions, eq(privateArtifactRevisions.artifactId, studioArtifactRights.artifactId))
+                .where(and(artifactScope(scope, source.artifactId), eq(studioArtifactRights.contractId, row.contract.id))).limit(1).for('update');
+              if (!sourceRow || !validGrant(sourceRow.artifact, sourceRow.grant, {
+                scope, artifactId: source.artifactId, contractId: row.contract.id,
+                capability: 'video-render', termsSha256: row.contract.termsSha256,
+              }, now) || sourceRow.artifact.revisionId !== source.revisionId || sourceRow.artifact.sha256 !== source.sha256 ||
+                sourceRow.grant.id !== source.rightsDecisionId) throw new Error('Render source rights changed.');
+            }
+          } else if (!isStudioGeneratedCapability(usage.capability) || !output ||
             output.artifactId !== artifact.artifactId || output.revisionId !== artifact.revisionId ||
             output.sha256 !== artifact.sha256 || output.byteLength !== artifact.byteLength ||
             output.contentType !== artifact.contentType ||

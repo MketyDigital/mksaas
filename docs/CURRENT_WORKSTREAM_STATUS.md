@@ -160,3 +160,8 @@ P3.01: original documents and cumulative tenant storage allowance implemented (0
 2026-12-24: CI #4710 exact c8a3127c passed offline OCI guest image, lint, build, component preview, audit and migration checks. Candidate SDK installation/audit passed, actual type compatibility failed on optional state. Fixed guest ProcessEnv literal widening and SDK optional state with regression coverage, expanded type probe/declaration artifact; corrected head not yet verified. No live resources.
 
 2026-12-24: CI #4711 exact 595fc625 all nine jobs green, 465 suites/1,972 tests passed (1 skipped), 22 smoke checks, local guest image and real pinned SDK declaration candidate succeeded. Promoted exact audited dependency patch, actual SDK type in composition, committed-lock verification. P5.01 final promoted-head CI pending (19/27); P5.02 follows immediately after acceptance. No live activation.
+
+
+### 2026-12-26 — P5.02 CPU render provenance review
+
+Bind CPU render output and commercial receipt to the same tenant, project, agreement and job identity. Before Ops can approve a rendered artifact, require the completed immutable render plan and matching output, settled bounded CPU usage, and current source rights. Preserve the separate generated-media receipt path. Add scoped identity regression fixtures. P5.02 remains IN_PROGRESS. Full integration tests and exact-head CI remain pending. No live providers, provisioning, migrations, deployments or standalone/Factsport changes.
