@@ -113,6 +113,8 @@ jobs:
       - name: Typecheck
         run: pnpm type-check
       - name: Regression tests
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
         run: pnpm test
       - name: Lint
         run: pnpm lint
