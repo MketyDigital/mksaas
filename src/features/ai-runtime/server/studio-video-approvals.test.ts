@@ -39,6 +39,8 @@ it('requires immutable per-agreement reviewed license policy, enabled state and 
     await expect(service.authorize(plan,signal)).rejects.toThrow('unavailable');
     await service.setEnabled(id,true,'ops');
     await expect(service.authorize(plan,signal)).resolves.toBeUndefined();
+    await expect(service.authorize(plan,signal,new Date('2098-12-31T23:59:00Z'),120000)).rejects.toThrow('unavailable');
+    await expect(service.authorize(plan,signal,new Date('2098-12-31T23:59:00Z'))).resolves.toBeUndefined();
     await expect(service.authorize({...plan,requestedBy:'other'},signal)).rejects.toThrow('unavailable');
     await expect(service.authorize({...plan,policy:{...plan.policy,maxAllocatedSeconds:121}},signal)).rejects.toThrow('unavailable');
     await service.setEnabled(id,false,'ops');

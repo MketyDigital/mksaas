@@ -14,7 +14,7 @@ import {
   normalizeCapabilityPrice,
   normalizeCapabilityReceipt,
 } from './capability-accounting';
-import { assessEconomicAdmission } from './economic-admission';
+import { studioEconomicQuoteEligible } from './economic-admission';
 import { isStudioGeneratedCapability, studioGeneratedOutputKey } from './studio-capability-keys';
 import { internalProviderCostPolicy, normalizeProductTerms, productTerms } from './terms';
 
@@ -280,16 +280,10 @@ export function createProductContractService(database: Pick<Database, 'transacti
           const [attempts] = await tx.select({ count: sql<string>`count(*)::text` }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
           if (BigInt(attempts.count) >= BigInt(terms.studioTrial.maxAttempts)) throw new Error('Studio trial attempts exhausted.');
         }
-        if (scope.productKey === 'studio' && !terms.studioTrial && pricing?.price.economicEnvelope) {
-          if (terms.currency !== 'USD' || pricing.providerReserved === null || !assessEconomicAdmission({
-            retailMinor: reservedMinor, providerReservedUsdMicros: pricing.providerReserved,
-            paymentPercent: terms.studioPromotionPercent ?? 100, envelope: pricing.price.economicEnvelope,
-          }).eligible) throw new Error('Studio production quote requires review.');
-        }
-        if (scope.productKey === 'studio' && process.env.MKETY_STUDIO_FULL_COST_REQUIRED === 'true' && !terms.studioTrial &&
-            (!pricing?.price.economicEnvelope || pricing.price.arithmetic !== 'studio-video-output-v1') && capability === 'video-generation') {
-          throw new Error('Approved Studio production quote unavailable.');
-        }
+        if (scope.productKey === 'studio' && !studioEconomicQuoteEligible({
+          currency: terms.currency, trial: Boolean(terms.studioTrial), paymentPercent: terms.studioPromotionPercent ?? 100,
+          capability, quote: pricing, requireFullCost: process.env.MKETY_STUDIO_FULL_COST_REQUIRED === 'true',
+        })) throw new Error('Studio production quote requires review.');
         const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor);
         if (pricing) {
           const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);

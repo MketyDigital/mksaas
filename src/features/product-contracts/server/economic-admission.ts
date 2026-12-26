@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { normalizeCapabilityPrice } from './capability-accounting';
+
 const micros = z.string().regex(/^[1-9][0-9]{0,15}$/);
 export const economicCostEnvelope = z.strictObject({
   version: z.literal('full-cost-v1'),
@@ -25,4 +27,22 @@ export function assessEconomicAdmission(input: {
   const fullCost = input.providerReservedUsdMicros + BigInt(envelope.additionalCostUsdMicros);
   const affordableCost = revenue * BigInt(10000 - envelope.minimumMarginBps - envelope.paymentFeeBps) / 10000n;
   return { eligible: fullCost <= affordableCost, revenueUsdMicros: revenue, fullCostUsdMicros: fullCost, affordableCostUsdMicros: affordableCost };
+}
+
+/** Shared pure Studio admission rule. No remote I/O. Historical paths remain
+ * readable; the mandatory production switch applies to video only. */
+export function studioEconomicQuoteEligible(input: {
+  currency: string; trial: boolean; paymentPercent: 60 | 70 | 80 | 100;
+  capability: string; quote: ReturnType<typeof normalizeCapabilityPrice> | null;
+  requireFullCost: boolean;
+}) {
+  if (input.trial) return true;
+  const { quote } = input;
+  if (input.requireFullCost && input.capability === 'video-generation' &&
+      (!quote?.price.economicEnvelope || quote.price.arithmetic !== 'studio-video-output-v1')) return false;
+  if (!quote?.price.economicEnvelope) return true;
+  return input.currency === 'USD' && quote.providerReserved !== null && assessEconomicAdmission({
+    retailMinor: quote.reserved, providerReservedUsdMicros: quote.providerReserved,
+    paymentPercent: input.paymentPercent, envelope: quote.price.economicEnvelope,
+  }).eligible;
 }

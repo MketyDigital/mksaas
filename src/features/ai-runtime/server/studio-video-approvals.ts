@@ -61,11 +61,14 @@ export function createStudioVideoApprovals(database:Pick<Database,'select'|'tran
     list:()=>database.select().from(studioVideoApprovals).orderBy(desc(studioVideoApprovals.changedAt)).limit(100),
     /** Trusted queue boundary: no customer-provided route, license or rights
      * evidence can override the persisted approval. Recheck before dispatch. */
-    async authorize(plan:StudioVideoPlan,signal:AbortSignal,now=new Date()){
+    async authorize(plan:StudioVideoPlan,signal:AbortSignal,now=new Date(),requiredWindowMs=0){
       signal.throwIfAborted();
       if(process.env.MKETY_STUDIO_VIDEO_ENABLED!=='true'||plan.request.scope.product!=='studio')throw unavailable();
       const {projectId,tenantId}=plan.request.scope;
       const current=await agreement(database,plan.contractId,projectId,now);
+      if(!Number.isSafeInteger(requiredWindowMs)||requiredWindowMs<0||requiredWindowMs>600000)throw unavailable();
+      const validThrough=now.getTime()+requiredWindowMs;
+      if(current.contract.endsAt.getTime()<=validThrough)throw unavailable();
       const trial=current.terms.studioTrial;
       const duration=plan.request.mode==='video'?plan.request.sourceDurationMs:plan.request.durationMs;
       if(trial&&(!trial.modes.includes(plan.request.mode)||duration>trial.maxDurationMs))throw unavailable();
@@ -76,7 +79,7 @@ export function createStudioVideoApprovals(database:Pick<Database,'select'|'tran
       if(!row||row.termsSha256!==plan.termsSha256||row.approvedAt>now)throw unavailable();
       licenseSchema.parse(row.license);
       const policy=studioVideoPolicy.parse(row.policy);
-      if(JSON.stringify(policy)!==JSON.stringify(studioVideoPolicy.parse(plan.policy))||Date.parse(policy.licenseExpiresAt)<=now.getTime())throw unavailable();
+      if(JSON.stringify(policy)!==JSON.stringify(studioVideoPolicy.parse(plan.policy))||Date.parse(policy.licenseExpiresAt)<=validThrough)throw unavailable();
       const seats=await database.select({subject:externalIdentities.subject}).from(externalIdentities)
         .innerJoin(tenantMemberships,and(eq(tenantMemberships.userId,plan.requestedBy),eq(tenantMemberships.tenantId,tenantId)))
         .where(and(eq(externalIdentities.userId,plan.requestedBy),eq(externalIdentities.provider,'zitadel'))).limit(2);
@@ -89,8 +92,8 @@ export function createStudioVideoApprovals(database:Pick<Database,'select'|'tran
             eq(privateArtifactRevisions.artifactId,source.artifactId),eq(privateArtifactRevisions.tenantId,tenantId),eq(privateArtifactRevisions.projectId,projectId),
             eq(privateArtifactRevisions.product,'studio'),isNotNull(privateArtifactRevisions.readyAt),isNull(privateArtifactRevisions.retiredAt),isNull(studioArtifactRights.revokedAt)));
         if(!match||match.grant.termsSha256!==plan.termsSha256||match.grant.revisionId!==source.revisionId||match.artifact.revisionId!==source.revisionId||
-          match.grant.sha256!==source.sha256||match.artifact.sha256!==source.sha256||match.grant.approvedAt>now||match.grant.rightsUntil<=now||
-          match.grant.retainUntil<=now||!Array.isArray(match.grant.capabilities)||!match.grant.capabilities.includes('video-generation'))throw unavailable();
+          match.grant.sha256!==source.sha256||match.artifact.sha256!==source.sha256||match.grant.approvedAt>now||match.grant.rightsUntil.getTime()<=validThrough||
+          match.grant.retainUntil.getTime()<=validThrough||!Array.isArray(match.grant.capabilities)||!match.grant.capabilities.includes('video-generation'))throw unavailable();
       }
       signal.throwIfAborted();
     },

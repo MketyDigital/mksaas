@@ -25,12 +25,13 @@ async function fixture(){
   const authorize=jest.fn().mockResolvedValue(undefined);
   const store=jest.fn().mockResolvedValue(uuid);
   const review=jest.fn().mockResolvedValue({safety:'passed',provenance:'passed',reviewId:'fixture-review',requestSha256:'f'.repeat(64)});
-  const registration=createStudioVideoWorker({load:async()=>prepared,authorize,currentLease,runner:{generate},review,store,ledger});
+  const prepareStorage=jest.fn().mockResolvedValue(undefined);
+  const registration=createStudioVideoWorker({load:async()=>prepared,authorize,prepareStorage,currentLease,runner:{generate},review,store,ledger});
   const job={id:uuid,...scope,operation:prepared.admission.operation,idempotencyKey:prepared.admission.idempotencyKey,requestSha256:prepared.admission.requestSha256,
     transitionTimeMs:Date.now(),state:{status:'leased',attempts:1,token:'lease',expiresAt:Date.now()+60000}};
   const settle=jest.fn().mockResolvedValue({state:{status:'completed'}});
   const consume=createJobConsumer({claim:jest.fn().mockResolvedValue(job),settle,reserveGpu:jest.fn().mockResolvedValue('reserved')},new Map([['studio:studio-video-v1',registration]]));
-  return {run:()=>consume({version:1,jobId:uuid},new AbortController().signal),generate,ledger,currentLease,authorize,store,review,settle};
+  return {run:()=>consume({version:1,jobId:uuid},new AbortController().signal),generate,ledger,currentLease,authorize,prepareStorage,store,review,settle};
 }
 const old=process.env.MKETY_STUDIO_VIDEO_ENABLED;
 beforeEach(()=>{process.env.MKETY_STUDIO_VIDEO_ENABLED='true';});
@@ -80,4 +81,19 @@ it('requires independent review before storage and settles a verified fixture re
     expect.objectContaining({videoReview:expect.objectContaining({reviewId:'fixture-review',provenanceRef:'fixture-proof',safety:'passed'}),usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:'30'}]}}),[uuid]);
   expect(verified.ledger.settleRecordedCapability.mock.invocationCallOrder[0]).toBeLessThan(verified.settle.mock.invocationCallOrder[0]);
   expect(verified.settle).toHaveBeenCalledWith(uuid,'lease','completed');
+});
+
+it('probes storage once before paid work and does not dispatch if readiness fails',async()=>{
+  const unavailable=await fixture();
+  unavailable.prepareStorage.mockRejectedValue(new Error('Storage temporarily unavailable'));
+  await unavailable.run();
+  expect(unavailable.ledger.reserve).not.toHaveBeenCalled();
+  expect(unavailable.generate).not.toHaveBeenCalled();
+  expect(unavailable.settle).toHaveBeenCalledWith(uuid,'lease','not-dispatched');
+  const healthy=await fixture();
+  await healthy.run();
+  expect(healthy.prepareStorage).toHaveBeenCalledTimes(1);
+  expect(healthy.prepareStorage.mock.invocationCallOrder[0]).toBeLessThan(healthy.generate.mock.invocationCallOrder[0]);
+  expect(healthy.authorize).toHaveBeenCalledWith(expect.anything(),expect.anything(),'dispatch');
+  expect(healthy.settle).toHaveBeenCalledWith(uuid,'lease','completed');
 });

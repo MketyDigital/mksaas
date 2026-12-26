@@ -41,12 +41,11 @@ export function createStudioVideoWorkerRegistration(database:Database,fetcher:ty
   });
   const registration=createStudioVideoWorker({
     load:(id,tenantId,projectId)=>loadStudioVideoPlan(database,id,tenantId,projectId),
-    authorize:async(plan,signal)=>{
+    authorize:async(plan,signal,phase)=>{
       if(!enabled()||plan.policy.imageDigest!==imageDigest)throw new Error('Video worker unavailable.');
-      await approvals.authorize(plan,signal);
-      await media.prepare(signal);
-      await approvals.authorize(plan,signal);
+      await approvals.authorize(plan,signal,new Date(),phase==='dispatch'?(plan.policy.maxAllocatedSeconds+90)*1000:0);
     },
+    prepareStorage:signal=>media.prepare(signal),
     currentLease:(id,token)=>currentStudioVideoLease(database,id,token),
     runner:transport,
     review:(plan,result,signal,source)=>transport.review(plan,result,source,signal),

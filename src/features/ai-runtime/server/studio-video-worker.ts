@@ -23,7 +23,8 @@ type Review={safety:'passed';provenance:'passed';reviewId:string;requestSha256:s
  * rather than the Enterprise credit reservation. */
 export function createStudioVideoWorker(config:{
   load(jobId:string,tenantId:string,projectId:string):Promise<Prepared|null>;
-  authorize(plan:StudioVideoPlan,signal:AbortSignal):Promise<void>;
+  authorize(plan:StudioVideoPlan,signal:AbortSignal,phase?:'dispatch'|'continuation'):Promise<void>;
+  prepareStorage?(signal:AbortSignal):Promise<void>;
   currentLease(jobId:string,token:string):Promise<boolean>;
   runner:{generate(plan:StudioVideoPlan,source:PrivateArtifact|undefined,attemptKey:string,signal:AbortSignal):Promise<RunnerResult>};
   review(plan:StudioVideoPlan,result:{bytes:Uint8Array;evidence:z.infer<typeof evidence>},signal:AbortSignal,source?:PrivateArtifact):Promise<Review>;
@@ -39,14 +40,18 @@ export function createStudioVideoWorker(config:{
     if(plan.request.mode==='text'?inputs.size!==0:(!source||inputs.size!==1||source.revision.artifactId!==plan.request.source.artifactId||
       source.revision.revisionId!==plan.request.source.revisionId||source.sha256!==plan.request.source.sha256))return 'not-dispatched';
     if(source&&!(plan.request.mode==='image'?source.contentType==='image/png':plan.request.mode==='audio'?['audio/wav','audio/mpeg','audio/flac'].includes(source.contentType):source.contentType==='video/mp4'))return 'not-dispatched';
-    const verify=async()=>{signal.throwIfAborted();await config.authorize(plan,signal);if(!await config.currentLease(job.id,job.state.token))throw new Error('Video lease expired.');};
-    try{await verify();}catch{return 'not-dispatched';}
+    const verify=async(phase:'dispatch'|'continuation'='continuation')=>{signal.throwIfAborted();await config.authorize(plan,signal,phase);if(!await config.currentLease(job.id,job.state.token))throw new Error('Video lease expired.');};
+    try{
+      await verify();
+      // Only one remote readiness probe, before allowance reservation and paid dispatch.
+      await config.prepareStorage?.(signal);
+    }catch{return 'not-dispatched';}
     const key=studioCapabilityRequestKey(job.projectId,'video:'+job.id+':'+job.state.attempts);
     const hold=await config.ledger.reserve(plan.contract,plan.contractId,key,'video-generation',pricing.reserved,new Date(),plan.policy.rateVersion,pricing.price);
     if(!hold.created)return 'unknown';
     let dispatched=false;
     try{
-      await verify();
+      await verify('dispatch');
       dispatched=true;
       const result=await config.runner.generate(plan,source,key,signal);
       const proof=evidence.parse(result.evidence);
