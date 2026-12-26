@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
+import { economicCostEnvelope } from '@/features/product-contracts/server/economic-admission';
 import { normalizeCapabilityPrice } from '@/features/product-contracts/server/capability-accounting';
 import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { videoRequestSchema } from '@/shared/media/contracts';
@@ -18,6 +19,7 @@ export const studioVideoPolicy = z.strictObject({
   maxDurationMs: z.number().int().min(1000).max(30000), maxAllocatedSeconds: z.number().int().min(1).max(480),
   minorPerGpuSecond: rate, usdMicrosPerGpuSecond: rate,
   customerPricing: z.literal('output-duration-v1').optional(),
+  economicEnvelope: economicCostEnvelope.optional(),
   minReplicas: z.literal(0), maxReplicas: z.literal(1), accelerator: z.literal('a100'),
 }).refine(value=>new Set(value.modes).size===value.modes.length);
 const contract = z.strictObject({ tenantId:z.uuid(), productKey:z.literal('studio'), engagementId:z.uuid() });
@@ -49,7 +51,8 @@ export function studioVideoPricing(policy:z.infer<typeof studioVideoPolicy>,proj
   if(policy.customerPricing==='output-duration-v1'){
     if(!output?.resolution||output.durationMs>policy.maxDurationMs)throw new Error('Output pricing unavailable.');
     return normalizeCapabilityPrice({routeId:policy.routeId,provider:'ltx-self-hosted',deployment:policy.imageDigest,
-      version:policy.pipelineVersion,projectId,rateVersion:policy.rateVersion,arithmetic:'studio-video-output-v1',meters:[
+      version:policy.pipelineVersion,projectId,rateVersion:policy.rateVersion,arithmetic:'studio-video-output-v1',
+      ...(policy.economicEnvelope?{economicEnvelope:policy.economicEnvelope}:{}),meters:[
         {meter:'allocated-gpu-seconds',maxQuantity:String(policy.maxAllocatedSeconds),minorPerUnit:'0',providerUsdMicrosPerUnit:policy.usdMicrosPerGpuSecond},
         {meter:'output-clip',maxQuantity:'1',minorPerUnit:studioVideoOutputMinor(output.durationMs,output.resolution).toString(),providerUsdMicrosPerUnit:'0'},
       ]});

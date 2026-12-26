@@ -1,6 +1,7 @@
 import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { assessEconomicAdmission } from '@/features/product-contracts/server/economic-admission';
 import { productTerms, studioContractRole } from '@/features/product-contracts/server/terms';
 import type { Database } from '@/shared/db';
 import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, sharedJobs, studioArtifactRights, studioVideoApprovals, studioVideoRequests, tenantMemberships } from '@/shared/db/schema';
@@ -53,7 +54,12 @@ export function createStudioVideoRequests(database:Database){
         const policy=studioVideoPolicy.safeParse(row.policy);
         if(!policy.success||policy.data.rateVersion!==terms.rateVersion||Date.parse(policy.data.licenseExpiresAt)<=now.getTime()||
           !policy.data.modes.includes(input.mode)||policy.data.maxDurationMs<input.durationMs||Boolean(policy.data.customerPricing)!==Boolean(input.resolution))return [];
-        return [studioVideoPricing(policy.data,input.projectId,input).reserved];
+        const quote=studioVideoPricing(policy.data,input.projectId,input);
+        if(!terms.studioTrial){
+          if(process.env.MKETY_STUDIO_FULL_COST_REQUIRED==='true'&&(!quote.price.economicEnvelope||quote.price.arithmetic!=='studio-video-output-v1'))return [];
+          if(quote.price.economicEnvelope&&(terms.currency!=='USD'||quote.providerReserved===null||!assessEconomicAdmission({retailMinor:quote.reserved,providerReservedUsdMicros:quote.providerReserved,paymentPercent:terms.studioPromotionPercent??100,envelope:quote.price.economicEnvelope}).eligible))return [];
+        }
+        return [quote.reserved];
       });
       if(!caps.length)return null;
       // Quote only customer minor units, not the GPU supplier's rate or route.
@@ -122,13 +128,18 @@ export function createStudioVideoRequests(database:Database){
           return {status:'rejected'};
         }
         if(process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED!=='true')throw unavailable();
-        const {contract,engagement}=await eligible(tx,row.contractId,row.requestedBy,now);
+        const {contract,engagement,terms}=await eligible(tx,row.contractId,row.requestedBy,now);
         const [approval]=await tx.select().from(studioVideoApprovals).where(and(eq(studioVideoApprovals.id,input.approvalId),eq(studioVideoApprovals.contractId,contract.id),
           eq(studioVideoApprovals.projectId,row.projectId),eq(studioVideoApprovals.enabled,true))).for('update');
         if(!approval||row.termsSha256!==contract.termsSha256||approval.termsSha256!==contract.termsSha256)throw unavailable();
         const prepared=await prepareStudioVideoPlan({contract:{productKey:'studio',tenantId:engagement.tenantId,engagementId:engagement.id},
           contractId:contract.id,termsSha256:contract.termsSha256,requestedBy:row.requestedBy,operationKey:row.operationKey,
           reviewEvidenceRef:input.evidenceRef,request:row.request,policy:approval.policy},now);
+        if(!terms.studioTrial){
+          const quote=prepared.pricing;
+          if(process.env.MKETY_STUDIO_FULL_COST_REQUIRED==='true'&&(!quote.price.economicEnvelope||quote.price.arithmetic!=='studio-video-output-v1'))throw unavailable();
+          if(quote.price.economicEnvelope&&(terms.currency!=='USD'||quote.providerReserved===null||!assessEconomicAdmission({retailMinor:quote.reserved,providerReservedUsdMicros:quote.providerReserved,paymentPercent:terms.studioPromotionPercent??100,envelope:quote.price.economicEnvelope}).eligible))throw unavailable();
+        }
         await createStudioVideoApprovals(tx).authorize(prepared.plan,signal,now);
         signal.throwIfAborted();
         const job=await persistStudioVideoPlan(tx,prepared,createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000}));

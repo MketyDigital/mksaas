@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
+import { economicCostEnvelope } from './economic-admission';
+
 const identifier = z.string().min(1).max(200);
 const meter = z.string().regex(/^[a-z][a-z0-9-]{0,79}$/);
 // Strings preserve exact meter values across JSON and database replay.
 const quantity = z.string().regex(/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,12})?$/);
-const positive = quantity.refine((value) => /[1-9]/.test(value));
 const scale = 10n ** 12n;
 const productScale = scale * scale;
 
@@ -34,6 +35,7 @@ export const capabilityPriceSnapshot = z.strictObject({
   projectId: identifier,
   rateVersion: identifier,
   arithmetic: z.enum(['decimal-v1', 'studio-video-output-v1']).optional(),
+  economicEnvelope: economicCostEnvelope.optional(),
   meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: quantity, providerUsdMicrosPerUnit: quantity.optional() })).min(1).max(32),
 });
 export const generatedArtifactEvidence = z.strictObject({
