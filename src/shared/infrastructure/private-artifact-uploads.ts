@@ -91,7 +91,36 @@ export function createPrivateArtifactUploads(input: {
     return artifact;
   }
 
+  /** Internal caller owns the buffer until completion. Still verifies size and
+   * digest before reserving or writing, then verifies the immutable object. */
+  async function uploadBuffered(
+    scope: ArtifactScope & { idempotencyKey: string },
+    metadata: UploadMetadata,
+    bytes: ArrayBuffer,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    if (!validUpload(scope, scope.idempotencyKey, metadata, 8_000_000)) {
+      throw new Error('Invalid bounded private upload.');
+    }
+    await verifyArtifactBytes(metadata, bytes);
+    const artifact = await reserveRevision(scope, metadata, 60, signal);
+    const store = input.stores.get(artifact.storage);
+    if (!store || store.provider !== artifact.storage) throw new Error('Private upload storage is unavailable.');
+    signal.throwIfAborted();
+    await store.putIfAbsent(
+      privateArtifactKey(artifact.revision),
+      new Uint8Array(bytes),
+      artifact.contentType,
+      signal,
+    );
+    await content.verify(artifact, signal);
+    await index.markReady(artifact, signal);
+    return { artifactId: artifact.revision.artifactId };
+  }
+
   return {
+    uploadBuffered,
     async uploadThroughServer(
       scope: ArtifactScope & { idempotencyKey: string },
       metadata: UploadMetadata,
@@ -104,20 +133,7 @@ export function createPrivateArtifactUploads(input: {
         throw new Error('Invalid bounded private upload.');
       }
       const bytes = await readPrivateObject(body, undefined, metadata.byteLength, signal);
-      await verifyArtifactBytes(metadata, bytes);
-      const artifact = await reserveRevision(scope, metadata, 60, signal);
-      const store = input.stores.get(artifact.storage);
-      if (!store || store.provider !== artifact.storage) throw new Error('Private upload storage is unavailable.');
-      signal.throwIfAborted();
-      await store.putIfAbsent(
-        privateArtifactKey(artifact.revision),
-        new Uint8Array(bytes),
-        artifact.contentType,
-        signal,
-      );
-      await content.verify(artifact, signal);
-      await index.markReady(artifact, signal);
-      return { artifactId: artifact.revision.artifactId };
+      return uploadBuffered(scope, metadata, bytes, signal);
     },
 
     async reserve(

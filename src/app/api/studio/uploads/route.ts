@@ -44,8 +44,7 @@ export async function POST(request: NextRequest) {
       const storage = createStudioPrivateMedia(database);
       await storage.prepare(signal);
       await authorize();
-      const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(bytes)); controller.close(); } });
-      const result = await storage.uploads.uploadThroughServer({ ...target.scope, idempotencyKey: target.key }, target.metadata, stream, signal);
+      const result = await storage.uploads.uploadBuffered({ ...target.scope, idempotencyKey: target.key }, target.metadata, bytes, signal);
       if (result.artifactId !== target.artifactId) throw new Error('Upload revision mismatch.');
       await authorize();
       return Response.json({ artifactId: result.artifactId, status: 'awaiting-rights-review' }, { status: 201, headers });
