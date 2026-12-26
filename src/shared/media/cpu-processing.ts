@@ -62,12 +62,12 @@ export function planCpuProcessing(raw: unknown) {
       const original = request.originalVolume.toFixed(3);
       const soundtrack = request.soundtrackVolume.toFixed(3);
       const targetDuration = seconds(expectedDurationMs);
-      const filter = '[0:a:0]volume=' + original + ',apad=whole_dur=' + targetDuration +
+      const filter = '[0:a:0]volume=' + original + ',apad=pad_dur=' + targetDuration +
         ',atrim=duration=' + targetDuration + ',asetpts=PTS-STARTPTS[a];[1:a:0]volume=' + soundtrack +
-        ',apad=whole_dur=' + targetDuration + ',atrim=duration=' + targetDuration +
+        ',apad=pad_dur=' + targetDuration + ',atrim=duration=' + targetDuration +
         ',asetpts=PTS-STARTPTS[b];[a][b]amix=inputs=2:duration=shortest:normalize=0,' +
         'alimiter=limit=0.95,atrim=duration=' + targetDuration + ',asetpts=PTS-STARTPTS[out]';
-      args = [...prefix, '-filter_complex', filter, '-map', '0:v:0', '-map', '[out]', '-t', seconds(expectedDurationMs), ...encode, output];
+      args = [...prefix, '-filter_complex_threads', '1', '-filter_complex', filter, '-map', '0:v:0', '-map', '[out]', '-t', seconds(expectedDurationMs), ...encode, output];
       break;
     }
     case 'join': {
