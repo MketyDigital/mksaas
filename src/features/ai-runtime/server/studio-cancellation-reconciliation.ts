@@ -5,7 +5,7 @@ import { createProductContractService } from '@/features/product-contracts/serve
 import { studioCapabilityRequestKey } from '@/features/product-contracts/server/studio-capability-keys';
 import { studioCpuRenderOutputIdentity } from '@/features/product-contracts/server/studio-cpu-render-provenance';
 import type { Database } from '@/shared/db';
-import { productContractUsage, productEngagements, productContracts, sharedJobs, studioMediaJobs } from '@/shared/db/schema';
+import { productContracts, productContractUsage, productEngagements, sharedJobs, studioMediaJobs } from '@/shared/db/schema';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
 const review = z.strictObject({ jobId: z.uuid(), contractId: z.uuid(),

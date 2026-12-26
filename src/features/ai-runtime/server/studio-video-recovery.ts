@@ -4,7 +4,7 @@ import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilit
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
 import type { Database } from '@/shared/db';
-import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioVideoPlans, studioMediaJobs } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioMediaJobs, studioVideoPlans } from '@/shared/db/schema';
 import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 

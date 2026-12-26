@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
-import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioVideoPlans, studioMediaJobs } from '@/shared/db/schema';
+import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioMediaJobs, studioVideoPlans } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { prepareStudioVideoPlan } from './studio-video-plan';

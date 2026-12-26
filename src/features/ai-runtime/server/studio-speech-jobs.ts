@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 
-import { normalizeCapabilityReceipt, normalizeCapabilityPrice, calculateCapabilityCharge } from '@/features/product-contracts/server/capability-accounting';
+import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from '@/features/product-contracts/server/capability-accounting';
 import { createProductContractService } from '@/features/product-contracts/server/service';
 import { studioCapabilityRequestKey, studioGeneratedOutputKey } from '@/features/product-contracts/server/studio-capability-keys';
 import { createStudioArtifactRightsService } from '@/features/product-contracts/server/studio-artifact-rights';
@@ -12,7 +12,7 @@ import { productTerms, studioContractRole } from '@/features/product-contracts/s
 import type { Database } from '@/shared/db';
 import { externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioMediaJobs, tenantMemberships } from '@/shared/db/schema';
 import type { JobHandler, JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
-import { jobInputsDigest, type JobInputs } from '@/shared/infrastructure/job-inputs';
+import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
 import { executeScopedCapability } from '../providers/capability-runtime';
@@ -222,7 +222,7 @@ export function createStudioSpeechJobRegistration(database: Database): readonly 
       contractId: (await database.select({ id: studioMediaJobs.contractId }).from(studioMediaJobs)
         .where(eq(studioMediaJobs.jobId, job.id)).limit(1))[0]?.id ?? '', jobId: job.id });
     if (!row) return 'not-dispatched';
-    const plan = row.plan, c = plan.command;
+    const plan = row.plan, c = plan.command, planSha256 = row.planSha256;
     async function authorize(input: StudioWorkAuthorization) {
       signal.throwIfAborted();
       const [current] = await database.select({ contract: productContracts, subject: externalIdentities.subject,
@@ -241,7 +241,7 @@ export function createStudioSpeechJobRegistration(database: Database): readonly 
         !current.contract.acceptedAt || !current.contract.provisionedAt || current.contract.startsAt > now ||
         current.contract.endsAt <= now || current.contract.termsSha256 !== plan.termsSha256 ||
         current.job.state.status !== 'leased' || current.job.state.token !== job.state.token ||
-        current.job.state.expiresAt <= now.getTime() || current.control.planSha256 !== row.planSha256 ||
+        current.job.state.expiresAt <= now.getTime() || current.control.planSha256 !== planSha256 ||
         input.contractId !== c.contractId || input.scope.product !== 'studio' || input.scope.tenantId !== c.tenantId || input.scope.projectId !== c.projectId ||
         input.capability !== c.capability) throw new Error('Speech lease unavailable.');
       const terms = productTerms.parse(current.contract.terms);

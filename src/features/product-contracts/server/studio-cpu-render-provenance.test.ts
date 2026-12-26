@@ -91,5 +91,5 @@ test('requires settled render provenance and current source rights before approv
     await database.update(studioArtifactRights).set({ revokedAt: null })
       .where(eq(studioArtifactRights.id, sourceGrant.rightsDecisionId));
     await expect(rights.approve(contract, 'ops', outputGrant, now)).resolves.toBeUndefined();
-  } finally { await fixture.close(); }
+  } finally { await fixture.client.close(); }
 });
