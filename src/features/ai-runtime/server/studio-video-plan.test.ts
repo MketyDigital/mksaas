@@ -21,3 +21,12 @@ it('plans all four modes, pins cost and immutable inputs, and rejects unapproved
     await expect(prepareStudioVideoPlan({...base,request,policy:{...policy,licenseExpiresAt:'2026-01-01T00:00:00Z'}},now)).rejects.toThrow();
   }
 });
+
+it('separates fixed output price from measured GPU cost for all approved durations',async()=>{
+  const request={scope,mode:'text',prompt:'Fixture',aspectRatio:'16:9',durationMs:10000,resolution:'1080p'};
+  const value=await prepareStudioVideoPlan({...base,request,policy:{...policy,customerPricing:'output-duration-v1'}},now);
+  expect(value.pricing.reserved).toBe(179n);
+  expect(value.pricing.providerReserved).toBe(120000n);
+  expect(value.pricing.price.meters).toEqual([{meter:'allocated-gpu-seconds',maxQuantity:'120',minorPerUnit:'0',providerUsdMicrosPerUnit:'1000'},{meter:'output-clip',maxQuantity:'1',minorPerUnit:'179',providerUsdMicrosPerUnit:'0'}]);
+  await expect(prepareStudioVideoPlan({...base,request},now)).rejects.toThrow('Resolution');
+});

@@ -12,7 +12,7 @@ import { prepareStudioVideoPlan, studioVideoPolicy, studioVideoPricing } from '.
 import { persistStudioVideoPlan } from './studio-video-plan-store';
 
 const id=z.uuid();
-const base={contractId:id,projectId:id,operationKey:id,prompt:z.string().trim().min(1).max(4000),aspectRatio:z.enum(['16:9','9:16','1:1']),durationMs:z.number().int().min(1000).max(30000)};
+const base={contractId:id,projectId:id,operationKey:id,prompt:z.string().trim().min(1).max(4000),aspectRatio:z.enum(['16:9','9:16','1:1']),resolution:z.enum(['720p','1080p']).optional(),durationMs:z.number().int().min(1000).max(30000)};
 export const videoSubmission=z.discriminatedUnion('mode',[
   z.strictObject({...base,mode:z.literal('text')}),
   z.strictObject({...base,mode:z.literal('image'),artifactId:id}),
@@ -40,7 +40,7 @@ async function eligible(database:ReadDb,contractId:string,userId:string,now:Date
 export function createStudioVideoRequests(database:Database){
   return {
     async estimate(raw:unknown,userId:string,now=new Date()){
-      const input=z.strictObject({contractId:id,projectId:id,mode:z.enum(['text','image','audio','video']),durationMs:z.number().int().min(1000).max(30000)}).parse(raw);
+      const input=z.strictObject({contractId:id,projectId:id,mode:z.enum(['text','image','audio','video']),resolution:z.enum(['720p','1080p']).optional(),durationMs:z.number().int().min(1000).max(30000)}).parse(raw);
       const {contract,engagement,terms}=await eligible(database,input.contractId,userId,now);
       if(!terms.studioProjectIds?.includes(input.projectId)||(terms.studioTrial&&(!terms.studioTrial.modes.includes(input.mode)||input.durationMs>terms.studioTrial.maxDurationMs)))throw unavailable();
       const [project]=await database.select({id:projects.id}).from(projects).where(and(eq(projects.id,input.projectId),eq(projects.tenantId,engagement.tenantId)));
@@ -52,8 +52,8 @@ export function createStudioVideoRequests(database:Database){
       const caps=rows.flatMap(row=>{
         const policy=studioVideoPolicy.safeParse(row.policy);
         if(!policy.success||policy.data.rateVersion!==terms.rateVersion||Date.parse(policy.data.licenseExpiresAt)<=now.getTime()||
-          !policy.data.modes.includes(input.mode)||policy.data.maxDurationMs<input.durationMs)return [];
-        return [studioVideoPricing(policy.data,input.projectId).reserved];
+          !policy.data.modes.includes(input.mode)||policy.data.maxDurationMs<input.durationMs||Boolean(policy.data.customerPricing)!==Boolean(input.resolution))return [];
+        return [studioVideoPricing(policy.data,input.projectId,input).reserved];
       });
       if(!caps.length)return null;
       // Quote only customer minor units, not the GPU supplier's rate or route.
@@ -80,7 +80,7 @@ export function createStudioVideoRequests(database:Database){
             !(input.mode==='image'?row.artifact.contentType==='image/png':input.mode==='audio'?['audio/wav','audio/mpeg','audio/flac'].includes(row.artifact.contentType):row.artifact.contentType==='video/mp4'))throw unavailable();
           source={artifactId:row.artifact.artifactId,revisionId:row.artifact.revisionId,sha256:row.artifact.sha256,rightsDecisionId:row.grant.id};
         }
-        const request=videoRequestSchema.parse({scope,mode:input.mode,prompt:input.prompt,aspectRatio:input.aspectRatio,
+        const request=videoRequestSchema.parse({scope,mode:input.mode,prompt:input.prompt,aspectRatio:input.aspectRatio,...(input.resolution?{resolution:input.resolution}:{}),
           ...(input.mode==='video'?{sourceDurationMs:input.durationMs,source}:input.mode==='text'?{durationMs:input.durationMs}:{durationMs:input.durationMs,source})});
         const [prior]=await tx.select().from(studioVideoRequests).where(and(eq(studioVideoRequests.contractId,contract.id),eq(studioVideoRequests.requestedBy,userId),eq(studioVideoRequests.operationKey,input.operationKey)));
         if(prior){

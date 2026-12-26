@@ -21,7 +21,7 @@ export async function GET(request:NextRequest){
     const service=createStudioVideoRequests(database);
     if(request.nextUrl.searchParams.get('estimate')==='true'){
       const estimate=await service.estimate({contractId,projectId:request.nextUrl.searchParams.get('projectId'),
-        mode:request.nextUrl.searchParams.get('mode'),durationMs:z.coerce.number().int().parse(request.nextUrl.searchParams.get('durationMs'))},session.user.id);
+        mode:request.nextUrl.searchParams.get('mode'),...(request.nextUrl.searchParams.has('resolution')?{resolution:request.nextUrl.searchParams.get('resolution')} : {}),durationMs:z.coerce.number().int().parse(request.nextUrl.searchParams.get('durationMs'))},session.user.id);
       return Response.json({estimate},{headers});
     }
     return Response.json({requests:await service.list(contractId,session.user.id)},{headers});

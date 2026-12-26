@@ -19,6 +19,7 @@ const base = {
   scope,
   prompt: z.string().trim().min(1).max(4000),
   aspectRatio: z.enum(['16:9', '9:16', '1:1']),
+  resolution: z.enum(['720p', '1080p']).optional(),
 };
 
 /** References are resolved against the authorized project before adapter invocation. */

@@ -33,8 +33,8 @@ export const capabilityPriceSnapshot = z.strictObject({
   ...identity,
   projectId: identifier,
   rateVersion: identifier,
-  arithmetic: z.literal('decimal-v1').optional(),
-  meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: positive, providerUsdMicrosPerUnit: positive.optional() })).min(1).max(32),
+  arithmetic: z.enum(['decimal-v1', 'studio-video-output-v1']).optional(),
+  meters: z.array(z.strictObject({ meter, maxQuantity: quantity, minorPerUnit: quantity, providerUsdMicrosPerUnit: quantity.optional() })).min(1).max(32),
 });
 export const generatedArtifactEvidence = z.strictObject({
   artifactId: z.uuid(), revisionId: z.uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -49,6 +49,7 @@ export const videoReviewEvidence = z.strictObject({
   weightsManifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
   provenanceRef: identifier,
   durationMs: z.number().int().min(1).max(30050),
+  resolution: z.enum(['720p', '1080p']).optional(),
   safety: z.literal('passed'),
   provenance: z.literal('passed'),
   fidelity: z.strictObject({
@@ -88,6 +89,14 @@ export function normalizeCapabilityPrice(value: unknown) {
     if (item.providerUsdMicrosPerUnit !== undefined) {
       item.providerUsdMicrosPerUnit = canonicalDecimal(item.providerUsdMicrosPerUnit);
     }
+  }
+  if (price.arithmetic === 'studio-video-output-v1') {
+    const [gpu, clip] = price.meters;
+    if (price.provider !== 'ltx-self-hosted' || price.meters.length !== 2 || gpu?.meter !== 'allocated-gpu-seconds' || gpu.minorPerUnit !== '0' ||
+        !gpu.providerUsdMicrosPerUnit || gpu.providerUsdMicrosPerUnit === '0' || gpu.maxQuantity === '0' || clip?.meter !== 'output-clip' ||
+        clip.maxQuantity !== '1' || clip.minorPerUnit === '0' || clip.providerUsdMicrosPerUnit !== '0') throw new Error('Invalid Studio output tariff.');
+  } else if (price.meters.some(item => item.minorPerUnit === '0' || item.providerUsdMicrosPerUnit === '0')) {
+    throw new Error('Invalid capability price rate.');
   }
   const reserved = charge(price.meters.reduce((total, item) =>
     total + decimalAtoms(item.maxQuantity) * decimalAtoms(item.minorPerUnit), 0n));
@@ -140,6 +149,9 @@ export function calculateCapabilityCharge(priceValue: unknown, receiptValue: unk
       providerAtoms += decimalAtoms(unit.quantity) * decimalAtoms(rate.providerUsdMicrosPerUnit);
     }
   }
+  if (price.arithmetic === 'studio-video-output-v1' && (!receipt.videoReview?.resolution ||
+    !receipt.usage.units.some(unit => unit.meter === 'output-clip' && unit.quantity === '1') ||
+    !receipt.usage.units.some(unit => unit.meter === 'allocated-gpu-seconds' && unit.quantity !== '0'))) throw new Error('Studio output receipt incomplete.');
   const actual = charge(customerAtoms);
   if (seen.size !== meters.size || actual > reserved) throw new Error('Capability usage is incomplete.');
   return { actual, reserved, providerReserved, providerActual: providerReserved === null ? null : charge(providerAtoms) };

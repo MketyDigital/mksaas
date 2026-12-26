@@ -20,7 +20,7 @@ const status=z.discriminatedUnion('status',[
   z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.literal('completed'),evidence:studioVideoExecutionEvidence}),
 ]);
 const reviewResponse=z.strictObject({requestSha256:digest,outputSha256:digest,reviewId:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
-  safety:z.literal('passed'),provenance:z.literal('passed'),fidelity:z.unknown().optional()});
+  safety:z.literal('passed'),provenance:z.literal('passed'),resolution:z.enum(['720p','1080p']).optional(),fidelity:z.unknown().optional()});
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
 const unavailable=()=>new Error('Video transport unavailable; reconcile the existing attempt.');
 type Endpoint={origin:string;secret:string};
@@ -46,7 +46,7 @@ function packet(plan:StudioVideoPlan){
   return {model:plan.policy.model,codeRevision:plan.policy.codeRevision,weightsManifestSha256:plan.policy.weightsManifestSha256,
     imageDigest:plan.policy.imageDigest,pipelineVersion:plan.policy.pipelineVersion,mode:plan.request.mode,prompt:plan.request.prompt,
     durationMs:plan.request.mode==='video'?plan.request.sourceDurationMs:plan.request.durationMs,aspectRatio:plan.request.aspectRatio,
-    maxAllocatedSeconds:plan.policy.maxAllocatedSeconds};
+    maxAllocatedSeconds:plan.policy.maxAllocatedSeconds,...(plan.request.resolution?{resolution:plan.request.resolution}:{})};
 }
 function exactSource(plan:StudioVideoPlan,source:PrivateArtifact|undefined){
   if(plan.request.mode==='text'){if(source)throw unavailable();return null;}
@@ -138,7 +138,7 @@ export function createStudioVideoTransport(config:{
       const resultReview=reviewResponse.parse(await json(response,deadline));
       if(resultReview.requestSha256!==requestSha256||resultReview.outputSha256!==evidence.outputSha256||
         (plan.request.mode==='video'&&!resultReview.fidelity))throw unavailable();
-      return {safety:resultReview.safety,provenance:resultReview.provenance,reviewId:resultReview.reviewId,requestSha256,fidelity:resultReview.fidelity};
+      return {safety:resultReview.safety,provenance:resultReview.provenance,reviewId:resultReview.reviewId,requestSha256,...(resultReview.resolution?{resolution:resultReview.resolution}:{}),fidelity:resultReview.fidelity};
     },
   };
 }

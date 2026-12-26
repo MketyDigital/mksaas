@@ -17,7 +17,7 @@ const evidence=z.strictObject({imageDigest:z.string(),weightsManifestSha256:dige
   providerRequestId:z.string().min(1).max(200),allocatedSeconds:z.number().int().positive(),durationMs:z.number().int().positive(),
   outputSha256:digest,provenanceRef:z.string().min(1).max(200)});
 type RunnerResult={bytes:Uint8Array; evidence:unknown};
-type Review={safety:'passed';provenance:'passed';reviewId:string;requestSha256:string;fidelity?:unknown};
+type Review={safety:'passed';provenance:'passed';reviewId:string;requestSha256:string;resolution?:'720p'|'1080p';fidelity?:unknown};
 /** No registered production handler until license and real runner are
  * accepted. Use existing global GPU slot/lease, but Studio contract funding
  * rather than the Enterprise credit reservation. */
@@ -57,20 +57,20 @@ export function createStudioVideoWorker(config:{
         proof.allocatedSeconds>plan.policy.maxAllocatedSeconds||proof.durationMs>plan.policy.maxDurationMs+50)throw new Error('Video receipt unavailable.');
       await verify();
       const review=await config.review(plan,{bytes:result.bytes,evidence:proof},signal,source);
-      if(review.safety!=='passed'||review.provenance!=='passed')throw new Error('Video review failed.');
+      if(review.safety!=='passed'||review.provenance!=='passed'||(plan.request.resolution&&review.resolution!==plan.request.resolution))throw new Error('Video review failed.');
       if(plan.request.mode==='video'){
         assertSourceFidelity(plan.request,{artifact:{artifactId:'pending',revisionId:'pending',sha256:actualHash},durationMs:proof.durationMs,
           receipt:{adapterId:plan.policy.routeId,version:plan.policy.pipelineVersion}},review.fidelity,50);
       }else if(Math.abs(proof.durationMs-plan.request.durationMs)>50)throw new Error('Video duration mismatch.');
       const reviewed=videoReviewEvidence.parse({reviewId:review.reviewId,requestSha256:review.requestSha256,outputSha256:actualHash,
         codeRevision:proof.codeRevision,weightsManifestSha256:proof.weightsManifestSha256,provenanceRef:proof.provenanceRef,durationMs:proof.durationMs,
-        safety:review.safety,provenance:review.provenance,...(plan.request.mode==='video'?{fidelity:review.fidelity}:{})});
+        safety:review.safety,provenance:review.provenance,...(plan.request.resolution?{resolution:review.resolution}:{}),...(plan.request.mode==='video'?{fidelity:review.fidelity}:{})});
       if(reviewed.fidelity&&reviewed.fidelity.reviewId!==reviewed.reviewId)throw new Error('Video review identity mismatch.');
       await verify();
       const artifactId=await config.store({...plan.request.scope,idempotencyKey:studioGeneratedOutputKey(plan.contractId,key)},{bytes:result.bytes,mimeType:'video/mp4'},signal);
       await config.ledger.recordCapabilityReceipt(plan.contract,plan.contractId,key,{routeId:pricing.price.routeId,provider:pricing.price.provider,
         deployment:pricing.price.deployment,version:pricing.price.version,providerRequestId:proof.providerRequestId,videoReview:reviewed,
-        usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:String(proof.allocatedSeconds)}]}},[artifactId]);
+        usage:{status:'reported',units:[{meter:'allocated-gpu-seconds',quantity:String(proof.allocatedSeconds)},...(pricing.price.arithmetic==='studio-video-output-v1'?[{meter:'output-clip',quantity:'1'}]:[])]}},[artifactId]);
       await config.ledger.settleRecordedCapability(plan.contract,plan.contractId,key);
       // A lost lease must enter reconciliation; never run inference twice.
       await verify();

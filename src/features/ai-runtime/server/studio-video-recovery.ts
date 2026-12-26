@@ -52,7 +52,7 @@ export async function recoverStudioVideoJobs(database:Database,batchSize=20){
       const output=receipt.outputArtifact;
       const review=receipt.videoReview;
       const duration=plan.request.mode==='video'?plan.request.sourceDurationMs:plan.request.durationMs;
-      if(!review||review.outputSha256!==output?.sha256||review.codeRevision!==plan.policy.codeRevision||review.weightsManifestSha256!==plan.policy.weightsManifestSha256||Math.abs(review.durationMs-duration)>50||
+      if(!review||(plan.request.resolution&&review.resolution!==plan.request.resolution)||review.outputSha256!==output?.sha256||review.codeRevision!==plan.policy.codeRevision||review.weightsManifestSha256!==plan.policy.weightsManifestSha256||Math.abs(review.durationMs-duration)>50||
         (plan.request.mode==='video'?(!review.fidelity||review.fidelity.sourceSha256!==plan.request.source.sha256||review.fidelity.outputSha256!==review.outputSha256||review.fidelity.reviewId!==review.reviewId||review.fidelity.outputDurationMs!==review.durationMs):Boolean(review.fidelity)))throw new Error('Video review evidence mismatch.');
       if(!receipt.providerRequestId||!output||output.contentType!=='video/mp4'||measured.reserved!==usage.reservedMinor||
         measured.providerReserved!==usage.reservedProviderCostUsdMicros||measured.actual<=0n||measured.providerActual===null||measured.providerActual<=0n)throw new Error('Incomplete video receipt.');

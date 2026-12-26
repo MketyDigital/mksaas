@@ -260,6 +260,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
           reservedMinor <= 0n) throw new Error('Contract work unavailable.');
         if (expectedRateVersion !== undefined && terms.rateVersion !== expectedRateVersion) throw new Error('Contract rate version mismatch.');
         const pricing = pricingSnapshot === undefined ? null : normalizeCapabilityPrice(pricingSnapshot);
+        if (pricing?.price.arithmetic === 'studio-video-output-v1' && capability !== 'video-generation') throw new Error('Studio output tariff is video-specific.');
         if (pricing && (scope.productKey !== 'studio' || pricing.price.rateVersion !== terms.rateVersion ||
             pricing.reserved !== reservedMinor)) throw new Error('Contract capability price mismatch.');
         const [existing] = await tx.select().from(productContractUsage).where(and(
