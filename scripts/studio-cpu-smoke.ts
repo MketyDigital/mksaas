@@ -27,6 +27,20 @@ async function smoke() {
     '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=660', '-t', '1',
     '-c:a', 'pcm_s16le', '-f', 'wav', 'pipe:1',
   ], { timeout: 15000 });
+  // A pipe cannot seek back to finalize WAV lengths. Repair the RIFF and
+  // data chunk sizes before treating this fixture as a seekable source.
+  soundtrackBytes.writeUInt32LE(soundtrackBytes.length - 8, 4);
+  let chunkOffset = 12;
+  while (chunkOffset + 8 <= soundtrackBytes.length) {
+    const chunkId = soundtrackBytes.toString('ascii', chunkOffset, chunkOffset + 4);
+    const chunkSize = soundtrackBytes.readUInt32LE(chunkOffset + 4);
+    if (chunkId === 'data') {
+      soundtrackBytes.writeUInt32LE(soundtrackBytes.length - chunkOffset - 8, chunkOffset + 4);
+      break;
+    }
+    chunkOffset += 8 + chunkSize + (chunkSize % 2);
+  }
+  assert.ok(chunkOffset + 8 <= soundtrackBytes.length);
   const probedAudio = await probeCpuMedia(new Uint8Array(soundtrackBytes), {
     ffprobe, contentType: 'audio/wav', signal: AbortSignal.timeout(30000),
   });
@@ -47,7 +61,7 @@ async function smoke() {
     const expectedSources = plan.operation === 'join' ? plan.sources : plan.operation === 'mix' ? [plan.source, plan.soundtrack] : [plan.source];
     const checks = new Map<string, number>();
     const result = await executeCpuProcessing(plan, {
-      ffmpeg, ffprobe, signal: AbortSignal.timeout(300000),
+      ffmpeg, ffprobe, signal: AbortSignal.timeout(30000),
       authorize: async (item) => {
         assert(expectedSources.some((expected) => expected.artifactId === item.artifactId && expected.sha256 === item.sha256));
         checks.set(item.artifactId, (checks.get(item.artifactId) ?? 0) + 1);
