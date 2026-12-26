@@ -14,6 +14,7 @@ import {
   verifyArtifactBytes,
 } from './private-artifacts';
 import { readPrivateObject } from './read-private-object';
+import { studioUploadByteLimit } from './studio-upload-limits';
 
 export interface PrivateArtifactUploadIndex extends PrivateArtifactIndex {
   findUpload(scope: ArtifactScope, artifactId: string, signal: AbortSignal): Promise<PrivateArtifact | null>;
@@ -100,7 +101,7 @@ export function createPrivateArtifactUploads(input: {
     signal: AbortSignal,
   ) {
     signal.throwIfAborted();
-    if (!validUpload(scope, scope.idempotencyKey, metadata, 8_000_000)) {
+    if (!validUpload(scope, scope.idempotencyKey, metadata, scope.product === 'studio' ? studioUploadByteLimit() : 8_000_000)) {
       throw new Error('Invalid bounded private upload.');
     }
     await verifyArtifactBytes(metadata, bytes);

@@ -7,6 +7,7 @@ import { reserveStudioUpload } from '@/features/product-contracts/server/studio-
 import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import { withRequestDatabase } from '@/shared/db/request';
 import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
+import { studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import { getSessionByToken } from '@/shared/lib/auth/repository';
 
 export const maxDuration = 30;
@@ -23,13 +24,14 @@ export async function POST(request: NextRequest) {
   const contentType = request.headers.get('content-type');
   if (!contentType || (!['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac'].includes(contentType) && !(contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true'))) return unavailable();
   const size = request.headers.get('content-length');
-  if (size !== null && (!/^\d{1,7}$/.test(size) || Number(size) < 1 || Number(size) > 8_000_000)) return unavailable();
+  const maxBytes = studioUploadByteLimit();
+  if (size !== null && (!/^\d{1,8}$/.test(size) || Number(size) < 1 || Number(size) > maxBytes)) return unavailable();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(24_000)]);
   try {
     return await withRequestDatabase(async (database) => {
       const session = await getSessionByToken(token, database, 'studio');
       if (!session) return unavailable();
-      const bytes = await readPrivateObject(body, size === null ? undefined : Number(size), 8_000_000, signal);
+      const bytes = await readPrivateObject(body, size === null ? undefined : Number(size), size === null ? maxBytes : Number(size), signal);
       if (!bytes.byteLength || (size !== null && bytes.byteLength !== Number(size))) return unavailable();
       if(contentType==='video/mp4' && (bytes.byteLength<12 || new TextDecoder().decode(bytes.slice(4,8))!=='ftyp'))return unavailable();
       const target = await reserveStudioUpload(database, session.user.id, {

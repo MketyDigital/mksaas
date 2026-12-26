@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
+import { studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import {
   externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
   studioArtifactRights, studioJobLinks, tenantMemberships, tenants,
@@ -81,7 +82,7 @@ export async function readStudioPortal(database: Database, userId: string, contr
     status: productContractUsage.status }).from(productContractUsage)
     .where(eq(productContractUsage.contractId, row.contract.id)).orderBy(desc(productContractUsage.id)).limit(100);
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
-    ...row.terms.studioUploads, used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
+    ...row.terms.studioUploads, maxFileBytes: Math.min(row.terms.studioUploads.maxFileBytes, studioUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
   return { agreement, jobs, uploadAllowance, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&

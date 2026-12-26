@@ -52,3 +52,29 @@ it('does not mark an unverified upload ready, including through the existing str
   await expect(uploads.uploadThroughServer(scope, metadata, body, signal)).rejects.toThrow('checksum');
   expect(index.markReady).not.toHaveBeenCalled();
 });
+
+it('extends only Studio uploads behind the explicit gate, keeping the old ceiling otherwise', async () => {
+  const key = 'MKETY_STUDIO_EXTENDED_UPLOADS_ENABLED';
+  const previous = process.env[key];
+  const { index, store, uploads } = fixture();
+  const bytes = new Uint8Array(8_000_001);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const large = { ...metadata, byteLength: bytes.byteLength, sha256 };
+  const reserved = { ...artifact, ...large };
+  try {
+    delete process.env[key];
+    await expect(uploads.uploadBuffered(scope, large, bytes.buffer, signal)).rejects.toThrow('bounded');
+    expect(index.reserveOutput).not.toHaveBeenCalled();
+    process.env[key] = 'true';
+    await expect(uploads.uploadBuffered({ ...scope, product: 'ai-workspace' }, large, bytes.buffer, signal)).rejects.toThrow('bounded');
+    index.reserveOutput.mockResolvedValueOnce(reserved);
+    await expect(uploads.uploadBuffered(scope, large, bytes.buffer, signal)).resolves.toEqual({ artifactId: 'artifact-a' });
+    expect(store.putIfAbsent.mock.calls[0][1].buffer).toBe(bytes.buffer);
+    await expect(uploads.uploadBuffered(scope, { ...large, byteLength: 24_000_001 }, bytes.buffer, signal)).rejects.toThrow('bounded');
+    expect(index.reserveOutput).toHaveBeenCalledTimes(1);
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+});
