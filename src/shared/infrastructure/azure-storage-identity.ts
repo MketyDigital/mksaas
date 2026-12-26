@@ -1,13 +1,14 @@
 import { readPrivateObject } from './read-private-object';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const scope = 'https://storage.azure.com/.default';
-const unavailable = () => new Error('Azure storage identity unavailable.');
 
 /** Explicit per-product identity. Never fall back between credential modes. */
-export function createAzureStorageTokenSource(prefix: string, fetcher: typeof fetch = fetch, requireClientId = false) {
+export function createAzureServiceTokenSource(prefix: string, scope: 'https://storage.azure.com/.default' | 'https://management.azure.com/.default', fetcher: typeof fetch = fetch, requireClientId = false, configuredClientId?: string) {
+  const unavailable = () => new Error(scope === 'https://storage.azure.com/.default' ? 'Azure storage identity unavailable.' : 'Azure management identity unavailable.');
   const mode = process.env[prefix + '_AUTH_MODE'] ?? 'managed-identity';
-  const clientId = process.env[prefix + '_CLIENT_ID'];
+  const environmentClientId = process.env[prefix + '_CLIENT_ID'];
+  if (configuredClientId && environmentClientId !== undefined && configuredClientId !== environmentClientId) throw unavailable();
+  const clientId = configuredClientId ?? environmentClientId;
   const tenantId = process.env[prefix + '_TENANT_ID'];
   const secret = process.env[prefix + '_CLIENT_SECRET'];
   if ((clientId && !uuid.test(clientId)) ||
@@ -54,4 +55,8 @@ export function createAzureStorageTokenSource(prefix: string, fetcher: typeof fe
       throw unavailable();
     }
   };
+}
+
+export function createAzureStorageTokenSource(prefix: string, fetcher: typeof fetch = fetch, requireClientId = false) {
+  return createAzureServiceTokenSource(prefix, 'https://storage.azure.com/.default', fetcher, requireClientId);
 }

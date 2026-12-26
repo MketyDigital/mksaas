@@ -1,6 +1,6 @@
-import { ManagedIdentityCredential } from '@azure/identity';
 import { z } from 'zod';
 
+import { createAzureServiceTokenSource } from '@/shared/infrastructure/azure-storage-identity';
 import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
 
 const configSchema = z.strictObject({
@@ -12,7 +12,7 @@ const configSchema = z.strictObject({
 const responseSchema = z.object({ accessToken: z.string().min(16).max(4096).refine((value) => !/[\r\n]/.test(value)) });
 const unavailable = () => new Error('Video Indexer access is unavailable.');
 
-/** Obtain an account-scoped Indexer token using the app's managed identity.
+/** Obtain an account-scoped Indexer token using the app's explicit identity.
  * Indexer tokens are never persisted or returned to a customer. The caller asks
  * for only the operation-level permission needed for one request.
  */
@@ -22,18 +22,9 @@ export function createAzureVideoIndexerAccessTokenProvider(configRaw: unknown, o
 } = {}) {
   const config = configSchema.parse(configRaw);
   const fetcher = options.fetcher ?? fetch;
-  let credential: ManagedIdentityCredential | undefined;
-  async function getManagementToken(signal: AbortSignal) {
-    if (options.getManagementToken) return options.getManagementToken(signal);
-    signal.throwIfAborted();
-    credential ??= config.clientId
-      ? new ManagedIdentityCredential({ clientId: config.clientId })
-      : new ManagedIdentityCredential();
-    const token = await credential.getToken('https://management.azure.com/.default', { abortSignal: signal });
-    signal.throwIfAborted();
-    if (!token?.token) throw unavailable();
-    return token.token;
-  }
+  const getManagementToken = options.getManagementToken ?? createAzureServiceTokenSource(
+    'MKETY_STUDIO_INDEXER', 'https://management.azure.com/.default', fetcher, false, config.clientId,
+  );
   return async (permission: 'read' | 'write', signal: AbortSignal) => {
     signal.throwIfAborted();
     const managementToken = await getManagementToken(signal);
