@@ -58,6 +58,67 @@ export function createProductContractService(database: Pick<Database, 'transacti
     }
     return availableFunding;
   }
+  async function reserveOrCheck(scope: ContractScope, contractId: string, requestKey: string | null, capability: string, reservedMinor: bigint, now: Date, expectedRateVersion?: string, pricingSnapshot?: unknown, expectedTermsSha256?: string) {
+    return database.transaction(async (tx) => {
+      const row = await read(tx, scope, contractId);
+      const terms = productTerms.parse(row.terms);
+      if (row.status !== 'active' || row.startsAt > now || row.endsAt <= now || !terms.capabilities.includes(capability) ||
+        (requestKey !== null && (!/^[a-zA-Z0-9:_-]{1,160}$/.test(requestKey) || requestKey.startsWith('reuse:'))) ||
+        reservedMinor <= 0n) throw new Error('Contract work unavailable.');
+      if (expectedTermsSha256 !== undefined && row.termsSha256 !== expectedTermsSha256) throw new Error('Contract terms changed.');
+      if (expectedRateVersion !== undefined && terms.rateVersion !== expectedRateVersion) throw new Error('Contract rate version mismatch.');
+      const pricing = pricingSnapshot === undefined ? null : normalizeCapabilityPrice(pricingSnapshot);
+      if (pricing?.price.arithmetic === 'studio-video-output-v1' && capability !== 'video-generation') throw new Error('Studio output tariff is video-specific.');
+      if (pricing && (scope.productKey !== 'studio' || pricing.price.rateVersion !== terms.rateVersion ||
+          pricing.reserved !== reservedMinor)) throw new Error('Contract capability price mismatch.');
+      if (requestKey !== null) {
+        const [existing] = await tx.select().from(productContractUsage).where(and(
+          eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, requestKey),
+        ));
+        if (existing) {
+          if (existing.reservedMinor !== reservedMinor || existing.capability !== capability ||
+              (existing.pricingSnapshot === null) !== (pricing === null) ||
+              (pricing && JSON.stringify(normalizeCapabilityPrice(existing.pricingSnapshot).price) !== JSON.stringify(pricing.price))) {
+            throw new Error('Reservation conflict.');
+          }
+          return { created: false, rateVersion: terms.rateVersion };
+        }
+      }
+      if (terms.studioTrial) {
+        if (scope.productKey !== 'studio' || process.env.MKETY_STUDIO_TRIALS_ENABLED !== 'true' || capability !== 'video-generation' || !pricing || pricing.price.provider !== 'ltx-self-hosted') throw new Error('Studio trial work unavailable.');
+        const [attempts] = await tx.select({ count: sql<string>`count(*)::text` }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+        if (BigInt(attempts.count) >= BigInt(terms.studioTrial.maxAttempts)) throw new Error('Studio trial attempts exhausted.');
+      }
+      if (scope.productKey === 'studio' && !studioEconomicQuoteEligible({
+        currency: terms.currency, trial: Boolean(terms.studioTrial), paymentPercent: terms.studioPromotionPercent ?? 100,
+        capability, quote: pricing, requireFullCost: process.env.MKETY_STUDIO_FULL_COST_REQUIRED === 'true',
+      })) throw new Error('Studio production quote requires review.');
+      const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor);
+      if (pricing) {
+        const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
+        if (terms.currency !== 'USD' || !policy.success || policy.data.termsSha256 !== row.termsSha256 || pricing.providerReserved === null) {
+          throw new Error('Approved provider cost envelope is unavailable.');
+        }
+        // The engagement lock held by read() serializes both allowance and cost claims.
+        const [cost] = await tx.select({
+          spent: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
+            then ${productContractUsage.reservedProviderCostUsdMicros} else ${productContractUsage.actualProviderCostUsdMicros} end), 0)::text`,
+          unresolved: sql<string>`count(*) filter (where ${productContractUsage.pricingSnapshot} is not null
+            and ${productContractUsage.status} <> 'released' and
+            (${productContractUsage.reservedProviderCostUsdMicros} is null or
+              (${productContractUsage.status} = 'settled' and ${productContractUsage.actualProviderCostUsdMicros} is null)))::text`,
+        }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+        const nextCost = BigInt(cost.spent) + pricing.providerReserved;
+        if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(policy.data.limitUsdMicros) ||
+            (!terms.studioTrial && nextCost > availableFunding * 10_000n)) throw new Error('Studio provider cost envelope exhausted or requires review.');
+      }
+      if (requestKey !== null) await tx.insert(productContractUsage).values({
+        contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null,
+        reservedProviderCostUsdMicros: pricing?.providerReserved ?? null,
+      });
+      return { created: true, rateVersion: terms.rateVersion };
+    });
+  }
   return {
     async openEngagement(tenantId: string, productKey: Product, engagementKey: string): Promise<ContractScope> {
       if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(engagementKey)) throw new Error('Invalid engagement key.');
@@ -253,62 +314,16 @@ export function createProductContractService(database: Pick<Database, 'transacti
       });
     },
     reserve(scope: ContractScope, contractId: string, requestKey: string, capability: string, reservedMinor: bigint, now = new Date(), expectedRateVersion?: string, pricingSnapshot?: unknown) {
-      return database.transaction(async (tx) => {
-        const row = await read(tx, scope, contractId);
-        const terms = productTerms.parse(row.terms);
-        if (row.status !== 'active' || row.startsAt > now || row.endsAt <= now || !terms.capabilities.includes(capability) ||
-          !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestKey) || requestKey.startsWith('reuse:') ||
-          reservedMinor <= 0n) throw new Error('Contract work unavailable.');
-        if (expectedRateVersion !== undefined && terms.rateVersion !== expectedRateVersion) throw new Error('Contract rate version mismatch.');
-        const pricing = pricingSnapshot === undefined ? null : normalizeCapabilityPrice(pricingSnapshot);
-        if (pricing?.price.arithmetic === 'studio-video-output-v1' && capability !== 'video-generation') throw new Error('Studio output tariff is video-specific.');
-        if (pricing && (scope.productKey !== 'studio' || pricing.price.rateVersion !== terms.rateVersion ||
-            pricing.reserved !== reservedMinor)) throw new Error('Contract capability price mismatch.');
-        const [existing] = await tx.select().from(productContractUsage).where(and(
-          eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, requestKey),
-        ));
-        if (existing) {
-          if (existing.reservedMinor !== reservedMinor || existing.capability !== capability ||
-              (existing.pricingSnapshot === null) !== (pricing === null) ||
-              (pricing && JSON.stringify(normalizeCapabilityPrice(existing.pricingSnapshot).price) !== JSON.stringify(pricing.price))) {
-            throw new Error('Reservation conflict.');
-          }
-          return { created: false, rateVersion: terms.rateVersion };
-        }
-        if (terms.studioTrial) {
-          if (scope.productKey !== 'studio' || process.env.MKETY_STUDIO_TRIALS_ENABLED !== 'true' || capability !== 'video-generation' || !pricing || pricing.price.provider !== 'ltx-self-hosted') throw new Error('Studio trial work unavailable.');
-          const [attempts] = await tx.select({ count: sql<string>`count(*)::text` }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
-          if (BigInt(attempts.count) >= BigInt(terms.studioTrial.maxAttempts)) throw new Error('Studio trial attempts exhausted.');
-        }
-        if (scope.productKey === 'studio' && !studioEconomicQuoteEligible({
-          currency: terms.currency, trial: Boolean(terms.studioTrial), paymentPercent: terms.studioPromotionPercent ?? 100,
-          capability, quote: pricing, requireFullCost: process.env.MKETY_STUDIO_FULL_COST_REQUIRED === 'true',
-        })) throw new Error('Studio production quote requires review.');
-        const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor);
-        if (pricing) {
-          const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
-          if (terms.currency !== 'USD' || !policy.success || policy.data.termsSha256 !== row.termsSha256 || pricing.providerReserved === null) {
-            throw new Error('Approved provider cost envelope is unavailable.');
-          }
-          // The engagement lock held by read() serializes both allowance and cost claims.
-          const [cost] = await tx.select({
-            spent: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
-              then ${productContractUsage.reservedProviderCostUsdMicros} else ${productContractUsage.actualProviderCostUsdMicros} end), 0)::text`,
-            unresolved: sql<string>`count(*) filter (where ${productContractUsage.pricingSnapshot} is not null
-              and ${productContractUsage.status} <> 'released' and
-              (${productContractUsage.reservedProviderCostUsdMicros} is null or
-                (${productContractUsage.status} = 'settled' and ${productContractUsage.actualProviderCostUsdMicros} is null)))::text`,
-          }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
-          const nextCost = BigInt(cost.spent) + pricing.providerReserved;
-          if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(policy.data.limitUsdMicros) ||
-              (!terms.studioTrial && nextCost > availableFunding * 10_000n)) throw new Error('Studio provider cost envelope exhausted or requires review.');
-        }
-        await tx.insert(productContractUsage).values({
-          contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null,
-          reservedProviderCostUsdMicros: pricing?.providerReserved ?? null,
-        });
-        return { created: true, rateVersion: terms.rateVersion };
-      });
+      return reserveOrCheck(scope, contractId, requestKey, capability, reservedMinor, now, expectedRateVersion, pricingSnapshot);
+    },
+    /** A queue-time affordability check, not a hold or dispatch permission.
+     * Uses the same locked ledger rules without creating a usage row. */
+    async checkStudioVideoQueueFunding(scope: ContractScope, contractId: string, termsSha256: string,
+      reservedMinor: bigint, expectedRateVersion: string, pricingSnapshot: unknown, now = new Date()) {
+      if (scope.productKey !== 'studio' || pricingSnapshot === undefined || !/^[a-f0-9]{64}$/.test(termsSha256)) {
+        throw new Error('Studio video funding unavailable.');
+      }
+      await reserveOrCheck(scope, contractId, null, 'video-generation', reservedMinor, now, expectedRateVersion, pricingSnapshot, termsSha256);
     },
     /** Trusted service boundary. Call after verifying the private reused result and approved tariff. */
     chargeReusedService(scope: ContractScope, contractId: string, input: {

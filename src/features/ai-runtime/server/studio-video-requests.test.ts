@@ -1,12 +1,14 @@
 /** @jest-environment node */
-import { externalIdentities, productContracts, productEngagements, projects, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
+import { billingCheckouts, externalIdentities, productContractFunding, productContractUsage, productContracts, productEngagements, projects, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
+
+import { createProductContractService } from '@/features/product-contracts/server/service';
 
 import { createStudioVideoApprovals } from './studio-video-approvals';
 import { createStudioVideoRequests } from './studio-video-requests';
 
 it('records private idempotent production intake, rejects cross-seat reads, and never queues without explicit review',async()=>{
-  const fixture=await enterprisePostgres([externalIdentities,productContracts,productEngagements,projects,sharedJobs,studioVideoApprovals,studioVideoPlans,studioVideoRequests]);
+  const fixture=await enterprisePostgres([externalIdentities,productContractFunding,productContractUsage,productContracts,productEngagements,projects,sharedJobs,studioVideoApprovals,studioVideoPlans,studioVideoRequests]);
   const oldVideo=process.env.MKETY_STUDIO_VIDEO_ENABLED,oldQueue=process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;
   try{
     const {database,client}=fixture;
@@ -52,7 +54,18 @@ it('records private idempotent production intake, rejects cross-seat reads, and 
     expect(await service.estimate(quote,'owner')).toEqual({currency:'USD',maxReservedMinor:'120',rateVersion:'r1'});
     expect(await service.estimate({...quote,mode:'image'},'owner')).toBeNull();
     expect(await service.estimate({...quote,durationMs:11000},'owner')).toBeNull();
+    const scope={productKey:'studio' as const,tenantId,engagementId:engagement.id};
+    await createProductContractService(database).approveProviderCostPolicy(scope,contract.id,'ops','1000000',now);
+    await expect(service.review(command,'ops',signal)).rejects.toThrow('allowance exhausted');
+    expect(await database.select().from(sharedJobs)).toEqual([]);
+    expect(await database.select().from(studioVideoPlans)).toEqual([]);
+    expect(await database.select().from(productContractUsage)).toEqual([]);
+    // Synthetic completed checkout/funding only in the disposable DB fixture.
+    const [checkout]=await database.insert(billingCheckouts).values({tenantId,subscriptionId:crypto.randomUUID(),
+      billingPeriodId:crypto.randomUUID(),provider:'fixture',purpose:'product_contract_funding',amountExpectedMinor:1000n,currency:'USD',status:'completed'}).returning();
+    await database.insert(productContractFunding).values({settlementId:crypto.randomUUID(),checkoutId:checkout.id,contractId:contract.id,amountMinor:1000n});
     const queued=await service.review(command,'ops',signal);
+    expect(await database.select().from(productContractUsage)).toEqual([]);
     expect(queued).toMatchObject({status:'queued'});
     expect((await database.select().from(sharedJobs))).toHaveLength(1);
     expect((await database.select().from(studioVideoPlans))).toHaveLength(1);
