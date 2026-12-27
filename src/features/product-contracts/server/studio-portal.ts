@@ -4,10 +4,11 @@ import { createHash } from 'node:crypto';
 import type { Database } from '@/shared/db';
 import {
   externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
-  studioArtifactRights, studioJobLinks, studioLargeUploadSessions, tenantMemberships, tenants,
+  studioArtifactRights, studioCpuRenderPlans, studioJobLinks, studioLargeUploadSessions, tenantMemberships, tenants,
 } from '@/shared/db/schema';
 import { studioDirectMediaEnabled } from '@/shared/infrastructure/studio-direct-upload';
 import { studioResumableUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
+import { studioExportState } from '@/shared/media/studio-export-state';
 
 import { studioJobInputsVisible } from './studio-job-links';
 import { readStudioUploadUsage } from './studio-upload-admission';
@@ -95,6 +96,19 @@ export async function readStudioPortal(database: Database, userId: string, contr
       .where(and(eq(studioLargeUploadSessions.contractId, row.contract.id), eq(studioLargeUploadSessions.tenantId, row.tenantId),
         eq(studioLargeUploadSessions.status, 'promoted'), inArray(studioLargeUploadSessions.artifactId, media.map(item => item.artifactId))));
     for (const item of direct) if (item.artifactId) rangeIds.add(item.artifactId);
+    if (process.env.MKETY_STUDIO_LARGE_EXPORT_ENABLED === 'true') {
+      const visible = new Set(media.map(item => item.artifactId));
+      const exported = await database.select({ state: studioCpuRenderPlans.exportState }).from(studioCpuRenderPlans)
+        .innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuRenderPlans.jobId))
+        .where(and(eq(studioCpuRenderPlans.contractId, row.contract.id), eq(sharedJobs.tenantId, row.tenantId),
+          eq(sharedJobs.product, 'studio'), eq(sharedJobs.operation, 'studio-cpu-render-v1'),
+          sql`${sharedJobs.state}->>'status' = 'completed'`, sql`${studioCpuRenderPlans.exportState}->>'phase' = 'published'`,
+          inArray(sql<string>`${studioCpuRenderPlans.exportState}->>'artifactId'`, [...visible])));
+      for (const item of exported) {
+        const state = studioExportState.safeParse(item.state);
+        if (state.success && state.data.phase === 'published' && visible.has(state.data.artifactId)) rangeIds.add(state.data.artifactId);
+      }
+    }
   }
   const canDeliver = (capabilities: unknown) => row.terms.capabilities.includes('media-delivery') &&
     Array.isArray(capabilities) && capabilities.includes('media-delivery');

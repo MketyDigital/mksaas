@@ -79,6 +79,18 @@ export function createStudioMeteredRenderRegistration(database: Database) {
         };
       } catch (error) { timing.delete(input.job.id); throw error; }
     },
+  }, fetch, async (job, plan) => {
+    const scope = { tenantId: job.tenantId, projectId: job.projectId, contractId: plan.contractId };
+    const selected = await studioMediaTariff(database, scope, 'cpu-render');
+    if (!selected || selected.policy.kind !== 'cpu-render' || !selected.policy.largeExport) return null;
+    const pinned = JSON.stringify(selected.policy);
+    const { maxBytes, capacityBytes } = selected.policy.largeExport;
+    return { policyId: selected.row.id, maxBytes, capacityBytes: BigInt(capacityBytes), async assertCurrent(signal) {
+      signal.throwIfAborted();
+      const current = await studioMediaTariff(database, scope, 'cpu-render');
+      if (!current || current.row.id !== selected.row.id || JSON.stringify(current.policy) !== pinned) throw new Error('Export policy changed.');
+      signal.throwIfAborted();
+    } };
   });
   return registration;
 }

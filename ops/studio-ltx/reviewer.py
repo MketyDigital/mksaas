@@ -111,9 +111,18 @@ def stage_signed_review(work, root):
     request_hash = digest(work / "review.json")
     require(HASH.fullmatch(request_hash), "Invalid review request")
     target = root / request_hash
-    if target.exists():
-        require(target.is_dir() and not target.is_symlink() and digest(target/"review.json")==request_hash and
-                digest(target/"output.mp4")==digest(work/"output.mp4"), "Review inbox conflict")
+    def snapshot(folder):
+        require(folder.is_dir() and not folder.is_symlink(), "Review inbox conflict")
+        files = {}
+        for item in folder.iterdir():
+            require(item.name in {"review.json", "output.mp4", "source.mp4", "source.png", "source.wav", "source.flac", "source.mp3"}, "Unexpected review input")
+            require(item.is_file() and not item.is_symlink() and item.stat().st_nlink == 1 and 0 < item.stat().st_size <= MAX_BYTES, "Review input unavailable")
+            files[item.name] = digest(item)
+        require({"review.json", "output.mp4"}.issubset(files) and len(files) <= 3, "Review inbox conflict")
+        return files
+    expected = snapshot(work)
+    if target.exists() or target.is_symlink():
+        require(snapshot(target) == expected, "Review inbox conflict")
         return target
     require(sum(1 for _ in root.iterdir()) < 4, "Review inbox full")
     with tempfile.TemporaryDirectory(prefix=".pending-",dir=root) as pending:
@@ -124,7 +133,11 @@ def stage_signed_review(work, root):
             require(item.is_file() and not item.is_symlink() and item.stat().st_size<=MAX_BYTES, "Review input unavailable")
             shutil.copyfile(item,candidate/item.name)
             os.chmod(candidate/item.name,0o600)
-        candidate.rename(target)
+        require(snapshot(candidate) == expected, "Review inbox changed")
+        try:
+            candidate.rename(target)
+        except OSError:
+            require(snapshot(target) == expected, "Review inbox conflict")
     return target
 
 

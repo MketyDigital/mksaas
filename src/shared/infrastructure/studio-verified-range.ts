@@ -35,6 +35,7 @@ export function studioVerifiedRange(header: string | null, byteLength: number) {
 export async function readAzureStudioVerifiedRange(config: {
   account: string; container: string; artifact: PrivateArtifact; manifest: StudioLargeMediaManifest;
   range: NonNullable<ReturnType<typeof studioVerifiedRange>>;
+  versionId?: string;
   getStorageToken(signal: AbortSignal): Promise<string>; fetcher?: typeof fetch;
 }, signal: AbortSignal) {
   const { artifact } = config;
@@ -53,13 +54,18 @@ export async function readAzureStudioVerifiedRange(config: {
   const end = offset + length - 1;
   const token = await config.getStorageToken(signal);
   signal.throwIfAborted();
-  const response = await (config.fetcher ?? fetch)('https://' + config.account + '.blob.core.windows.net/' +
-    config.container + '/' + privateArtifactKey(artifact.revision), {
+  const url = new URL('https://' + config.account + '.blob.core.windows.net/' + config.container + '/' + privateArtifactKey(artifact.revision));
+  if (config.versionId !== undefined) {
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(config.versionId)) throw new Error('Studio media version unavailable.');
+    url.searchParams.set('versionid', config.versionId);
+  }
+  const response = await (config.fetcher ?? fetch)(url.href, {
     method: 'GET', signal, cache: 'no-store', redirect: 'error',
     headers: { Authorization: 'Bearer ' + token, 'x-ms-version': '2023-11-03', 'x-ms-date': new Date().toUTCString(),
       Range: 'bytes=' + offset + '-' + end, 'Accept-Encoding': 'identity' },
   });
   if (response.status !== 206 || !response.body || response.headers.has('content-encoding') ||
+      (config.versionId !== undefined && response.headers.get('x-ms-version-id') !== config.versionId) ||
       response.headers.get('content-range') !== 'bytes ' + offset + '-' + end + '/' + manifest.byteLength ||
       response.headers.get('content-length') !== String(length)) {
     await response.body?.cancel().catch(() => {});

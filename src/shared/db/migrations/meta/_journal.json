@@ -680,6 +680,13 @@
       "when": 1798379872815,
       "tag": "0096_studio_indexer_aliases",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798379872816,
+      "tag": "0097_studio_export_lifecycle",
+      "breakpoints": true
     }
   ]
 }

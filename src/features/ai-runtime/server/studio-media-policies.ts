@@ -16,7 +16,9 @@ const version = z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/);
 const rate = z.string().regex(/^(0|[1-9][0-9]{0,15})(\.[0-9]{1,12})?$/).refine(value => /[1-9]/.test(value));
 const prices = { minorPerUnit: rate, providerUsdMicrosPerUnit: rate };
 export const studioMediaPolicySchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('cpu-render'), maxSeconds: z.number().int().min(1).max(600), ...prices }),
+  z.strictObject({ kind: z.literal('cpu-render'), maxSeconds: z.number().int().min(1).max(600),
+    largeExport: z.strictObject({ maxBytes: z.number().int().min(1).max(5_000_000_000),
+      capacityBytes: z.string().regex(/^[1-9][0-9]{0,12}$/) }).refine(v => BigInt(v.capacityBytes) >= BigInt(v.maxBytes) && BigInt(v.capacityBytes) <= 1_000_000_000_000n).optional(), ...prices }),
   z.strictObject({ kind: z.literal('video-index'), maxSourceMs: z.number().int().min(1000).max(1_800_000),
     indexer: studioIndexerConfigSchema,
     aliasCapacityBytes: z.string().regex(/^[1-9][0-9]{0,12}$/).refine(value => BigInt(value) <= 1_000_000_000_000n).optional(), ...prices }),

@@ -49,7 +49,15 @@ def signed_json(root, name, public_key, key_sha256):
         subprocess.run(["/usr/bin/openssl","pkeyutl","-verify","-pubin","-inkey",str(folder/"key.pem"),
                         "-rawin","-in",str(folder/"payload"),"-sigfile",str(folder/"signature")],
                        check=True,timeout=3,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    value = json.loads(data)
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "Duplicate signed evidence field")
+            result[key] = value
+        return result
+    def invalid_constant(_):
+        raise ValueError("Invalid signed evidence number")
+    value = json.loads(data, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
     require(isinstance(value,dict))
     return value, sha(data)
 

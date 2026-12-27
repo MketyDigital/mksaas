@@ -66,6 +66,25 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             review(payload,OUTPUT,SOURCE,sha(payload),APPROVED,lambda _:{**expected,"fidelity":{**expected["fidelity"],"facts":"failed"}},check=lambda *_:None)
 
+    def test_inbox_rejects_changed_source_and_symlink(self):
+        import tempfile
+        from pathlib import Path
+        from reviewer import stage_signed_review
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as inbox:
+            folder = Path(work)
+            (folder / 'review.json').write_bytes(json.dumps(packet('video')).encode())
+            (folder / 'output.mp4').write_bytes(OUTPUT)
+            (folder / 'source.mp4').write_bytes(SOURCE)
+            target = stage_signed_review(folder, inbox)
+            self.assertEqual(stage_signed_review(folder, inbox), target)
+            (target / 'source.mp4').write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                stage_signed_review(folder, inbox)
+            (target / 'source.mp4').unlink()
+            (target / 'source.mp4').symlink_to(folder / 'source.mp4')
+            with self.assertRaises(ValueError):
+                stage_signed_review(folder, inbox)
+
     def test_detects_mutation_by_evaluator(self):
         payload=json.dumps(packet()).encode()
         def evaluate(work):

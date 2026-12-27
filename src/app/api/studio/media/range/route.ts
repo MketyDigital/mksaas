@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
@@ -7,11 +7,13 @@ import { createProductContractService } from '@/features/product-contracts/serve
 import { studioCookie, studioOrigin } from '@/features/product-contracts/server/studio-identity';
 import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import { withRequestDatabase } from '@/shared/db/request';
-import { studioLargeUploadSessions } from '@/shared/db/schema';
+import { sharedJobs, studioCpuRenderPlans, studioLargeUploadSessions } from '@/shared/db/schema';
 import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 import { studioLargeMediaManifest } from '@/shared/infrastructure/studio-large-media-plan';
 import { parseStudioMediaRange, readAzureStudioVerifiedRange, streamStudioVerifiedMedia, studioVerifiedRange } from '@/shared/infrastructure/studio-verified-range';
+
+import { studioExportState } from '@/shared/media/studio-export-state';
 
 const command = z.strictObject({ tenantId: z.uuid(), projectId: z.uuid(), engagementId: z.uuid(), contractId: z.uuid(), artifactId: z.uuid(), download: z.literal('1').optional() });
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Accept-Ranges': 'bytes' };
@@ -50,13 +52,26 @@ async function serveStudioMedia(request: NextRequest, headOnly: boolean) {
         eq(studioLargeUploadSessions.artifactId, ids.artifactId), eq(studioLargeUploadSessions.contractId, ids.contractId),
         eq(studioLargeUploadSessions.tenantId, ids.tenantId), eq(studioLargeUploadSessions.projectId, ids.projectId),
         eq(studioLargeUploadSessions.status, 'promoted'))).limit(1);
-      if (!session) return unavailable();
-      const manifest = studioLargeMediaManifest.parse(session.manifest);
-      if (createHash('sha256').update(JSON.stringify(manifest)).digest('hex') !== session.manifestSha256 ||
-          manifest.sha256 !== artifact.sha256 || manifest.byteLength !== artifact.byteLength) return unavailable();
+      let manifest, versionId: string | undefined;
+      if (session) {
+        manifest = studioLargeMediaManifest.parse(session.manifest);
+        if (createHash('sha256').update(JSON.stringify(manifest)).digest('hex') !== session.manifestSha256) return unavailable();
+      } else {
+        if (process.env.MKETY_STUDIO_LARGE_EXPORT_ENABLED !== 'true') return unavailable();
+        const [render] = await database.select({ state: studioCpuRenderPlans.exportState, job: sharedJobs.state })
+          .from(studioCpuRenderPlans).innerJoin(sharedJobs, eq(sharedJobs.id, studioCpuRenderPlans.jobId))
+          .where(and(eq(studioCpuRenderPlans.contractId, ids.contractId), eq(sharedJobs.tenantId, ids.tenantId),
+            eq(sharedJobs.projectId, ids.projectId), eq(sharedJobs.product, 'studio'), eq(sharedJobs.operation, 'studio-cpu-render-v1'),
+            sql`${studioCpuRenderPlans.exportState}->>'artifactId' = ${ids.artifactId}`)).limit(1);
+        const state = studioExportState.safeParse(render?.state);
+        if (!state.success || state.data.phase !== 'published' || render?.job.status !== 'completed' ||
+            state.data.artifactId !== ids.artifactId || state.data.revisionId !== artifact.revision.revisionId) return unavailable();
+        manifest = state.data.manifest; versionId = state.data.versionId;
+      }
+      if (manifest.sha256 !== artifact.sha256 || manifest.byteLength !== artifact.byteLength) return unavailable();
       const account = process.env.MKETY_SHARED_JOB_BLOB_ACCOUNT, container = process.env.MKETY_SHARED_JOB_BLOB_CONTAINER;
       if (!account || !container) return unavailable();
-      const storage = { account, container, artifact, manifest,
+      const storage = { account, container, artifact, manifest, ...(versionId ? { versionId } : {}),
         getStorageToken: createAzureStorageTokenSource('MKETY_STUDIO_STORAGE', fetch, true) };
       const invalidRange = () => new Response(null, { status: 416, headers: { ...headers, 'Content-Range': 'bytes */' + artifact.byteLength } });
       const requested = request.headers.get('range');
