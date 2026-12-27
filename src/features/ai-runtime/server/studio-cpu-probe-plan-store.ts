@@ -1,21 +1,17 @@
-import { createHash } from 'node:crypto';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
 import { sharedJobs, studioCpuProbePlans } from '@/shared/db/schema';
 import { type JobInputs, jobInputsDigest } from '@/shared/infrastructure/job-inputs';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
+import { studioAnalysisSourceSchema } from '@/shared/media/studio-analysis-limits';
+
 const uuid = z.uuid();
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const sourceSchema = z.strictObject({
-  artifactId: uuid, revisionId: uuid, rightsDecisionId: uuid, termsSha256: digest,
-  sha256: digest, byteLength: z.number().int().positive().max(96_000_000),
-  contentType: z.enum(['video/mp4', 'audio/wav']),
-});
 const planSchema = z.strictObject({
-  contractId: uuid, tenantId: uuid, projectId: uuid, source: sourceSchema,
+  contractId: uuid, tenantId: uuid, projectId: uuid, source: studioAnalysisSourceSchema,
 });
 const inspectionSchema = z.strictObject({
   durationMs: z.number().int().positive().max(1_800_000),
@@ -93,7 +89,7 @@ export async function persistStudioCpuProbeResult(database: Pick<Database, 'tran
         gt(sharedJobs.leaseUntil, sql`clock_timestamp()`), eq(studioCpuProbePlans.planSha256, input.planSha256))).for('update');
     if (!row) throw new Error('CPU probe result scope mismatch.');
     const storedPlan = planSchema.parse(row.stored.plan);
-    if (JSON.stringify(storedPlan.source) !== JSON.stringify(sourceSchema.parse(input.source)) ||
+    if (JSON.stringify(storedPlan.source) !== JSON.stringify(studioAnalysisSourceSchema.parse(input.source)) ||
         (storedPlan.source.contentType === 'audio/wav') !== (inspection.preset === 'standard-audio')) {
       throw new Error('CPU probe result plan mismatch.');
     }

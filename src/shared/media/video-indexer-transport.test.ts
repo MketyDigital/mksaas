@@ -1,7 +1,7 @@
 import { ReadableStream } from 'node:stream/web';
 
-import { createAzureVideoIndexerTransport } from './video-indexer-transport';
 import type { VideoIndexScope } from './video-index-lifecycle';
+import { createAzureVideoIndexerTransport } from './video-indexer-transport';
 
 const source = new Uint8Array([1, 2, 3, 4]);
 const scope: VideoIndexScope = {
@@ -57,6 +57,78 @@ describe('createAzureVideoIndexerTransport', () => {
     expect(init.credentials).toBe('omit');
     expect(init.body).toBeTruthy();
     expect(getAccessToken).toHaveBeenCalledWith('write', expect.any(AbortSignal));
+  });
+
+  describe('managed Blob ingestion', () => {
+    const storage = { account: 'studioprivate', container: 'indexer-source' };
+    const managed = {
+      kind: 'managed-blob' as const,
+      revision: scope,
+      storage,
+      contentType: 'video/mp4' as const,
+      sha256: scope.sourceSha256,
+      byteLength: 5_000_000_000,
+      versionId: '2026-12-27T11:32:09.1234567Z',
+    };
+    const signal = () => new AbortController().signal;
+
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        MKETY_STUDIO_LARGE_ANALYSIS_ENABLED: 'true',
+        MKETY_STUDIO_MANAGED_INDEXER_SOURCE_ENABLED: 'true',
+      });
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    function fixture(media = managed, managedSourceStorage = storage) {
+      const fetcher = jest.fn(async (_url: URL, _init: RequestInit) => json({ id: 'provider-video_1' }));
+      const getAccessToken = jest.fn(async () => 'opaque-account-token-long-enough');
+      const transport = createAzureVideoIndexerTransport({
+        location: 'westus2', accountId, managedSourceStorage, getAccessToken,
+        readSource: async () => media, fetcher: fetcher as unknown as typeof fetch,
+      });
+      return { transport, fetcher, getAccessToken };
+    }
+
+    test('dispatches a private version-pinned MP4 by identity, without a SAS or request body', async () => {
+      const { transport, fetcher } = fixture();
+      await expect(transport.submit(scope, key, signal())).resolves.toBe('provider-video_1');
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const [url, init] = fetcher.mock.calls[0]!;
+      const blob = new URL(url.searchParams.get('videoUrl')!);
+      expect(blob.origin).toBe('https://studioprivate.blob.core.windows.net');
+      expect(blob.pathname).toBe(`/indexer-source/private/v1/studio/${scope.tenantId}/${scope.projectId}/${scope.artifactId}/${scope.revisionId}.mp4`);
+      expect([...blob.searchParams]).toEqual([['versionid', managed.versionId]]);
+      expect(url.searchParams.get('useManagedIdentityToDownloadVideo')).toBe('true');
+      expect(url.searchParams.get('privacy')).toBe('Private');
+      expect(url.searchParams.get('externalId')).toBe(key);
+      expect(init.body).toBeUndefined();
+    });
+
+    test.each([
+      { revision: { ...scope, tenantId: scope.projectId } },
+      { revision: { ...scope, revisionId: scope.artifactId } },
+      { sha256: 'b'.repeat(64) },
+      { versionId: managed.versionId + '&sig=unexpected' },
+      { storage: { ...storage, container: 'other-source' } },
+      { byteLength: 30_000_000_001 },
+    ])('rejects invalid source evidence before token or provider access (%#)', async (override) => {
+      const { transport, fetcher, getAccessToken } = fixture({ ...managed, ...override });
+      await expect(transport.submit(scope, key, signal())).rejects.toThrow('unavailable');
+      expect(getAccessToken).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+    });
+
+    test.each(['MKETY_STUDIO_LARGE_ANALYSIS_ENABLED', 'MKETY_STUDIO_MANAGED_INDEXER_SOURCE_ENABLED'])(
+      'requires %s before token or provider access', async (flag) => {
+        delete process.env[flag];
+        const { transport, fetcher, getAccessToken } = fixture();
+        await expect(transport.submit(scope, key, signal())).rejects.toThrow('unavailable');
+        expect(getAccessToken).not.toHaveBeenCalled();
+        expect(fetcher).not.toHaveBeenCalled();
+      },
+    );
   });
 
   test('polls only the pinned provider id and normalizes a processed index', async () => {

@@ -2,14 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 
+import { uploadStudioVideo } from './studio-direct-video-upload';
+import { persistentStudioUpload, type StudioUploadProgress, uploadStudioResumable } from './studio-resumable-upload';
 import { StudioBriefIntake } from './StudioBriefIntake';
 import { StudioSpeechPanel } from './StudioSpeechPanel';
 import { StudioVideoRequestPanel } from './StudioVideoRequestPanel';
-import { uploadStudioVideo } from './studio-direct-video-upload';
-import { persistentStudioUpload, type StudioUploadProgress, uploadStudioResumable } from './studio-resumable-upload';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
-type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean; canRangePreview?: boolean };
+type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean; canRangePreview?: boolean; canStreamDownload?: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
 type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; directMediaEnabled?: boolean; resumableUploadsEnabled?: boolean; uploadResumeScope?: string; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioTrial?: { maxAttempts: number; maxDurationMs: number; modes: string[] }; studioPromotionPercent?: number; studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
@@ -235,7 +235,8 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
             {detail.media.map((item) => <div key={item.artifactId} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
               <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
               {item.contentType==='video/mp4'&&(item.canRangePreview||(item.canDownload&&item.byteLength<=24_000_000))?<button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={()=>void previewVideo(item)}>Preview</button>:null}
-              <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
+              {item.canStreamDownload && detail.tenantId && !busy ? <a className="rounded border px-3 py-1" href={'/api/studio/media/range?' + new URLSearchParams({ ...target(detail.agreement), tenantId: detail.tenantId, projectId: item.projectId, artifactId: item.artifactId, download: '1' })}>Download</a>
+                : <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>}
             </div>)}
           </div>
           {preview?.contractId===detail.agreement.contractId&&detail.media.some(item=>item.artifactId===preview.artifactId&&(item.canDownload||item.canRangePreview))?<section className="space-y-2 rounded border p-3">

@@ -6,8 +6,8 @@ import type { Database } from '@/shared/db';
 import { privateArtifactRevisions, productContracts, productContractUsage, productEngagements, sharedJobs, studioArtifactRights, studioCpuRenderPlans } from '@/shared/db/schema';
 import { jobInputsDigest, jobInputsSchema } from '@/shared/infrastructure/job-inputs';
 import { derivedResultKey, type MediaDerivationProfile, planMediaDerivation } from '@/shared/infrastructure/media-derivation-reuse';
-import { planCpuProcessing } from '@/shared/media/cpu-processing';
 import type { ArtifactScope } from '@/shared/infrastructure/private-artifacts';
+import { planCpuProcessing } from '@/shared/media/cpu-processing';
 
 import { calculateCapabilityCharge, normalizeCapabilityPrice, normalizeCapabilityReceipt } from './capability-accounting';
 import type { ContractScope } from './service';
@@ -180,10 +180,10 @@ export function createStudioArtifactRightsService(database: Database) {
      * The returned decision ID and revision metadata are server records, never
      * customer-supplied authority.
      */
-    async resolveUse(input: RightsUse, now = new Date()) {
+    async resolveUse(input: RightsUse, now = new Date(), reader: Pick<Database, 'select'> = database) {
       if (input.scope.product !== 'studio' || !z.uuid().safeParse(input.artifactId).success ||
         !z.uuid().safeParse(input.contractId).success || !digest.safeParse(input.termsSha256).success) return null;
-      const [row] = await database.select({ artifact: privateArtifactRevisions, grant: studioArtifactRights })
+              const [row] = await reader.select({ artifact: privateArtifactRevisions, grant: studioArtifactRights })
         .from(studioArtifactRights)
         .innerJoin(privateArtifactRevisions, eq(privateArtifactRevisions.artifactId, studioArtifactRights.artifactId))
         .where(and(artifactScope(input.scope, input.artifactId), eq(studioArtifactRights.contractId, input.contractId),

@@ -7,11 +7,14 @@ import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/
 import { productTerms } from '@/features/product-contracts/server/terms';
 import type { Database } from '@/shared/db';
 import { productContracts, productContractUsage, productEngagements } from '@/shared/db/schema';
+import type { StudioIndexerBlobSource } from '@/shared/infrastructure/studio-indexer-blob-source';
+import { STUDIO_MULTIPART_ANALYSIS_BYTES, type StudioAnalysisSource, studioAnalysisSourceSchema, studioManagedAnalysisEnabled } from '@/shared/media/studio-analysis-limits';
 import { createStudioVideoAnalysisExplainer } from '@/shared/media/studio-video-analysis-explainer';
 import { createStudioVideoAnalysisService } from '@/shared/media/studio-video-analysis-service';
 import { indexCacheKey } from '@/shared/media/video-index-lifecycle';
 import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
 import { createVideoIndexStore } from '@/shared/media/video-index-store';
+import { managedVideoUrl } from '@/shared/media/video-indexer-transport';
 
 import { createStudioAnalysisSourceRuntime } from './studio-analysis-source-runtime';
 import { createStudioCapabilityRuntime } from './studio-capability-runtime';
@@ -31,6 +34,12 @@ export function createStudioVideoAnalysisRuntime(input: {
   admitProbe: Parameters<typeof createStudioAnalysisSourceRuntime>[0]['admitProbe'];
   policy: StudioIndexCommercialPolicy;
   fetcher?: typeof fetch;
+  managedSource?: {
+    storage: StudioIndexerBlobSource['storage'];
+    // Read only a durable proof bound to this exact contract, terms, rights and revision.
+    resolve(input: StudioAnalysisSource & Pick<VideoIndexScope, 'tenantId' | 'projectId' | 'contractId'>,
+      signal: AbortSignal): Promise<StudioIndexerBlobSource | null>;
+  };
 }) {
   const enabled = () => process.env.MKETY_STUDIO_VIDEO_ANALYSIS_ENABLED === 'true' &&
     process.env.MKETY_STUDIO_CAPABILITIES_ENABLED === 'true' &&
@@ -59,16 +68,47 @@ export function createStudioVideoAnalysisRuntime(input: {
       throw new Error('Studio analysis source changed.');
     }
     signal.throwIfAborted();
-    return { engagementId: row.engagementId, rateVersion };
+    return { engagementId: row.engagementId, rateVersion, grant, termsSha256: row.contract.termsSha256 };
+  }
+  async function readManagedSource(scope: Pick<VideoIndexScope, 'tenantId' | 'projectId' | 'contractId'>,
+    source: StudioAnalysisSource, signal: AbortSignal) {
+    const managed = input.managedSource;
+    if (!managed || !studioManagedAnalysisEnabled() || source.contentType !== 'video/mp4') {
+      throw new Error('Managed Studio analysis unavailable.');
+    }
+    const proof = await managed.resolve({ ...source, tenantId: scope.tenantId, projectId: scope.projectId,
+      contractId: scope.contractId }, signal);
+    signal.throwIfAborted();
+    if (!proof || proof.byteLength !== source.byteLength) throw new Error('Managed Studio analysis unavailable.');
+    managedVideoUrl(managed.storage, proof, { ...scope, product: 'studio', artifactId: source.artifactId,
+      revisionId: source.revisionId, sourceSha256: source.sha256, preset: 'standard-video' });
+    return proof;
+  }
+  async function readAuthorizedManagedSource(scope: VideoIndexScope, approval: Awaited<ReturnType<typeof authorize>>,
+    signal: AbortSignal) {
+    const { grant, termsSha256 } = approval;
+    const source = studioAnalysisSourceSchema.parse({ ...grant, termsSha256 });
+    const proof = await readManagedSource(scope, source, signal);
+    const current = await authorize(scope, signal);
+    if (current.termsSha256 !== termsSha256 || current.grant.byteLength !== proof.byteLength) {
+      throw new Error('Studio analysis source changed.');
+    }
+    return proof;
   }
   const transport = createStudioVideoIndexerRuntime(input.indexerConfig, {
     fetcher: input.fetcher,
+    managedSourceStorage: input.managedSource?.storage,
     async readSource(scope, signal) {
-      await authorize(scope, signal);
+      const approval = await authorize(scope, signal);
+      const { grant } = approval;
+      if (grant.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES) {
+        return readAuthorizedManagedSource(scope, approval, signal);
+      }
       const media = createStudioPrivateMedia(database, input.fetcher);
       const artifact = await media.content.resolve({ product: 'studio', tenantId: scope.tenantId, projectId: scope.projectId },
         scope.artifactId, signal);
       if (artifact.revision.revisionId !== scope.revisionId || artifact.sha256 !== scope.sourceSha256 ||
+          artifact.byteLength !== grant.byteLength ||
           (artifact.contentType !== 'video/mp4' && artifact.contentType !== 'audio/wav')) throw new Error('Studio index source unavailable.');
       if (artifact.byteLength > 24_000_000) {
         if (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' || artifact.contentType !== 'video/mp4') {
@@ -105,12 +145,22 @@ export function createStudioVideoAnalysisRuntime(input: {
       },
     },
     authorize: async (scope, signal) => { await authorize(scope, signal); },
+    async requireDispatchReady(scope, signal) {
+      const approval = await authorize(scope, signal);
+      if (approval.grant.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES) {
+        await readAuthorizedManagedSource(scope, approval, signal);
+      }
+    },
     reserveAndSubmit: bridge.reserveAndSubmit,
   });
   const language = createStudioLanguageRegistry(database);
   const runtime = createStudioCapabilityRuntime({ database, request, selectRoute: language.selectRoute });
   const service = createStudioVideoAnalysisService({
-    resolveSource: createStudioAnalysisSourceRuntime({ database, request, admitProbe: input.admitProbe }),
+    resolveSource: createStudioAnalysisSourceRuntime({ database, request, admitProbe: input.admitProbe,
+      requireManagedSource: input.managedSource ? async (scope, source, signal) => {
+        await readManagedSource(scope, source, signal);
+      } : undefined,
+    }),
     async advance(scope, signal) {
       await authorize(scope, signal);
       const key = await indexCacheKey(scope);

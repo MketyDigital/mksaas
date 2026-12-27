@@ -91,6 +91,39 @@ describe('createStudioCpuProbeWorker', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
+  test.each([24_000_001, 5_000_000_000])('does not spool a %i-byte seekable source after lease loss', async (byteLength) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env, MKETY_STUDIO_LARGE_ANALYSIS_ENABLED: 'true', MKETY_STUDIO_SEEKABLE_PROBE_ENABLED: 'true',
+      MKETY_STUDIO_MANAGED_INDEXER_SOURCE_ENABLED: 'true',
+    });
+    try {
+      const largeSource = { ...source, byteLength };
+      const openLargeSource = jest.fn();
+      const currentLease = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+      const persist = jest.fn();
+      const worker = createStudioCpuProbeWorker({
+        enabled: () => true,
+        load: jest.fn().mockResolvedValue({ contractId: '33333333-3333-4333-8333-333333333333', requestSha256: job.requestSha256, planSha256: 'c'.repeat(64), source: largeSource }),
+        currentLease,
+        authorizeSource: jest.fn().mockResolvedValue(undefined),
+        readSource: jest.fn(),
+        openLargeSource,
+        async openSeekableSource({ authorizeCurrentLeaseAndSource, signal }) {
+          await authorizeCurrentLeaseAndSource(signal);
+          throw new Error('Unexpected source authority.');
+        },
+        ffprobe: '/usr/bin/ffprobe',
+        persist,
+      });
+      if (typeof worker !== 'function') throw new Error('Expected CPU probe handler.');
+      await expect(worker(job, signal, new Map([['source', { ...artifact, byteLength: largeSource.byteLength } as never]])))
+        .resolves.toBe('not-dispatched');
+      expect(currentLease).toHaveBeenCalledTimes(2);
+      expect(openLargeSource).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+    } finally { env.restore(); }
+  });
+
   test('does not persist a probe result after the worker lease expires', async () => {
     const currentLease = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const persist = jest.fn();

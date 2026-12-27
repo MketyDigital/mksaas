@@ -23,6 +23,7 @@ export function createStudioPrivateMedia(database: Database, fetcher: typeof fet
     content: capabilities.content,
     uploads: capabilities.uploads,
     blocks: createAzureStudioBlockUpload({ account, container, getStorageToken, fetcher }),
+    probeStorage: { account, container, getStorageToken, fetcher },
     transcription: capabilities.transcription,
     /** Read-only preflight before paid generation. A private reachable container
      * is necessary but not proof of write RBAC; real write acceptance is P6.00.

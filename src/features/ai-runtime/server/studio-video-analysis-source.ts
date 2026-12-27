@@ -1,19 +1,12 @@
 import { z } from 'zod';
 
+import { STUDIO_MULTIPART_ANALYSIS_BYTES, studioAnalysisSourceSchema, studioManagedAnalysisEnabled } from '@/shared/media/studio-analysis-limits';
 import { type VideoIndexScope, videoIndexScopeSchema } from '@/shared/media/video-index-lifecycle';
+
 
 const id = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const requestSchema = z.strictObject({ tenantId: id, projectId: id, contractId: id, artifactId: id });
-const sourceSchema = z.strictObject({
-  artifactId: id,
-  revisionId: id,
-  rightsDecisionId: id,
-  termsSha256: digest,
-  sha256: digest,
-  byteLength: z.number().int().positive().max(96_000_000),
-  contentType: z.enum(['video/mp4', 'audio/wav']),
-});
 const inspectionSchema = z.strictObject({
   durationMs: z.number().int().positive().max(1_800_000),
   preset: z.enum(['standard-video', 'standard-audio']),
@@ -28,14 +21,14 @@ const probeResultSchema = z.discriminatedUnion('state', [
     tenantId: id,
     projectId: id,
     planSha256: digest,
-    source: sourceSchema,
+    source: studioAnalysisSourceSchema,
     inspection: inspectionSchema,
     completedAt: z.date(),
   }),
 ]);
 
 type Request = z.infer<typeof requestSchema>;
-type Source = z.infer<typeof sourceSchema>;
+type Source = z.infer<typeof studioAnalysisSourceSchema>;
 export type StudioVideoAnalysisSourceResult = VideoIndexScope | { state: 'pending' | 'failed'; jobId: string };
 
 /** Compose server-approved artifact rights with the durable isolated FFprobe
@@ -46,6 +39,7 @@ export type StudioVideoAnalysisSourceResult = VideoIndexScope | { state: 'pendin
 export function createStudioVideoAnalysisSourceResolver(dependencies: {
   authorize(input: Request, signal: AbortSignal): Promise<void>;
   resolveApprovedSource(input: Request, signal: AbortSignal): Promise<unknown | null>;
+  requireManagedSource?(input: Request, source: Source, signal: AbortSignal): Promise<void>;
   ensureCpuProbe(source: Source, signal: AbortSignal): Promise<{ jobId: string }>;
   readCpuProbeResult(jobId: string, input: Request, signal: AbortSignal): Promise<unknown>;
   version: string;
@@ -60,15 +54,22 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
     await dependencies.authorize(input, signal);
     signal.throwIfAborted();
 
-    const source = sourceSchema.parse(await dependencies.resolveApprovedSource(input, signal));
+    const source = studioAnalysisSourceSchema.parse(await dependencies.resolveApprovedSource(input, signal));
     if (source.artifactId !== input.artifactId) throw new Error('Approved video source mismatch.');
+    if (source.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES) {
+      if (!studioManagedAnalysisEnabled() || !dependencies.requireManagedSource) {
+        throw new Error('Managed Studio analysis unavailable.');
+      }
+      await dependencies.requireManagedSource(input, source, signal);
+      signal.throwIfAborted();
+    }
     const probeJob = await dependencies.ensureCpuProbe(source, signal);
     if (!id.safeParse(probeJob.jobId).success) throw new Error('Invalid CPU probe job reference.');
 
     const probe = probeResultSchema.parse(await dependencies.readCpuProbeResult(probeJob.jobId, input, signal));
     await dependencies.authorize(input, signal);
     signal.throwIfAborted();
-    const current = sourceSchema.parse(await dependencies.resolveApprovedSource(input, signal));
+    const current = studioAnalysisSourceSchema.parse(await dependencies.resolveApprovedSource(input, signal));
     if (JSON.stringify(current) !== JSON.stringify(source)) throw new Error('Approved video source changed.');
     signal.throwIfAborted();
     if (probe.state !== 'completed') return { state: probe.state, jobId: probeJob.jobId };

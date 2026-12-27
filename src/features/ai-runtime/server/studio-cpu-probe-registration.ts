@@ -8,6 +8,7 @@ import { sharedJobs } from '@/shared/db/schema';
 import { loadStudioCpuProbePlan, persistStudioCpuProbeResult } from './studio-cpu-probe-plan-store';
 import { createStudioCpuProbeWorker } from './studio-cpu-probe-worker';
 import { createStudioPrivateMedia } from './studio-private-media';
+import { createStudioPrivateProbeSource } from './studio-private-probe-source';
 
 const route = 'studio:studio-cpu-probe-v1';
 const enabled = () => process.env.MKETY_STUDIO_CPU_PROBE_WORKER_ENABLED === 'true';
@@ -47,6 +48,7 @@ export function createStudioCpuProbeWorkerRegistration(database: Database, fetch
     },
     readSource: async (_source, artifact, _scope, signal) => new Uint8Array(await media.content.read(artifact, 24_000_000, signal)),
     openLargeSource: async (_source, artifact, _scope, signal) => media.content.openLargeStudioStream(artifact, signal),
+    openSeekableSource: createStudioPrivateProbeSource({ database, ...media.probeStorage }).open,
     persist: ({ jobId, leaseToken, requestSha256, scope, source, inspection }) => persistStudioCpuProbeResult(database, {
       jobId, leaseToken, requestSha256, planSha256: scope.planSha256, source, inspection,
     }),

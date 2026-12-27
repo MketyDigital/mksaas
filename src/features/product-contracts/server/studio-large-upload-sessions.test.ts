@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
-import { createStudioLargeUploadSession, finalizeNextStudioLargeUpload, issueStudioLargeUploadGrant, releaseStudioLargeUploadReservation, sealStudioLargeUpload } from './studio-large-upload-sessions';
+import { createStudioLargeUploadSession, finalizeNextStudioLargeUpload, issueStudioLargeUploadGrant, recoverNextStudioLargeUpload, releaseStudioLargeUploadReservation, sealStudioLargeUpload } from './studio-large-upload-sessions';
 import { readStudioUploadUsage, reserveStudioUpload } from './studio-upload-admission';
 
 it('reserves exact large-media quota, binds retries, and shares one allowance and promotes verified bytes', async () => {
@@ -64,10 +64,50 @@ it('reserves exact large-media quota, binds retries, and shares one allowance an
     expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });
     const [before] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, sealed.artifactId));
     expect(before?.readyAt).toBeNull();
-    const promote = jest.fn(async ({ artifact }: { artifact: { byteLength: number } }) => { expect(artifact.byteLength).toBe(5000000000); });
-    expect(await finalizeNextStudioLargeUpload(database, promote, signal)).toBe(true);
-    expect(promote).toHaveBeenCalledTimes(1);
+    const promote = jest.fn(async ({ artifact, writeExpiresAt }: { artifact: { byteLength: number }; writeExpiresAt: Date }) => {
+      expect(artifact.byteLength).toBe(5000000000);
+      const [claim] = await database.select().from(studioLargeUploadSessions)
+        .where(eq(studioLargeUploadSessions.id, sealed.sessionId));
+      expect(writeExpiresAt).toEqual(claim?.leaseExpiresAt);
+      expect(writeExpiresAt.getTime()).toBeGreaterThan(Date.now());
+      throw new Error('provider outcome unknown');
+    });
+    await expect(finalizeNextStudioLargeUpload(database, promote, signal)).rejects.toThrow('provider outcome unknown');
+    const expireLease = () => database.update(studioLargeUploadSessions).set({ leaseExpiresAt: new Date(0) })
+      .where(eq(studioLargeUploadSessions.id, sealed.sessionId));
+    await expireLease();
+    await expect(finalizeNextStudioLargeUpload(database, promote, signal)).rejects.toThrow('provider outcome unknown');
+    await expireLease();
+    await expect(finalizeNextStudioLargeUpload(database, promote, signal)).rejects.toThrow('provider outcome unknown');
     expect(await finalizeNextStudioLargeUpload(database, promote, signal)).toBe(false);
+    expect(promote).toHaveBeenCalledTimes(3);
+
+    const recoveryFlag = 'MKETY_STUDIO_SEALED_RECOVERY_ENABLED';
+    const previousRecovery = process.env[recoveryFlag];
+    const verify = jest.fn(async () => false);
+    try {
+      await expireLease();
+      delete process.env[recoveryFlag];
+      expect(await recoverNextStudioLargeUpload(database, verify, signal)).toBe(false);
+      expect(verify).not.toHaveBeenCalled();
+      process.env[recoveryFlag] = 'true';
+      expect(await recoverNextStudioLargeUpload(database, verify, signal)).toBe(false);
+      expect(await recoverNextStudioLargeUpload(database, verify, signal)).toBe(false);
+      expect(verify).toHaveBeenCalledTimes(1);
+      const [heldArtifact] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, sealed.artifactId));
+      expect(heldArtifact?.readyAt).toBeNull();
+      expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });
+      await expireLease();
+      verify.mockImplementationOnce(async () => { await expireLease(); return true; });
+      await expect(recoverNextStudioLargeUpload(database, verify, signal)).rejects.toThrow('upload unavailable');
+      await expireLease();
+      verify.mockResolvedValueOnce(true);
+      expect(await recoverNextStudioLargeUpload(database, verify, signal)).toBe(true);
+      expect(await recoverNextStudioLargeUpload(database, verify, signal)).toBe(false);
+    } finally {
+      if (previousRecovery === undefined) delete process.env[recoveryFlag];
+      else process.env[recoveryFlag] = previousRecovery;
+    }
     const [after] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, sealed.artifactId));
     expect(after?.readyAt).not.toBeNull();
     expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });

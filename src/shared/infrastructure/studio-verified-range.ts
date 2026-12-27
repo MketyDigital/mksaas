@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 
-import { privateArtifactKey, type PrivateArtifact } from './private-artifacts';
+import { type PrivateArtifact, privateArtifactKey } from './private-artifacts';
 import { readPrivateObject } from './read-private-object';
 import { STUDIO_V2_BLOCK_BYTES, studioLargeMediaBlock, studioLargeMediaManifest, type StudioLargeMediaManifest } from './studio-large-media-plan';
 
-export function studioVerifiedRange(header: string | null, byteLength: number) {
+export function parseStudioMediaRange(header: string | null, byteLength: number) {
   const match = /^bytes=(\d{0,11})-(\d{0,11})$/.exec(header ?? '');
   if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(byteLength) || byteLength < 1) return null;
   let start: number, end: number;
@@ -18,6 +18,13 @@ export function studioVerifiedRange(header: string | null, byteLength: number) {
     end = match[2] ? Math.min(Number(match[2]), byteLength - 1) : byteLength - 1;
   }
   if (start >= byteLength || end < start) return null;
+  return { start, end };
+}
+
+export function studioVerifiedRange(header: string | null, byteLength: number) {
+  const requested = parseStudioMediaRange(header, byteLength);
+  if (!requested) return null;
+  const { start, end } = requested;
   const blockIndex = Math.floor(start / STUDIO_V2_BLOCK_BYTES);
   const block = studioLargeMediaBlock(byteLength, blockIndex);
   return { start, end: Math.min(end, block.offset + block.length - 1), blockIndex, block };
@@ -64,4 +71,36 @@ export async function readAzureStudioVerifiedRange(config: {
   }
   signal.throwIfAborted();
   return bytes.slice(checked.start - offset, checked.end - offset + 1);
+}
+
+export function streamStudioVerifiedMedia(input: {
+  start: number; end: number; byteLength: number; signal: AbortSignal;
+  authorize(signal: AbortSignal): Promise<void>;
+  read(range: NonNullable<ReturnType<typeof studioVerifiedRange>>, signal: AbortSignal): Promise<ArrayBuffer>;
+}) {
+  const cancelled = new AbortController();
+  const transfer = AbortSignal.any([input.signal, cancelled.signal, AbortSignal.timeout(7_200_000)]);
+  let offset = input.start;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const signal = AbortSignal.any([transfer, AbortSignal.timeout(24_000)]);
+      try {
+        signal.throwIfAborted();
+        const range = studioVerifiedRange(`bytes=${offset}-${input.end}`, input.byteLength);
+        if (!range) throw new Error('Studio download range unavailable.');
+        await input.authorize(signal);
+        signal.throwIfAborted();
+        const bytes = await input.read(range, signal);
+        if (bytes.byteLength !== range.end - range.start + 1) throw new Error('Studio download block incomplete.');
+        await input.authorize(signal);
+        signal.throwIfAborted();
+        controller.enqueue(new Uint8Array(bytes));
+        offset = range.end + 1;
+        if (offset > input.end) controller.close();
+      } catch {
+        if (!cancelled.signal.aborted) controller.error(new Error('Studio download interrupted.'));
+      }
+    },
+    cancel() { cancelled.abort(); },
+  }, { highWaterMark: 0 });
 }

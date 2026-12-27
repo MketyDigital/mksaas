@@ -1,7 +1,7 @@
-import { createStudioVideoIndexAdvancer } from './studio-video-index-advance';
-import { createVideoIndexStore } from '@/shared/media/video-index-store';
 import { indexCacheKey } from '@/shared/media/video-index-lifecycle';
 import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
+import { createVideoIndexStore } from '@/shared/media/video-index-store';
+import { createStudioVideoIndexAdvancer } from './studio-video-index-advance';
 
 jest.mock('@/shared/media/video-index-store', () => ({ createVideoIndexStore: jest.fn() }));
 
@@ -48,6 +48,25 @@ describe('createStudioVideoIndexAdvancer', () => {
     expect(store.transition).toHaveBeenCalledWith(key, { state: 'dispatching' }, {
       state: 'pending', providerId: 'provider-video_1',
     });
+  });
+
+  test('does not claim or reserve usage when dispatch readiness fails', async () => {
+    const store = { read: jest.fn().mockResolvedValue(null), claim: jest.fn() };
+    createStore.mockResolvedValue(store as never);
+    const reserveAndSubmit = jest.fn();
+    const requireDispatchReady = jest.fn().mockRejectedValue(new Error('Source proof unavailable.'));
+    const advance = createStudioVideoIndexAdvancer({
+      database: {} as never,
+      transport: { poll: jest.fn() },
+      authorize: jest.fn().mockResolvedValue(undefined),
+      requireDispatchReady,
+      reserveAndSubmit,
+    });
+    const signal = new AbortController().signal;
+    await expect(advance(scope, signal)).rejects.toThrow('Source proof unavailable.');
+    expect(requireDispatchReady).toHaveBeenCalledWith(scope, signal);
+    expect(store.claim).not.toHaveBeenCalled();
+    expect(reserveAndSubmit).not.toHaveBeenCalled();
   });
 
   test('does not submit when another request already owns the durable claim', async () => {

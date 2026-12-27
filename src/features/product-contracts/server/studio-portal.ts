@@ -2,12 +2,12 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle
 import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
-import { studioDirectMediaEnabled } from '@/shared/infrastructure/studio-direct-upload';
-import { studioResumableUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import {
   externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
   studioArtifactRights, studioJobLinks, studioLargeUploadSessions, tenantMemberships, tenants,
 } from '@/shared/db/schema';
+import { studioDirectMediaEnabled } from '@/shared/infrastructure/studio-direct-upload';
+import { studioResumableUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 
 import { studioJobInputsVisible } from './studio-job-links';
 import { readStudioUploadUsage } from './studio-upload-admission';
@@ -86,17 +86,21 @@ export async function readStudioPortal(database: Database, userId: string, contr
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
     ...row.terms.studioUploads, maxFileBytes: studioDirectMediaEnabled() ? row.terms.studioUploads.maxFileBytes : Math.min(row.terms.studioUploads.maxFileBytes, studioResumableUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
+  const rangeEnabled = process.env.MKETY_STUDIO_RANGE_MEDIA_ENABLED === 'true';
+  const downloadEnabled = process.env.MKETY_STUDIO_STREAM_DOWNLOAD_ENABLED === 'true';
   const rangeIds = new Set<string>();
-  if (process.env.MKETY_STUDIO_RANGE_MEDIA_ENABLED === 'true' && process.env.MKETY_STUDIO_MEDIA_DELIVERY_ENABLED === 'true' &&
+  if ((rangeEnabled || downloadEnabled) && process.env.MKETY_STUDIO_MEDIA_DELIVERY_ENABLED === 'true' &&
       process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true' && media.length) {
     const direct = await database.select({ artifactId: studioLargeUploadSessions.artifactId }).from(studioLargeUploadSessions)
       .where(and(eq(studioLargeUploadSessions.contractId, row.contract.id), eq(studioLargeUploadSessions.tenantId, row.tenantId),
         eq(studioLargeUploadSessions.status, 'promoted'), inArray(studioLargeUploadSessions.artifactId, media.map(item => item.artifactId))));
     for (const item of direct) if (item.artifactId) rangeIds.add(item.artifactId);
   }
+  const canDeliver = (capabilities: unknown) => row.terms.capabilities.includes('media-delivery') &&
+    Array.isArray(capabilities) && capabilities.includes('media-delivery');
   return { agreement, jobs, uploadAllowance, uploadResumeScope: uploadAllowance ? createHash('sha256').update(JSON.stringify([userId,row.contract.id])).digest('hex') : undefined, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
-    ...item, canRangePreview: rangeIds.has(item.artifactId) && item.contentType === 'video/mp4' &&
-      row.terms.capabilities.includes('media-delivery') && Array.isArray(capabilities) && capabilities.includes('media-delivery'),
+    ...item, canRangePreview: rangeEnabled && rangeIds.has(item.artifactId) && item.contentType === 'video/mp4' && canDeliver(capabilities),
+    canStreamDownload: downloadEnabled && rangeIds.has(item.artifactId) && item.contentType === 'video/mp4' && canDeliver(capabilities),
     canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
       (['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType) || (item.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true' &&

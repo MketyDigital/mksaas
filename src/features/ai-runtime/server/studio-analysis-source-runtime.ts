@@ -22,6 +22,7 @@ export function createStudioAnalysisSourceRuntime(input: {
   database: Database;
   request: NextRequest;
   admitProbe(plan: { tenantId: string; projectId: string; contractId: string; artifactId: string }, signal: AbortSignal): Promise<void>;
+  requireManagedSource?: Parameters<typeof createStudioVideoAnalysisSourceResolver>[0]['requireManagedSource'];
 }) {
   const { database } = input;
   const authorizeWork = createStudioWorkAuthorizer({ database, request: input.request });
@@ -49,6 +50,7 @@ export function createStudioAnalysisSourceRuntime(input: {
     }
     const resolve = createStudioVideoAnalysisSourceResolver({
       version: 'video-index-v1',
+      requireManagedSource: input.requireManagedSource,
       authorize: async (candidate, stop) => { await authorize(candidate, stop); },
       resolveApprovedSource: async (candidate, stop) => {
         const termsSha256 = await authorize(candidate, stop);

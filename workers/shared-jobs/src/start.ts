@@ -6,16 +6,17 @@ import { createSharedJobWorker } from '@/features/ai-runtime/server/shared-job-w
 import { configuredStudioVideoOutputRecovery } from '@/features/ai-runtime/server/studio-video-output-recovery';
 import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from '@/features/ai-runtime/server/studio-video-recovery';
 import { configuredStudioVideoNonDispatchLookup } from '@/features/ai-runtime/server/studio-video-transport';
+import { cleanupNextStudioLargeUpload, finalizeNextStudioLargeUpload, recoverNextStudioLargeUpload } from '@/features/product-contracts/server/studio-large-upload-sessions';
 import { finalizeRecoveredWorkspaceSandboxTasks, recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
-import { cleanupNextStudioLargeUpload, finalizeNextStudioLargeUpload } from '@/features/product-contracts/server/studio-large-upload-sessions';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { createArtifactVerificationHandlers } from '@/shared/infrastructure/artifact-verification-job';
 import { createAzureBlobArtifactContent } from '@/shared/infrastructure/azure-blob-artifact-content';
+import { createAzureBlobDelegationKeySource } from '@/shared/infrastructure/azure-blob-artifact-grants';
 import { createAzureJobDelivery } from '@/shared/infrastructure/azure-job-delivery';
 import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
 import { readAzureStudioStagingIdentity } from '@/shared/infrastructure/azure-studio-direct-upload';
-import { promoteAzureStudioStaging } from '@/shared/infrastructure/azure-studio-promotion';
+import { inspectAzureStudioPromotion, promoteAzureStudioStaging } from '@/shared/infrastructure/azure-studio-promotion';
 import { cleanupAzureStudioStaging } from '@/shared/infrastructure/azure-studio-staging-cleanup';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import type { JobProviderStatusLookup } from '@/shared/infrastructure/job-provider-status';
@@ -101,10 +102,20 @@ export function startSharedJobFunctions(
   }
   if (process.env.MKETY_STUDIO_DIRECT_MEDIA_WORKER_ENABLED === 'true') {
     const stagingContainer = process.env.MKETY_STUDIO_STAGING_CONTAINER;
+    const cleanupEnabled = process.env.MKETY_STUDIO_STAGING_CLEANUP_ENABLED === 'true';
+    const recoveryEnabled = process.env.MKETY_STUDIO_SEALED_RECOVERY_ENABLED === 'true';
+    const identityPrefixes = ['MKETY_STUDIO_PROMOTION', 'MKETY_STUDIO_PROMOTION_SIGNER',
+      ...(cleanupEnabled ? ['MKETY_STUDIO_STAGING_CLEANUP'] : []),
+      ...(recoveryEnabled ? ['MKETY_STUDIO_SEALED_RECOVERY'] : [])];
+    const clientIds = identityPrefixes.map(prefix => process.env[prefix + '_CLIENT_ID']?.trim().toLowerCase());
     if (!blobAccount || !blobContainer || !stagingContainer || stagingContainer === blobContainer ||
-        !process.env.MKETY_STUDIO_PROMOTION_CLIENT_ID) throw new Error('Studio promotion configuration unavailable.');
+        clientIds.some(id => !id) || new Set(clientIds).size !== clientIds.length) {
+      throw new Error('Studio promotion configuration unavailable.');
+    }
     const promotionToken = createAzureStorageTokenSource('MKETY_STUDIO_PROMOTION', fetch, true);
-    if (process.env.MKETY_STUDIO_STAGING_CLEANUP_ENABLED === 'true') {
+    const promotionWriteKey = createAzureBlobDelegationKeySource({ account: blobAccount,
+      getStorageToken: createAzureStorageTokenSource('MKETY_STUDIO_PROMOTION_SIGNER', fetch, true) });
+    if (cleanupEnabled) {
       const cleanupToken = createAzureStorageTokenSource('MKETY_STUDIO_STAGING_CLEANUP', fetch, true);
       app.timer('cleanupStudioDirectMedia', {
         schedule: '45 */5 * * * *', useMonitor: true,
@@ -117,18 +128,36 @@ export function startSharedJobFunctions(
         },
       });
     }
+    if (recoveryEnabled) {
+      const recoveryToken = createAzureStorageTokenSource('MKETY_STUDIO_SEALED_RECOVERY', fetch, true);
+      app.timer('recoverStudioDirectMedia', {
+        schedule: '30 */5 * * * *', useMonitor: true,
+        handler: async (_timer, context) => {
+          const signal = AbortSignal.timeout(10 * 60_000);
+          const recovered = await withRequestDatabase(database => recoverNextStudioLargeUpload(database, async ({ artifact, manifest }, taskSignal) => {
+            const observation = await inspectAzureStudioPromotion({ account: blobAccount, artifactContainer: blobContainer, artifact, manifest,
+              getStorageToken: recoveryToken }, taskSignal);
+            if (observation === 'verified') return true;
+            context.log('Studio sealed upload claim retained.', { observation });
+            return false;
+          }, signal));
+          context.log('Studio sealed upload recovery.', { recovered });
+        },
+      });
+    }
     app.timer('finalizeStudioDirectMedia', {
       schedule: '15 */5 * * * *', useMonitor: true,
       handler: async (_timer, context) => {
         const signal = AbortSignal.timeout(10 * 60_000);
-        const completed = await withRequestDatabase(database => finalizeNextStudioLargeUpload(database, async ({ artifact, sessionId, manifest }, taskSignal) => {
+        const completed = await withRequestDatabase(database => finalizeNextStudioLargeUpload(database, async ({ artifact, sessionId, manifest, writeExpiresAt }, taskSignal) => {
           const sourceEtag = await readAzureStudioStagingIdentity({
             account: blobAccount, container: stagingContainer, tenantId: artifact.revision.tenantId,
             sessionId, byteLength: manifest.byteLength, getStorageToken: promotionToken,
           }, taskSignal);
           await promoteAzureStudioStaging({
             account: blobAccount, stagingContainer, artifactContainer: blobContainer,
-            sessionId, sourceEtag, artifact, manifest, getStorageToken: promotionToken,
+            sessionId, sourceEtag, artifact, manifest, writeExpiresAt, getWriteDelegationKey: promotionWriteKey,
+            getStorageToken: promotionToken,
           }, taskSignal);
         }, signal));
         context.log('Studio direct media finalization.', { completed });

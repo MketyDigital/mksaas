@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
+import { STUDIO_MULTIPART_ANALYSIS_BYTES } from './studio-analysis-limits';
+
 /** Bounded server-side multipart body for a previously authorized, immutable
  * Studio revision. The storage adapter verifies and pins the object ETag
  * before returning the stream. Recheck its bytes while forwarding.
@@ -7,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 export function studioVerifiedVideoMultipart(source: ReadableStream<Uint8Array>,
   expected: { byteLength: number; sha256: string }, signal: AbortSignal) {
   if (!Number.isSafeInteger(expected.byteLength) || expected.byteLength <= 24_000_000 ||
-      expected.byteLength > 96_000_000 || !/^[a-f0-9]{64}$/.test(expected.sha256)) {
+      expected.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES || !/^[a-f0-9]{64}$/.test(expected.sha256)) {
     throw new Error('Large Studio media unavailable.');
   }
   const boundary = 'mkety-' + randomBytes(24).toString('hex');

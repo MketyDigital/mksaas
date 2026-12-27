@@ -1,10 +1,13 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 
 import type { JobHandler, JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
-import { probeCpuMedia, probeStudioVideoStream } from '@/shared/media/cpu-executor';
+import { probeCpuMedia, probeSeekableStudioVideo, probeStudioVideoStream } from '@/shared/media/cpu-executor';
+import { STUDIO_MULTIPART_ANALYSIS_BYTES, studioAnalysisSourceSchema, studioManagedAnalysisEnabled } from '@/shared/media/studio-analysis-limits';
+import type { StudioProbeBlockReader } from '@/shared/media/studio-seekable-probe';
 import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
+
 
 const id = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -12,15 +15,7 @@ const requestSchema = z.strictObject({
   contractId: id,
   requestSha256: digest,
   planSha256: digest,
-  source: z.strictObject({
-    artifactId: id,
-    revisionId: id,
-    rightsDecisionId: id,
-    termsSha256: digest,
-    sha256: digest,
-    byteLength: z.number().int().positive().max(96_000_000),
-    contentType: z.enum(['video/mp4', 'audio/wav']),
-  }),
+  source: studioAnalysisSourceSchema,
 });
 type Source = z.infer<typeof requestSchema>['source'];
 type Inspection = Awaited<ReturnType<typeof probeCpuMedia>>;
@@ -40,6 +35,10 @@ export function createStudioCpuProbeWorker(config: {
   authorizeSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<void>;
   readSource(source: Source, artifact: PrivateArtifact, scope: ProbeScope, signal: AbortSignal): Promise<Uint8Array>;
   openLargeSource?(source: Source, artifact: PrivateArtifact, scope: ProbeScope, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
+  openSeekableSource?(input: {
+    artifact: PrivateArtifact; contractId: string; signal: AbortSignal;
+    authorizeCurrentLeaseAndSource(signal: AbortSignal): Promise<void>;
+  }): Promise<{ byteLength: number; readVerifiedBlock: StudioProbeBlockReader; signal: AbortSignal }>;
   ffprobe: string;
   persist(input: {
     jobId: string;
@@ -86,14 +85,31 @@ export function createStudioCpuProbeWorker(config: {
       let inspection: Inspection;
       if (prepared.source.byteLength > 24_000_000) {
         if (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' ||
-            prepared.source.contentType !== 'video/mp4' || !config.openLargeSource) return 'not-dispatched';
-        const stream = await config.openLargeSource(prepared.source, artifact, scope, signal);
-        if (!await config.currentLease(job.id, job.state.token)) {
-          await stream.cancel().catch(() => {});
+            prepared.source.contentType !== 'video/mp4') return 'not-dispatched';
+        if (prepared.source.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES && !studioManagedAnalysisEnabled()) {
           return 'not-dispatched';
         }
-        probeStarted = true;
-        inspection = await probeStudioVideoStream(stream, prepared.source, { ffprobe: config.ffprobe, signal });
+        if (process.env.MKETY_STUDIO_SEEKABLE_PROBE_ENABLED === 'true') {
+          if (!config.openSeekableSource) return 'not-dispatched';
+          const source = await config.openSeekableSource({ artifact, contractId: scope.contractId, signal,
+            async authorizeCurrentLeaseAndSource(stop) {
+              if (!await config.currentLease(job.id, job.state.token)) throw new Error('CPU probe lease lost.');
+              await config.authorizeSource(prepared.source, scope, stop);
+            },
+          });
+          if (source.byteLength !== prepared.source.byteLength) return 'not-dispatched';
+          probeStarted = true;
+          inspection = await probeSeekableStudioVideo(source, config.ffprobe);
+        } else {
+          if (!config.openLargeSource) return 'not-dispatched';
+          const stream = await config.openLargeSource(prepared.source, artifact, scope, signal);
+          if (!await config.currentLease(job.id, job.state.token)) {
+            await stream.cancel().catch(() => {});
+            return 'not-dispatched';
+          }
+          probeStarted = true;
+          inspection = await probeStudioVideoStream(stream, prepared.source, { ffprobe: config.ffprobe, signal });
+        }
       } else {
         const bytes = await config.readSource(prepared.source, artifact, scope, signal);
         if (bytes.byteLength !== prepared.source.byteLength ||

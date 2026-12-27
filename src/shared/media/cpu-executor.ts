@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { planCpuProcessing } from './cpu-processing';
+import { STUDIO_MULTIPART_ANALYSIS_BYTES } from './studio-analysis-limits';
+import { type StudioProbeBlockReader, withStudioSeekableProbe } from './studio-seekable-probe';
 
 type Source = ReturnType<typeof planCpuProcessing>['sources'][number];
 type Options = {
@@ -90,9 +92,23 @@ export async function probeCpuMedia(rawBytes: Uint8Array, options: {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-async function inspectCpuFile(dir: string, inputName: string, options: { ffprobe: string }, signal: AbortSignal, audioOnly: boolean) {
+export async function probeSeekableStudioVideo(input: {
+  byteLength: number;
+  readVerifiedBlock: StudioProbeBlockReader;
+  signal: AbortSignal;
+}, ffprobe: string) {
+  const dir = await mkdtemp(join(tmpdir(), 'mkety-seek-probe-'));
+  try {
+    return await withStudioSeekableProbe(input, (url, signal) =>
+      inspectCpuFile(dir, url, { ffprobe }, signal, false, true));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+async function inspectCpuFile(dir: string, inputName: string, options: { ffprobe: string }, signal: AbortSignal, audioOnly: boolean, seekable = false) {
     const output = await run(options.ffprobe, [
-      '-v', 'error', '-protocol_whitelist', 'file', '-f', audioOnly ? 'wav' : 'mov',
+      '-v', 'error', '-protocol_whitelist', seekable ? 'http,tcp' : 'file', '-f', audioOnly ? 'wav' : 'mov',
+      ...(seekable ? ['-seekable', '1', '-short_seek_size', '0', '-enable_drefs', '0', '-use_absolute_path', '0',
+        '-max_alloc', '33554432', '-probesize', '4000000', '-analyzeduration', '2000000'] : []),
       '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height',
       '-of', 'json', inputName,
     ], dir, signal);
@@ -128,7 +144,7 @@ export async function probeStudioVideoStream(stream: ReadableStream<Uint8Array>,
   options: { ffprobe: string; signal: AbortSignal }) {
   if (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' ||
       !Number.isSafeInteger(expected.byteLength) || expected.byteLength <= 24_000_000 ||
-      expected.byteLength > 96_000_000 || !/^[a-f0-9]{64}$/.test(expected.sha256)) {
+      expected.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES || !/^[a-f0-9]{64}$/.test(expected.sha256)) {
     await stream.cancel().catch(() => {});
     throw new Error('Large Studio probe unavailable.');
   }

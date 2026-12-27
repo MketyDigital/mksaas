@@ -55,6 +55,66 @@ describe('createStudioVideoAnalysisSourceResolver', () => {
     });
   });
 
+  test.each([
+    [96_000_001, 'video/mp4', true, true, true],
+    [30_000_000_000, 'video/mp4', true, true, true],
+    [30_000_000_001, 'video/mp4', true, true, false],
+    [96_000_001, 'audio/wav', true, true, false],
+    [96_000_001, 'video/mp4', false, true, false],
+    [96_000_001, 'video/mp4', true, false, false],
+    [96_000_000, 'video/mp4', false, false, true],
+  ] as const)('handles %i bytes of %s (seekable: %s, proof reader: %s)', async (
+    byteLength, contentType, seekable, hasReader, admitted,
+  ) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env, MKETY_STUDIO_LARGE_ANALYSIS_ENABLED: 'true',
+      MKETY_STUDIO_SEEKABLE_PROBE_ENABLED: String(seekable), MKETY_STUDIO_MANAGED_INDEXER_SOURCE_ENABLED: 'true',
+    });
+    try {
+      const approved = { ...source, byteLength, contentType };
+      const requireManagedSource = jest.fn().mockResolvedValue(undefined);
+      const ensureCpuProbe = jest.fn().mockResolvedValue({ jobId: '88888888-8888-4888-8888-888888888888' });
+      const resolve = createStudioVideoAnalysisSourceResolver({
+        authorize: jest.fn().mockResolvedValue(undefined),
+        resolveApprovedSource: jest.fn().mockResolvedValue(approved),
+        requireManagedSource: hasReader ? requireManagedSource : undefined,
+        ensureCpuProbe,
+        readCpuProbeResult: jest.fn().mockResolvedValue({ state: 'pending' }),
+        version: 'video-index-v1',
+      });
+      const signal = new AbortController().signal;
+      if (admitted) {
+        await expect(resolve(input, signal)).resolves.toMatchObject({ state: 'pending' });
+        expect(ensureCpuProbe).toHaveBeenCalledWith(approved, signal);
+      } else {
+        await expect(resolve(input, signal)).rejects.toThrow();
+        expect(ensureCpuProbe).not.toHaveBeenCalled();
+      }
+      if (admitted && hasReader) expect(requireManagedSource).toHaveBeenCalledWith(input, approved, signal);
+      else expect(requireManagedSource).not.toHaveBeenCalled();
+    } finally { env.restore(); }
+  });
+
+  test('does not enqueue a large probe when the required source proof is rejected', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env, MKETY_STUDIO_LARGE_ANALYSIS_ENABLED: 'true',
+      MKETY_STUDIO_SEEKABLE_PROBE_ENABLED: 'true', MKETY_STUDIO_MANAGED_INDEXER_SOURCE_ENABLED: 'true',
+    });
+    try {
+      const ensureCpuProbe = jest.fn();
+      const resolve = createStudioVideoAnalysisSourceResolver({
+        authorize: jest.fn().mockResolvedValue(undefined),
+        resolveApprovedSource: jest.fn().mockResolvedValue({ ...source, byteLength: 5_000_000_000 }),
+        requireManagedSource: jest.fn().mockRejectedValue(new Error('Managed Studio analysis unavailable.')),
+        ensureCpuProbe,
+        readCpuProbeResult: jest.fn(),
+        version: 'video-index-v1',
+      });
+      await expect(resolve(input, new AbortController().signal)).rejects.toThrow('Managed Studio analysis unavailable.');
+      expect(ensureCpuProbe).not.toHaveBeenCalled();
+    } finally { env.restore(); }
+  });
+
   test('rejects probe output for a different source or media preset', async () => {
     const createResolve = (probe: unknown) => createStudioVideoAnalysisSourceResolver({
       authorize: jest.fn().mockResolvedValue(undefined),

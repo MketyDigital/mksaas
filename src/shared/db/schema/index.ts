@@ -84,5 +84,6 @@ export * from './workspace-sandbox-recoveries';
 export * from './studio-media-jobs';
 export * from './studio-media-policies';
 
+export * from './studio-indexer-aliases';
 export * from './studio-large-upload-sessions';
 

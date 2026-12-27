@@ -1,9 +1,11 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 
 import { MAX_PRIVATE_MEDIA_BYTES } from '@/shared/infrastructure/private-artifact-content';
 import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
+import { type StudioIndexerBlobSource, studioIndexerBlobUrl } from '@/shared/infrastructure/studio-indexer-blob-source';
 
+import { STUDIO_MANAGED_ANALYSIS_BYTES, STUDIO_MULTIPART_ANALYSIS_BYTES } from './studio-analysis-limits';
 import { studioVerifiedVideoMultipart } from './studio-verified-video-multipart';
 import type { VideoIndexScope } from './video-index-lifecycle';
 import { normalizeVideoIndexerEvidence } from './video-indexer-evidence';
@@ -16,9 +18,28 @@ const indexResponse = z.object({ state: z.string().min(1).max(40) });
 const locations = new Set(['australiaeast', 'centralindia', 'eastasia', 'eastus', 'eastus2', 'francecentral',
   'japaneast', 'northeurope', 'southcentralus', 'southeastasia', 'uksouth', 'westcentralus', 'westeurope', 'westus2']);
 const unavailable = () => new Error('Video Indexer transport unavailable.');
-type Media = { bytes: Uint8Array; contentType: 'video/mp4' | 'audio/wav' } |
-  { stream: ReadableStream<Uint8Array>; byteLength: number; sha256: string; contentType: 'video/mp4' };
+export type VideoIndexerMedia = { bytes: Uint8Array; contentType: 'video/mp4' | 'audio/wav' } |
+  { stream: ReadableStream<Uint8Array>; byteLength: number; sha256: string; contentType: 'video/mp4' } |
+  StudioIndexerBlobSource;
 type Fetcher = typeof fetch;
+
+export function managedVideoUrl(
+  storage: { account: string; container: string } | undefined,
+  media: StudioIndexerBlobSource,
+  scope: Pick<VideoIndexScope, 'product' | 'tenantId' | 'projectId' | 'artifactId' | 'revisionId' | 'sourceSha256' | 'preset'>,
+) {
+  const { revision, byteLength, sha256, versionId } = media;
+  if (media.kind !== 'managed-blob' || process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' ||
+      process.env.MKETY_STUDIO_MANAGED_INDEXER_SOURCE_ENABLED !== 'true' || !storage ||
+      media.storage.account !== storage.account || media.storage.container !== storage.container ||
+      scope.preset !== 'standard-video' || media.contentType !== 'video/mp4' ||
+      revision.product !== scope.product || revision.tenantId !== scope.tenantId ||
+      revision.projectId !== scope.projectId || revision.artifactId !== scope.artifactId ||
+      revision.revisionId !== scope.revisionId || sha256 !== scope.sourceSha256 ||
+      !digest.safeParse(sha256).success || !Number.isSafeInteger(byteLength) ||
+      byteLength <= MAX_PRIVATE_MEDIA_BYTES || byteLength > STUDIO_MANAGED_ANALYSIS_BYTES) throw unavailable();
+  return studioIndexerBlobUrl(storage, revision, versionId);
+}
 
 /** Direct, private-byte Video Indexer adapter. Upload is submitted once by the
  * durable lifecycle claim; ambiguous failures are reconciled rather than retried.
@@ -28,7 +49,9 @@ export function createAzureVideoIndexerTransport(config: {
   location: string;
   accountId: string;
   getAccessToken(permission: 'read' | 'write', signal: AbortSignal): Promise<string>;
-  readSource(scope: VideoIndexScope, signal: AbortSignal): Promise<Media>;
+  // The resolver must return a durably verified blob version, not client or metadata claims.
+  managedSourceStorage?: { account: string; container: string };
+  readSource(scope: VideoIndexScope, signal: AbortSignal): Promise<VideoIndexerMedia>;
   fetcher?: Fetcher;
 }) {
   if (!locations.has(config.location) || !accountId.safeParse(config.accountId).success) throw unavailable();
@@ -61,14 +84,15 @@ export function createAzureVideoIndexerTransport(config: {
       signal.throwIfAborted();
       if ((scope.preset === 'standard-video' && media.contentType !== 'video/mp4') ||
           (scope.preset === 'standard-audio' && media.contentType !== 'audio/wav') ||
-          ('bytes' in media ? media.bytes.byteLength < 1 || media.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES ||
-            createHash('sha256').update(media.bytes).digest('hex') !== scope.sourceSha256 :
-            process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' || media.sha256 !== scope.sourceSha256 ||
-            !Number.isSafeInteger(media.byteLength) || media.byteLength <= MAX_PRIVATE_MEDIA_BYTES || media.byteLength > 96_000_000)) {
+          ('bytes' in media && (media.bytes.byteLength < 1 || media.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES ||
+            createHash('sha256').update(media.bytes).digest('hex') !== scope.sourceSha256)) ||
+          ('stream' in media && (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' || media.sha256 !== scope.sourceSha256 ||
+            !Number.isSafeInteger(media.byteLength) || media.byteLength <= MAX_PRIVATE_MEDIA_BYTES || media.byteLength > STUDIO_MULTIPART_ANALYSIS_BYTES))) {
         if ('stream' in media) await media.stream.cancel().catch(() => {});
         throw unavailable();
       }
 
+      const managedUrl = 'kind' in media ? managedVideoUrl(config.managedSourceStorage, media, scope) : undefined;
       let accessToken: string;
       try { accessToken = await token('write', signal); }
       catch (error) { if ('stream' in media) await media.stream.cancel().catch(() => {}); throw error; }
@@ -79,9 +103,13 @@ export function createAzureVideoIndexerTransport(config: {
       url.searchParams.set('externalId', key);
       url.searchParams.set('fileName', scope.preset === 'standard-audio' ? 'source.wav' : 'source.mp4');
       const headers: Record<string, string> = { Accept: 'application/json' };
-      let body: BodyInit;
+      let body: BodyInit | undefined;
       let duplex: 'half' | undefined;
-      if ('stream' in media) {
+      if ('kind' in media) {
+        if (!managedUrl) throw unavailable();
+        url.searchParams.set('videoUrl', managedUrl.href);
+        url.searchParams.set('useManagedIdentityToDownloadVideo', 'true');
+      } else if ('stream' in media) {
         const multipart = studioVerifiedVideoMultipart(media.stream, media, signal);
         headers['Content-Type'] = multipart.contentType;
         headers['Content-Length'] = String(multipart.contentLength);

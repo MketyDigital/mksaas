@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
 import { externalIdentities, productContracts, productEngagements, projects, studioLargeUploadSessions, tenantMemberships } from '@/shared/db/schema';
@@ -187,13 +187,28 @@ export async function sealStudioLargeUpload(database: Database, userId: string, 
   });
 }
 
-/** Worker composition. The injected promotion adapter must verify source
- * and destination bytes. Retry only the same immutable storage revision. */
-export async function finalizeNextStudioLargeUpload(
+type PromotionInput = { sessionId: string; artifact: PrivateArtifact; manifest: z.infer<typeof studioLargeMediaManifest> };
+type PromotionCheck = (input: PromotionInput & { writeExpiresAt: Date }, signal: AbortSignal) => Promise<boolean>;
+
+/** The promotion adapter must verify source and immutable destination bytes. */
+export function finalizeNextStudioLargeUpload(
   database: Database,
-  promote: (input: { sessionId: string; artifact: PrivateArtifact; manifest: z.infer<typeof studioLargeMediaManifest> }, signal: AbortSignal) => Promise<void>,
+  promote: (input: PromotionInput & { writeExpiresAt: Date }, signal: AbortSignal) => Promise<void>,
   signal: AbortSignal,
 ) {
+  return settleNextStudioLargeUpload(database, async (input, taskSignal) => {
+    await promote(input, taskSignal);
+    return true;
+  }, signal, false);
+}
+
+/** Exhausted promotions may be finalized from verified existing bytes only. */
+export function recoverNextStudioLargeUpload(database: Database, verify: PromotionCheck, signal: AbortSignal) {
+  if (process.env.MKETY_STUDIO_SEALED_RECOVERY_ENABLED !== 'true') return Promise.resolve(false);
+  return settleNextStudioLargeUpload(database, verify, signal, true);
+}
+
+async function settleNextStudioLargeUpload(database: Database, verify: PromotionCheck, signal: AbortSignal, recovery: boolean) {
   signal.throwIfAborted();
   const now = new Date();
   const [candidate] = await database.select({
@@ -201,42 +216,52 @@ export async function finalizeNextStudioLargeUpload(
   }).from(studioLargeUploadSessions).innerJoin(productContracts, eq(productContracts.id, studioLargeUploadSessions.contractId))
     .where(and(eq(studioLargeUploadSessions.status, 'sealed'),
       or(isNull(studioLargeUploadSessions.leaseExpiresAt), lte(studioLargeUploadSessions.leaseExpiresAt, now)),
-      lte(studioLargeUploadSessions.promotionAttempts, 2)))
-    .orderBy(asc(studioLargeUploadSessions.createdAt)).limit(1);
+      recovery ? eq(studioLargeUploadSessions.promotionAttempts, 3) : lte(studioLargeUploadSessions.promotionAttempts, 2)))
+    .orderBy(...(recovery ? [asc(studioLargeUploadSessions.leaseExpiresAt)] : []), asc(studioLargeUploadSessions.createdAt)).limit(1);
   if (!candidate) return false;
+  const { engagementId } = candidate;
   const leaseToken = crypto.randomUUID();
+  async function authorizedArtifact(tx: Tx, session: typeof studioLargeUploadSessions.$inferSelect) {
+    if (!session.sealedBy || !session.artifactId) throw unavailable();
+    const access = await authorize(tx, session.sealedBy, {
+      engagementId, contractId: session.contractId, projectId: session.projectId, operationKey: session.id,
+    }, new Date());
+    const manifest = studioLargeMediaManifest.parse(session.manifest);
+    if (hash(manifest) !== session.manifestSha256 || manifest.byteLength !== session.byteLength ||
+        manifest.byteLength > access.allowance.maxFileBytes || access.tenantId !== session.tenantId) throw unavailable();
+    const scope = { product: 'studio' as const, tenantId: session.tenantId, projectId: session.projectId };
+    const artifact = await createPostgresArtifactIndex(tx).findUpload(scope, session.artifactId, signal);
+    if (!artifact || artifact.storage !== 'azure-blob' || artifact.contentType !== manifest.contentType ||
+        artifact.sha256 !== manifest.sha256 || artifact.byteLength !== manifest.byteLength) throw unavailable();
+    return { artifact, manifest };
+  }
   const claim = await database.transaction(async tx => {
     const [engagement] = await tx.select().from(productEngagements).where(eq(productEngagements.id, candidate.engagementId)).for('update');
     if (!engagement) throw unavailable();
     const [session] = await tx.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, candidate.id));
     if (!session || session.status !== 'sealed' || !session.artifactId || !session.sealedBy ||
-        session.promotionAttempts >= 3 || (session.leaseExpiresAt && session.leaseExpiresAt > new Date())) return null;
-    const access = await authorize(tx, session.sealedBy, {
-      engagementId: engagement.id, contractId: session.contractId, projectId: session.projectId, operationKey: session.id,
-    }, new Date());
-    if (access.tenantId !== session.tenantId) throw unavailable();
-    const manifest = studioLargeMediaManifest.parse(session.manifest);
-    if (hash(manifest) !== session.manifestSha256 || manifest.byteLength !== session.byteLength ||
-        manifest.byteLength > access.allowance.maxFileBytes) throw unavailable();
-    const scope = { product: 'studio' as const, tenantId: session.tenantId, projectId: session.projectId };
-    const artifact = await createPostgresArtifactIndex(tx).findUpload(scope, session.artifactId, signal);
-    if (!artifact || artifact.storage !== 'azure-blob' || artifact.contentType !== manifest.contentType ||
-        artifact.sha256 !== manifest.sha256 || artifact.byteLength !== manifest.byteLength) throw unavailable();
-    await tx.update(studioLargeUploadSessions).set({ leaseToken, leaseExpiresAt: new Date(Date.now() + 15 * 60_000),
-      promotionAttempts: session.promotionAttempts + 1 }).where(eq(studioLargeUploadSessions.id, session.id));
+        engagement.tenantId !== session.tenantId || (recovery ? session.promotionAttempts !== 3 : session.promotionAttempts >= 3) ||
+        (session.leaseExpiresAt && session.leaseExpiresAt > new Date())) return null;
+    // Recovery persists the probe lease before validation so a blocked candidate cannot monopolize the sweep.
+    const validated = recovery ? null : await authorizedArtifact(tx, session);
+    const leaseExpiresAt = new Date(Date.now() + 15 * 60_000);
+    await tx.update(studioLargeUploadSessions).set({ leaseToken, leaseExpiresAt,
+      promotionAttempts: recovery ? session.promotionAttempts : session.promotionAttempts + 1 })
+      .where(eq(studioLargeUploadSessions.id, session.id));
     signal.throwIfAborted();
-    return { session, artifact, manifest };
+    return { session, validated, leaseExpiresAt };
   });
   if (!claim) return false;
-  const { session, artifact, manifest } = claim;
-  await promote({ sessionId: session.id, artifact, manifest }, signal);
+  const { session, leaseExpiresAt } = claim;
+  const { artifact, manifest } = claim.validated ?? await database.transaction(tx => authorizedArtifact(tx, session));
+  if (!await verify({ sessionId: session.id, artifact, manifest, writeExpiresAt: leaseExpiresAt }, signal)) return false;
   signal.throwIfAborted();
   await database.transaction(async tx => {
     const access = await authorize(tx, session.sealedBy!, {
-      engagementId: candidate.engagementId, contractId: session.contractId, projectId: session.projectId, operationKey: session.id,
+      engagementId, contractId: session.contractId, projectId: session.projectId, operationKey: session.id,
     }, new Date());
     if (access.tenantId !== session.tenantId || manifest.byteLength > access.allowance.maxFileBytes) throw unavailable();
-    const [current] = await tx.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, session.id));
+    const [current] = await tx.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, session.id)).for('update');
     if (!current || current.status !== 'sealed' || current.leaseToken !== leaseToken ||
         !current.leaseExpiresAt || current.leaseExpiresAt <= new Date() || current.artifactId !== artifact.revision.artifactId) throw unavailable();
     await createPostgresArtifactIndex(tx).markReady(artifact, signal);
