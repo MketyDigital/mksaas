@@ -1,3 +1,4 @@
+import type { CreateSandboxRequest } from '@azure/containerapps-sandbox';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { AZURE_WORKSPACE_SANDBOX_PROVIDER, AZURE_WORKSPACE_SANDBOX_VERSION,
@@ -25,9 +26,7 @@ interface ExecSession {
 
 export interface AzureSandboxSdkClient {
   sandboxes: {
-    create(input: { sourcesRef: { diskImage: { name: string; isPublic: false } };
-      resources: { cpu: string; memory: string }; labels: Record<string, string> },
-      options: CallOptions): Promise<SandboxModel>;
+    create(input: CreateSandboxRequest, options: CallOptions): Promise<SandboxModel>;
     get(id: string, options: CallOptions): Promise<SandboxModel>;
     writeFile(id: string, path: string, bytes: Uint8Array, options: CallOptions & { createDirs: false }): Promise<{ success: boolean }>;
     startExecSession(id: string, input: { command: string; arguments: string[];
@@ -169,14 +168,27 @@ export function createAzureSandboxSdkTransport(options: {
       await call(signal, () => control.assertCreatePolicy(input, diskImage, signal));
       // Policy rejection above is definitive non-dispatch; do not mark native
       // creation ambiguous until the actual request boundary.
+      // Reserve time for provider startup. Reject after read-back if Azure's
+      // creation-relative deadline nevertheless exceeds the requested bound.
+      const deleteIntervalSeconds = Math.floor((input.deadlineAt - now()) / 1000) - 30;
+      if (!Number.isSafeInteger(deleteIntervalSeconds) || deleteIntervalSeconds < 60 || deleteIntervalSeconds > 1800 ||
+          !Number.isSafeInteger(input.idleSeconds) || input.idleSeconds < 1 || input.idleSeconds > deleteIntervalSeconds) {
+        throw new Error('Native sandbox lifecycle unavailable.');
+      }
       await beforeDispatch();
       // The ID returned by native create is recorded by the outer allocation
       // fence before polling Running. Never repeat create to obtain the ID.
       signal.throwIfAborted();
       const sandbox = await client.sandboxes.create({
-        sourcesRef: { diskImage: { name: diskImage, isPublic: false } },
+        sourcesRef: { diskImage: { id: diskImage, isPublic: false } },
         resources: { cpu: input.cpuMillicores + 'm', memory: input.memoryMiB + 'Mi' },
         labels: { 'mkety-job': input.jobId },
+        lifecycle: { autoSuspend: { enabled: true, interval: input.idleSeconds, mode: 'None' },
+          autoDelete: { enabled: true, trigger: 'AfterCreation', deleteIntervalSeconds } },
+        egressPolicy: { http: { defaultAction: 'Deny', hostRules: [], rules: [], trafficInspection: 'Full' },
+          transportRules: { defaultAction: 'Deny', rules: [] }, enforcementMode: 'Enforced', trafficInspection: 'Full' },
+        ports: [], connections: [], gatewayConnections: [], credentialRefs: [], volumes: [],
+        contentPackageDownloads: [], identitySettings: [],
       }, { abortSignal: signal });
       assertId(sandbox.id);
       return { nativeId: sandbox.id };

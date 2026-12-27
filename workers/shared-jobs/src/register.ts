@@ -10,15 +10,17 @@ import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consume
 import type { WorkspaceSandboxRecoveryProvider } from '@/shared/sandbox/workspace-recovery';
 
 import { startSharedJobFunctions } from './start';
+import { configuredWorkspaceSandboxRuntime } from './workspace-sandbox-runtime';
 
 /** Deployment composition accepts only reviewed server-side dependencies.
- * The default entrypoint supplies none and cannot enable native execution.
+ * Default native startup requires separate accepted configuration and scoped identities.
  */
 export function registerConfiguredSharedJobs(workspace?: {
   dependencies?: WorkspaceSandboxTaskWorkerDependencies;
   recoveryProviders: readonly WorkspaceSandboxRecoveryProvider[];
 }) {
   if (process.env.MKETY_SHARED_JOB_FUNCTIONS_ENABLED !== 'true') return;
+  workspace ??= configuredWorkspaceSandboxRuntime(db);
   if (workspace?.dependencies && !workspace.recoveryProviders.some((provider) =>
     provider === workspace.dependencies?.adapter)) throw new Error('Workspace sandbox recovery adapter missing.');
   const handlers=new Map<string,JobHandlerRegistration>();

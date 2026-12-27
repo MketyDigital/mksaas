@@ -51,13 +51,27 @@ describe('Azure sandbox SDK-facing structural boundary', () => {
     expect(fence.mock.invocationCallOrder[1]).toBeLessThan(sandboxes.create.mock.invocationCallOrder[0]);
   });
 
+  it('rejects an exhausted native lifecycle before committing the dispatch fence', async () => {
+    const { transport, sandboxes, input, signal } = fixture();
+    const fence = jest.fn();
+    await expect(transport.create({ ...input, deadlineAt: 20_000 }, signal, fence)).rejects.toThrow('lifecycle');
+    expect(fence).not.toHaveBeenCalled();
+    expect(sandboxes.create).not.toHaveBeenCalled();
+  });
+
   it('uses exact private image and fixed restore/execute commands, with bounded Unicode logs', async () => {
     const { transport, sandboxes, input, signal, exit } = fixture();
     const fence = jest.fn().mockResolvedValue(undefined);
     await expect(transport.create(input, signal, fence)).resolves.toEqual({ nativeId: 'native-a' });
     expect(sandboxes.create).toHaveBeenCalledWith({
-      sourcesRef: { diskImage: { name: 'reviewed-image', isPublic: false } },
+      sourcesRef: { diskImage: { id: 'reviewed-image', isPublic: false } },
       resources: { cpu: '1000m', memory: '2048Mi' }, labels: { 'mkety-job': 'job-a' },
+      lifecycle: { autoSuspend: { enabled: true, interval: 120, mode: 'None' },
+        autoDelete: { enabled: true, trigger: 'AfterCreation', deleteIntervalSeconds: 570 } },
+      egressPolicy: { http: { defaultAction: 'Deny', hostRules: [], rules: [], trafficInspection: 'Full' },
+        transportRules: { defaultAction: 'Deny', rules: [] }, enforcementMode: 'Enforced', trafficInspection: 'Full' },
+      ports: [], connections: [], gatewayConnections: [], credentialRefs: [], volumes: [],
+      contentPackageDownloads: [], identitySettings: [],
     }, { abortSignal: signal });
     await expect(transport.execute('native-a', 'build', 10, signal)).rejects.toThrow('unavailable');
     await transport.inspectIsolation('native-a', signal);
