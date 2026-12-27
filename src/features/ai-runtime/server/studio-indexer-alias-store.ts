@@ -46,6 +46,8 @@ export function createStudioIndexerAliasStore(input: {
   database: Database;
   storage: z.infer<typeof storageConfig>;
   authorizeCurrentScope(scope: { tenantId: string; projectId: string; contractId: string }, signal: AbortSignal): Promise<void>;
+  /** Reservation-only authority for the authenticated app; no Azure credentials. */
+  reservationCapacityBytes?: bigint;
   writer?: {
     capacityBytes: bigint;
     getStorageToken(signal: AbortSignal): Promise<string>;
@@ -58,6 +60,7 @@ export function createStudioIndexerAliasStore(input: {
   const table = studioIndexerAliases;
   const rights = createStudioArtifactRightsService(database);
   const { writer } = input;
+  if (writer && input.reservationCapacityBytes !== undefined && input.reservationCapacityBytes !== writer.capacityBytes) throw unavailable();
   const contracts = productContracts;
   const sessions = studioLargeUploadSessions;
   const artifacts = privateArtifactRevisions;
@@ -121,8 +124,8 @@ export function createStudioIndexerAliasStore(input: {
   }
   const store = {
     async reserve(raw: unknown, signal: AbortSignal) {
-      if (!writer) throw unavailable();
-      const { capacityBytes } = writer;
+      const capacityBytes = input.reservationCapacityBytes ?? writer?.capacityBytes;
+      if (typeof capacityBytes !== 'bigint' || capacityBytes < 1n || capacityBytes > 1_000_000_000_000n) throw unavailable();
       const source = aliasSource.parse(raw);
       await authorizeScope(source, signal);
       return database.transaction(async (tx) => {

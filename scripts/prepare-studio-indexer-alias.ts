@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { executeStudioIndexerAlias, studioIndexerAliasExecutionTarget } from '@/features/ai-runtime/server/studio-indexer-alias-executor';
+import { executeNextStudioIndexerAlias, executeStudioIndexerAlias, studioIndexerAliasExecutionTarget, studioIndexerAliasQueueTarget } from '@/features/ai-runtime/server/studio-indexer-alias-executor';
 import { configuredStudioIndexerAliasStorage } from '@/features/ai-runtime/server/studio-indexer-alias-store';
 import { withRequestDatabase } from '@/shared/db/request';
 import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
@@ -12,8 +12,9 @@ async function main() {
   if (process.env.MKETY_STUDIO_INDEXER_ALIAS_EXECUTOR_ENABLED !== 'true' ||
       !studioManagedAnalysisEnabled() || !process.env.DATABASE_URL) throw new Error('Executor disabled.');
   const raw = process.env.MKETY_STUDIO_INDEXER_ALIAS_TARGET;
-  if (!raw || raw.length > 2048) throw new Error('Target unavailable.');
-  const target = studioIndexerAliasExecutionTarget.parse(JSON.parse(raw));
+  const queued = process.env.MKETY_STUDIO_INDEXER_ALIAS_QUEUE_TARGET;
+  if (Boolean(raw) === Boolean(queued) || (raw ?? queued ?? '').length > 2048) throw new Error('Target unavailable.');
+  const target = queued ? studioIndexerAliasQueueTarget.parse(JSON.parse(queued)) : studioIndexerAliasExecutionTarget.parse(JSON.parse(raw!));
   const storage = configuredStudioIndexerAliasStorage();
   if (!storage || storage.container === process.env.MKETY_STUDIO_STAGING_CONTAINER) throw new Error('Storage unavailable.');
   const aliasId = z.uuid().parse(process.env.MKETY_STUDIO_INDEXER_ALIAS_CLIENT_ID);
@@ -26,9 +27,11 @@ async function main() {
     getCanonicalReadToken: createAzureStorageTokenSource('MKETY_STUDIO_INDEXER_CANONICAL_READ', fetch, true),
   };
   const signal = AbortSignal.timeout(15 * 60_000);
-  const result = await withRequestDatabase(database => executeStudioIndexerAlias({ database, target, storage, writer, signal }));
+  const result = await withRequestDatabase(database => queued
+    ? executeNextStudioIndexerAlias({ database, target, storage, writer, signal })
+    : executeStudioIndexerAlias({ database, target, storage, writer, signal }));
   console.log(JSON.stringify({ state: result.state }));
-  if (result.state !== 'ready') process.exitCode = 2;
+  if (result.state !== 'ready' && result.state !== 'idle') process.exitCode = 2;
 }
 
 main().catch(() => {

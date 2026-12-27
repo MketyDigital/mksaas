@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 
+import { createStudioWorkAuthorizer } from '@/features/product-contracts/server/studio-work-authorization';
 import { productTerms } from '@/features/product-contracts/server/terms';
 import type { Database } from '@/shared/db';
 import { productContracts as contracts, productEngagements as engagements } from '@/shared/db/schema';
@@ -96,7 +97,9 @@ export async function createStudioMeteredAnalysis(database: Database, request: N
     return active;
   }
   const storage = configuredStudioIndexerAliasStorage();
+  const reserveAliases = process.env.MKETY_STUDIO_INDEXER_ALIAS_RESERVATIONS_ENABLED === 'true' && policy.aliasCapacityBytes !== undefined;
   const aliases = storage && createStudioIndexerAliasStore({ database, storage,
+    reservationCapacityBytes: reserveAliases ? BigInt(policy.aliasCapacityBytes!) : undefined,
     async authorizeCurrentScope(scope, signal) {
       signal.throwIfAborted();
       if (!await current(scope)) throw new Error('Studio analysis tariff unavailable.');
@@ -104,7 +107,22 @@ export async function createStudioMeteredAnalysis(database: Database, request: N
   });
   return createStudioVideoAnalysisRuntime({ database, request, indexerConfig: policy.indexer,
     managedSource: storage && aliases ? { storage: { account: storage.account, container: storage.container },
-      inspect: aliases.inspectApproved } : undefined,
+      async inspect(source, signal) {
+        // The analysis source runtime already checked the authenticated seat and exact media rights.
+        // Only reserve after the read-only lookup establishes that this exact source is missing.
+        const state = await aliases.inspectApproved(source, signal);
+        if (state.state !== 'unavailable' || !reserveAliases) return state;
+        const authorizer = createStudioWorkAuthorizer({ database, request });
+        const [agreement] = await database.select({ engagementId: contracts.engagementId, terms: contracts.terms }).from(contracts)
+          .where(eq(contracts.id, source.contractId)).limit(1);
+        if (!agreement || !await current(source)) throw new Error('Studio analysis tariff unavailable.');
+        await authorizer({ contract: { productKey: 'studio', tenantId: source.tenantId, engagementId: agreement.engagementId },
+          contractId: source.contractId, scope: { product: 'studio', tenantId: source.tenantId, projectId: source.projectId },
+          capability: 'video-analysis', rateVersion: productTerms.parse(agreement.terms).rateVersion, artifactIds: [source.artifactId] });
+        signal.throwIfAborted();
+        await aliases.reserveApproved(source, signal);
+        return aliases.inspectApproved(source, signal);
+      } } : undefined,
     async admitProbe(plan, signal) {
       signal.throwIfAborted();
       if (!await current(plan)) throw new Error('Studio analysis tariff unavailable.');

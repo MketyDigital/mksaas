@@ -110,12 +110,15 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
     delete process.env[flags[0]!];
     await expect(store.reserve(current, signal)).rejects.toThrow('unavailable');
     process.env[flags[0]!] = 'true';
-    const reservation = await store.reserveApproved(approved, signal);
+    const admission = createStudioIndexerAliasStore({ ...config, reservationCapacityBytes: BigInt(byteLength) * 2n });
+    const reservation = await admission.reserveApproved(approved, signal);
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(admission.prepare(current, signal)).rejects.toThrow('unavailable');
     expect(reservation.source).toEqual(current);
     const id = reservation.id;
     expect(await store.reserve(current, signal)).toBe(id);
     await expect(reader.reserveApproved(approved, signal)).rejects.toThrow('unavailable');
-    const contenders = await Promise.allSettled([store.reserve(other, signal), store.reserve(extra, signal)]);
+    const contenders = await Promise.allSettled([admission.reserve(other, signal), admission.reserve(extra, signal)]);
     expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     const winner = contenders[0]!.status === 'fulfilled' ? other : extra;
     const { uploadSessionId: _winnerSession, manifestSha256: _winnerManifest, ...approvedWinner } = winner;

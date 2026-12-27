@@ -18,7 +18,8 @@ const prices = { minorPerUnit: rate, providerUsdMicrosPerUnit: rate };
 export const studioMediaPolicySchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('cpu-render'), maxSeconds: z.number().int().min(1).max(600), ...prices }),
   z.strictObject({ kind: z.literal('video-index'), maxSourceMs: z.number().int().min(1000).max(1_800_000),
-    indexer: studioIndexerConfigSchema, ...prices }),
+    indexer: studioIndexerConfigSchema,
+    aliasCapacityBytes: z.string().regex(/^[1-9][0-9]{0,12}$/).refine(value => BigInt(value) <= 1_000_000_000_000n).optional(), ...prices }),
 ]);
 const approvalSchema = z.strictObject({ contractId: id, projectId: id, rateVersion: version, evidenceRef: ref, policy: studioMediaPolicySchema });
 const evidenceSchema = z.strictObject({ contractId: id, indexKey: z.string().regex(/^[a-f0-9]{64}$/),
