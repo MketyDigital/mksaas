@@ -25,8 +25,11 @@ test('CPU probe and render result queries isolate agreements sharing a tenant an
       CREATE TABLE saas_template.product_contracts (id uuid PRIMARY KEY);
       INSERT INTO saas_template.projects VALUES ('${projectId}', '${tenantId}');
       INSERT INTO saas_template.product_contracts VALUES ('${contractId}'), ('${otherContractId}');`);
-    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0082_studio_cpu_probe_plans', '0083_studio_cpu_render_plans']) {
-      await pg.exec(readFileSync('src/shared/db/migrations/' + file + '.sql', 'utf8'));
+    for (const file of ['0052_shared_job_delivery', '0053_shared_job_inputs', '0082_studio_cpu_probe_plans', '0083_studio_cpu_render_plans', '0097_studio_export_lifecycle']) {
+      const migration = readFileSync('src/shared/db/migrations/' + file + '.sql', 'utf8');
+      // This focused fixture has no artifact table. Apply the current render
+      // schema addition; the full migration has its own baseline verification.
+      await pg.exec(file.startsWith('0097') ? migration.split('--> statement-breakpoint')[0] : migration);
     }
     const database = drizzle(pg) as unknown as Database;
     const probe = await prepareStudioCpuProbePlan({ ...scope, source: { ...source,

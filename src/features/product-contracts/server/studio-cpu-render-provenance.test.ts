@@ -24,9 +24,12 @@ test('requires settled render provenance and current source rights before approv
   const fixture = await enterprisePostgres([productEngagements, productContracts, productContractUsage, privateArtifactRevisions, sharedJobs]);
   try {
     const { database } = fixture;
-    for (const migration of ['0059_studio_artifact_rights', '0060_studio_lineage_and_recovery', '0083_studio_cpu_render_plans']) {
+    for (const migration of ['0059_studio_artifact_rights', '0060_studio_lineage_and_recovery', '0083_studio_cpu_render_plans', '0097_studio_export_lifecycle']) {
       const sql = readFileSync('src/shared/db/migrations/' + migration + '.sql', 'utf8');
-      await fixture.client.exec(migration.startsWith('0060') ? sql.split('--> statement-breakpoint')[0] : sql);
+      // The fixture uses the current artifact table definition; apply only
+      // the render-plan addition, not the unrelated artifact constraint DDL.
+      await fixture.client.exec(migration.startsWith('0060') || migration.startsWith('0097')
+        ? sql.split('--> statement-breakpoint')[0] : sql);
     }
     const tenantId = crypto.randomUUID(), projectId = crypto.randomUUID();
     const now = new Date('2026-12-26T12:00:00Z');
