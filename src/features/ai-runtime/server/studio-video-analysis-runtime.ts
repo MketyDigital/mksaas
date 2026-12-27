@@ -36,9 +36,9 @@ export function createStudioVideoAnalysisRuntime(input: {
   fetcher?: typeof fetch;
   managedSource?: {
     storage: StudioIndexerBlobSource['storage'];
-    // Read only a durable proof bound to this exact contract, terms, rights and revision.
-    resolve(input: StudioAnalysisSource & Pick<VideoIndexScope, 'tenantId' | 'projectId' | 'contractId'>,
-      signal: AbortSignal): Promise<StudioIndexerBlobSource | null>;
+    inspect(input: StudioAnalysisSource & Pick<VideoIndexScope, 'tenantId' | 'projectId' | 'contractId'>,
+      signal: AbortSignal): Promise<{ state: 'ready'; proof: StudioIndexerBlobSource } |
+        { state: 'pending' | 'reconciliation-required' | 'unavailable' }>;
   };
 }) {
   const enabled = () => process.env.MKETY_STUDIO_VIDEO_ANALYSIS_ENABLED === 'true' &&
@@ -70,25 +70,30 @@ export function createStudioVideoAnalysisRuntime(input: {
     signal.throwIfAborted();
     return { engagementId: row.engagementId, rateVersion, grant, termsSha256: row.contract.termsSha256 };
   }
-  async function readManagedSource(scope: Pick<VideoIndexScope, 'tenantId' | 'projectId' | 'contractId'>,
+  async function inspectManagedSource(scope: Pick<VideoIndexScope, 'tenantId' | 'projectId' | 'contractId'>,
     source: StudioAnalysisSource, signal: AbortSignal) {
     const managed = input.managedSource;
     if (!managed || !studioManagedAnalysisEnabled() || source.contentType !== 'video/mp4') {
       throw new Error('Managed Studio analysis unavailable.');
     }
-    const proof = await managed.resolve({ ...source, tenantId: scope.tenantId, projectId: scope.projectId,
+    const result = await managed.inspect({ ...source, tenantId: scope.tenantId, projectId: scope.projectId,
       contractId: scope.contractId }, signal);
     signal.throwIfAborted();
-    if (!proof || proof.byteLength !== source.byteLength) throw new Error('Managed Studio analysis unavailable.');
+    if (result.state === 'unavailable') throw new Error('Managed Studio analysis unavailable.');
+    if (result.state !== 'ready') return result;
+    const { proof } = result;
+    if (proof.byteLength !== source.byteLength) throw new Error('Managed Studio analysis unavailable.');
     managedVideoUrl(managed.storage, proof, { ...scope, product: 'studio', artifactId: source.artifactId,
       revisionId: source.revisionId, sourceSha256: source.sha256, preset: 'standard-video' });
-    return proof;
+    return result;
   }
   async function readAuthorizedManagedSource(scope: VideoIndexScope, approval: Awaited<ReturnType<typeof authorize>>,
     signal: AbortSignal) {
     const { grant, termsSha256 } = approval;
     const source = studioAnalysisSourceSchema.parse({ ...grant, termsSha256 });
-    const proof = await readManagedSource(scope, source, signal);
+    const result = await inspectManagedSource(scope, source, signal);
+    if (result.state !== 'ready') throw new Error('Managed Studio analysis unavailable.');
+    const { proof } = result;
     const current = await authorize(scope, signal);
     if (current.termsSha256 !== termsSha256 || current.grant.byteLength !== proof.byteLength) {
       throw new Error('Studio analysis source changed.');
@@ -158,7 +163,9 @@ export function createStudioVideoAnalysisRuntime(input: {
   const service = createStudioVideoAnalysisService({
     resolveSource: createStudioAnalysisSourceRuntime({ database, request, admitProbe: input.admitProbe,
       requireManagedSource: input.managedSource ? async (scope, source, signal) => {
-        await readManagedSource(scope, source, signal);
+        const result = await inspectManagedSource(scope, source, signal);
+        if (result.state === 'ready') return undefined;
+        return result.state === 'pending' ? 'pending' : 'failed';
       } : undefined,
     }),
     async advance(scope, signal) {

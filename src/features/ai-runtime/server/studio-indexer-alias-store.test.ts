@@ -62,6 +62,7 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
     const current = await source();
     const other = await source();
     const extra = await source();
+    let committedAttempt: string | null = null;
     const fetcher = jest.fn(async (url: URL, init: RequestInit) => {
       if (!url.pathname.includes(current.artifactId)) throw new Error('Unknown supplier outcome.');
       const headers = { 'x-ms-version-id': versionId, 'content-type': contentType, 'content-length': String(byteLength) };
@@ -80,7 +81,10 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
         if (blockId) {
           expect(Buffer.from(blockId, 'base64').toString()).toMatch(new RegExp(`^${row!.attemptId}:\\d{4}$`));
         } else {
-          expect(new Headers(init.headers).get('if-none-match')).toBe('*');
+          const requestHeaders = new Headers(init.headers);
+          expect(requestHeaders.get('if-none-match')).toBe('*');
+          committedAttempt = requestHeaders.get('x-ms-meta-mketyattempt');
+          expect(committedAttempt).toBe(row?.attemptId);
         }
         return new Response(null, { status: 201, headers });
       }
@@ -90,7 +94,7 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
         const chunk = chunks[index++];
         if (chunk) controller.enqueue(chunk);
         else controller.close();
-      } }), { headers });
+      } }), { headers: { ...headers, 'x-ms-meta-mketyattempt': committedAttempt ?? '' } });
     });
     const config = { database, storage: { account: 'fixture', container: 'alias-media', canonicalContainer: 'canonical-media' },
       authorizeCurrentScope: async () => {} };
@@ -111,6 +115,8 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
     const contenders = await Promise.allSettled([store.reserve(other, signal), store.reserve(extra, signal)]);
     expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     const winner = contenders[0]!.status === 'fulfilled' ? other : extra;
+    const { uploadSessionId: _winnerSession, manifestSha256: _winnerManifest, ...approvedWinner } = winner;
+    expect(await reader.inspectApproved(approvedWinner, signal)).toEqual({ state: 'pending' });
     const loser = winner === other ? extra : other;
     expect(await store.resolve(current, signal)).toBeNull();
     const preparations = await Promise.all([store.prepare(current, signal), store.prepare(current, signal)]);
@@ -128,6 +134,7 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
     expect(await store.prepare(winner, signal)).toEqual({ state: 'pending' });
     await database.update(studioIndexerAliases).set({ leaseExpiresAt: new Date(0) }).where(eq(studioIndexerAliases.artifactId, winner.artifactId));
     expect(await store.prepare(winner, signal)).toEqual({ state: 'reconciliation-required' });
+    expect(await reader.inspectApproved(approvedWinner, signal)).toEqual({ state: 'reconciliation-required' });
     await expect(store.reserve(loser, signal)).rejects.toThrow('unavailable');
     expect(fetcher).toHaveBeenCalledTimes(chunks.length + 5);
   } finally {

@@ -75,20 +75,32 @@ test('discards verified bytes if the lease or rights expire before proof can be 
   await expect(verify()).rejects.toThrow('Lease lost.');
 });
 
-function preparation(existing = false) {
+function preparation(options: { existing?: 'current' | 'foreign'; loseReceipt?: boolean; recover?: boolean;
+  readbackAttemptChanged?: boolean } = {}) {
   const attemptId = crypto.randomUUID();
-  const { input, fetcher: verifyFetch } = fixture();
+  const aliasHeaders = { 'x-ms-version-id': versionId, 'x-ms-meta-mketyattempt': attemptId };
+  const { input, fetcher: verifyFetch } = fixture({ 'x-ms-meta-mketyattempt':
+    options.readbackAttemptChanged ? crypto.randomUUID() : attemptId });
+  let committed = false;
   const canonicalVersion = versionId.replace('1234567', '1234566');
   const reply = (status: number, headers: Record<string, string>) => ({ status, headers: new Map(Object.entries(headers)) });
   const fetcher = jest.fn(async (url: URL, init: RequestInit) => {
     if (init.method === 'GET') return verifyFetch(url, init);
-    if (init.method === 'HEAD' && url.pathname.endsWith('.mp4')) return existing
-      ? reply(200, { 'x-ms-version-id': versionId })
-      : reply(404, { 'x-ms-error-code': 'BlobNotFound' });
+    if (init.method === 'HEAD' && url.pathname.endsWith('.mp4')) {
+      if (options.existing === 'foreign') return reply(200, { ...aliasHeaders, 'x-ms-meta-mketyattempt': crypto.randomUUID() });
+      return options.existing === 'current' || (committed && options.recover)
+        ? reply(200, aliasHeaders) : reply(404, { 'x-ms-error-code': 'BlobNotFound' });
+    }
     if (init.method === 'HEAD' && url.pathname.startsWith('/canonical-media/')) return reply(200, {
       'x-ms-version-id': canonicalVersion, 'content-type': 'video/mp4', 'content-length': String(bytes.length),
     });
-    if (init.method === 'PUT') return reply(201, { 'x-ms-version-id': versionId });
+    if (init.method === 'PUT') {
+      if (url.searchParams.get('comp') === 'blocklist') {
+        committed = true;
+        if (options.loseReceipt) throw new TypeError('Connection closed before response.');
+      }
+      return reply(201, aliasHeaders);
+    }
     throw new Error('Unexpected storage request.');
   });
   const getCanonicalReadToken = jest.fn(async () => 'canonical-read');
@@ -113,24 +125,49 @@ test('copies the pinned canonical range to a separate alias and verifies the con
     'x-ms-source-range': `bytes=0-${bytes.length - 1}`,
   });
   expect(commit?.[0].searchParams.get('comp')).toBe('blocklist');
-  expect(commit?.[1].headers).toMatchObject({ 'If-None-Match': '*', 'x-ms-blob-content-type': 'video/mp4' });
+  expect(commit?.[1].headers).toMatchObject({ 'If-None-Match': '*', 'x-ms-blob-content-type': 'video/mp4',
+    'x-ms-meta-mketyattempt': attemptId });
   expect(commit?.[1].body).toContain(`<Uncommitted>${stage?.[0].searchParams.get('blockid')}</Uncommitted>`);
   expect(verify?.[0].searchParams.get('versionid')).toBe(versionId);
 });
 
 test('reconciles an existing alias by reading and verifying its pinned version without writing', async () => {
-  const { run, fetcher, getCanonicalReadToken } = preparation(true);
+  const { run, fetcher, getCanonicalReadToken } = preparation({ existing: 'current' });
   await expect(run()).resolves.toMatchObject({ versionId });
   expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(['HEAD', 'GET']);
   expect(getCanonicalReadToken).not.toHaveBeenCalled();
 });
 
+test('reconciles a lost commit receipt from positive attempt evidence without replaying writes', async () => {
+  const { run, fetcher } = preparation({ loseReceipt: true, recover: true });
+  await expect(run()).resolves.toMatchObject({ versionId });
+  expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(['HEAD', 'HEAD', 'PUT', 'PUT', 'HEAD', 'GET']);
+});
+
+test('does not replay an ambiguous commit when the alias is not observable', async () => {
+  const { run, fetcher } = preparation({ loseReceipt: true });
+  await expect(run()).rejects.toThrow('unavailable');
+  expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(['HEAD', 'HEAD', 'PUT', 'PUT', 'HEAD']);
+});
+
+test('rejects a preexisting alias owned by another attempt without writing', async () => {
+  const { run, fetcher } = preparation({ existing: 'foreign' });
+  await expect(run()).rejects.toThrow('unavailable');
+  expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(['HEAD']);
+});
+
+test('rejects an alias if its pinned version does not confirm the observed attempt', async () => {
+  const { run, fetcher } = preparation({ existing: 'current', readbackAttemptChanged: true });
+  await expect(run()).rejects.toThrow('unavailable');
+  expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(['HEAD', 'GET']);
+});
+
 test('does not commit staged blocks after the preparation lease is lost', async () => {
   const { run, fetcher, input } = preparation();
   input.authorizeCurrentLeaseAndSource.mockImplementation(async () => {
-    if (fetcher.mock.calls.length === 3) throw new Error('Lease lost.');
+    if (fetcher.mock.calls.length === 3) throw new TypeError('Lease check failed.');
   });
-  await expect(run()).rejects.toThrow('Lease lost.');
+  await expect(run()).rejects.toThrow('Lease check failed.');
   expect(fetcher.mock.calls.map(([url]) => url.searchParams.get('comp'))).toEqual([null, null, 'block']);
 });
 

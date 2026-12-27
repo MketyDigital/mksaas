@@ -195,16 +195,28 @@ export function createStudioIndexerAliasStore(input: {
       return row?.versionId ? proof(source, row.versionId) : null;
     },
   };
+  async function inspectApproved(raw: unknown, signal: AbortSignal) {
+    const source = approvedSource.parse(raw);
+    await authorizeScope(source, signal);
+    const session = await promotedSession(source, database);
+    if (!session) return { state: 'unavailable' as const };
+    const promoted = { ...source, uploadSessionId: session.uploadSessionId, manifestSha256: session.manifestSha256 };
+    await authorize(promoted, database, signal);
+    const [row] = await database.select({ versionId: table.versionId, verifiedAt: table.verifiedAt,
+      expired: sql<boolean | null>`${table.leaseExpiresAt} <= ${clock}`,
+    }).from(table).where(exact(promoted));
+    signal.throwIfAborted();
+    if (!row) return { state: 'unavailable' as const };
+    if (row.verifiedAt && row.versionId) return { state: 'ready' as const, proof: proof(promoted, row.versionId) };
+    return { state: row.expired ? 'reconciliation-required' as const : 'pending' as const };
+  }
   return {
     reserve: store.reserve,
     resolve: store.resolve,
+    inspectApproved,
     async resolveApproved(raw: unknown, signal: AbortSignal) {
-      const source = approvedSource.parse(raw);
-      await authorizeScope(source, signal);
-      const session = await promotedSession(source, database);
-      if (!session) return null;
-      return store.resolve({ ...source, uploadSessionId: session.uploadSessionId,
-        manifestSha256: session.manifestSha256 }, signal);
+      const result = await inspectApproved(raw, signal);
+      return result.state === 'ready' ? result.proof : null;
     },
     async prepare(raw: unknown, signal: AbortSignal) {
       if (!writer) throw unavailable();

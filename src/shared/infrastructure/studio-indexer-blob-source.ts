@@ -60,10 +60,12 @@ function sourceEvidence(input: BlobInput) {
 /** Run under a bounded worker lease, never in the provider-submit request. */
 export async function verifyStudioIndexerBlobSource(config: BlobConfig, input: BlobInput & {
   versionId: string;
+  attemptId?: string;
 }, signal: AbortSignal): Promise<StudioIndexerBlobSource> {
   const { artifact, manifest } = sourceEvidence(input);
   const storage = { ...config.storage };
   const versionId = input.versionId;
+  const attempt = input.attemptId === undefined ? undefined : z.uuid().parse(input.attemptId);
   const url = studioIndexerBlobUrl(storage, artifact.revision, versionId);
   signal.throwIfAborted();
   const token = await config.getStorageToken(signal);
@@ -78,6 +80,7 @@ export async function verifyStudioIndexerBlobSource(config: BlobConfig, input: B
     },
   });
   if (response.status !== 200 || !response.body || response.headers.get('x-ms-version-id') !== versionId ||
+      (attempt !== undefined && response.headers.get('x-ms-meta-mketyattempt') !== attempt) ||
       response.headers.get('content-length') !== String(artifact.byteLength) ||
       response.headers.get('content-type') !== 'video/mp4' || response.headers.has('content-range') ||
       response.headers.has('content-encoding')) {
@@ -117,21 +120,34 @@ export async function prepareStudioIndexerBlobSource(config: BlobConfig & {
   }
   const verify = (versionId: string | null) => verifyStudioIndexerBlobSource({
     storage, fetcher, getStorageToken: () => tokenFor(false),
-  }, { ...proofInput, versionId: requireVersion(versionId) }, signal);
+  }, { ...proofInput, attemptId: attempt, versionId: requireVersion(versionId) }, signal);
 
-  async function request(url: URL, method: 'HEAD' | 'PUT', canonicalRead: boolean, headers: Record<string, string> = {}, body?: string) {
+  async function authorizeRequest(method: 'HEAD' | 'PUT', canonicalRead: boolean, headers: Record<string, string> = {}, body?: string): Promise<RequestInit> {
     signal.throwIfAborted();
     const token = await tokenFor(canonicalRead);
     signal.throwIfAborted();
     await input.authorizeCurrentLeaseAndSource(signal);
     signal.throwIfAborted();
-    return fetcher(url, { method, body, signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
-      headers: { Authorization: `Bearer ${token}`, 'x-ms-version': '2023-11-03', 'x-ms-date': new Date().toUTCString(), ...headers } });
+    return { method, body, signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
+      headers: { Authorization: `Bearer ${token}`, 'x-ms-version': '2023-11-03', 'x-ms-date': new Date().toUTCString(), ...headers } };
   }
 
-  const existing = await request(alias, 'HEAD', false);
-  await existing.body?.cancel().catch(() => {});
-  if (existing.status === 200) return verify(existing.headers.get('x-ms-version-id'));
+  async function request(url: URL, method: 'HEAD' | 'PUT', canonicalRead: boolean, headers?: Record<string, string>) {
+    return fetcher(url, await authorizeRequest(method, canonicalRead, headers));
+  }
+
+  async function observeAlias() {
+    const response = await request(alias, 'HEAD', false);
+    await response.body?.cancel().catch(() => {});
+    return response;
+  }
+  function verifyAttempt(response: Response) {
+    if (response.status !== 200 || response.headers.get('x-ms-meta-mketyattempt') !== attempt) throw unavailable();
+    return verify(response.headers.get('x-ms-version-id'));
+  }
+
+  const existing = await observeAlias();
+  if (existing.status === 200) return verifyAttempt(existing);
   if (existing.status !== 404 || existing.headers.get('x-ms-error-code') !== 'BlobNotFound') throw unavailable();
 
   const source = await request(new URL(canonical), 'HEAD', true);
@@ -159,10 +175,23 @@ export async function prepareStudioIndexerBlobSource(config: BlobConfig & {
   }
   const target = new URL(alias);
   target.searchParams.set('comp', 'blocklist');
-  const committed = await request(target, 'PUT', false, {
+  const commitRequest = await authorizeRequest('PUT', false, {
     'Content-Type': 'application/xml', 'x-ms-blob-content-type': 'video/mp4', 'If-None-Match': '*',
+    'x-ms-meta-mketyattempt': attempt,
   }, `<BlockList>${blocks.map(id => `<Uncommitted>${id}</Uncommitted>`).join('')}</BlockList>`);
-  await committed.body?.cancel().catch(() => {});
-  if (committed.status !== 201) throw unavailable();
-  return verify(committed.headers.get('x-ms-version-id'));
+  signal.throwIfAborted();
+  let committed: Response | undefined;
+  try {
+    committed = await fetcher(target, commitRequest);
+  } catch (error) {
+    // Fetch transport errors can lose the receipt after Azure committed the blocks.
+    if (!(error instanceof TypeError)) throw error;
+    signal.throwIfAborted();
+  }
+  await committed?.body?.cancel().catch(() => {});
+  const versionId = committed?.headers.get('x-ms-version-id');
+  if (committed?.status === 201 && versionId) return verify(versionId);
+  if (!committed || committed.status === 201 || committed.status === 409 ||
+      committed.status === 412 || committed.status >= 500) return verifyAttempt(await observeAlias());
+  throw unavailable();
 }

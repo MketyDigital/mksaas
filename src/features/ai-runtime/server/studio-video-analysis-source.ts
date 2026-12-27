@@ -29,7 +29,7 @@ const probeResultSchema = z.discriminatedUnion('state', [
 
 type Request = z.infer<typeof requestSchema>;
 type Source = z.infer<typeof studioAnalysisSourceSchema>;
-export type StudioVideoAnalysisSourceResult = VideoIndexScope | { state: 'pending' | 'failed'; jobId: string };
+export type StudioVideoAnalysisSourceResult = VideoIndexScope | { state: 'pending' | 'failed'; jobId?: string };
 
 /** Compose server-approved artifact rights with the durable isolated FFprobe
  * result. No duration, preset, revision, digest, or rights decision comes from
@@ -39,7 +39,7 @@ export type StudioVideoAnalysisSourceResult = VideoIndexScope | { state: 'pendin
 export function createStudioVideoAnalysisSourceResolver(dependencies: {
   authorize(input: Request, signal: AbortSignal): Promise<void>;
   resolveApprovedSource(input: Request, signal: AbortSignal): Promise<unknown | null>;
-  requireManagedSource?(input: Request, source: Source, signal: AbortSignal): Promise<void>;
+  requireManagedSource?(input: Request, source: Source, signal: AbortSignal): Promise<void | 'pending' | 'failed'>;
   ensureCpuProbe(source: Source, signal: AbortSignal): Promise<{ jobId: string }>;
   readCpuProbeResult(jobId: string, input: Request, signal: AbortSignal): Promise<unknown>;
   version: string;
@@ -60,8 +60,9 @@ export function createStudioVideoAnalysisSourceResolver(dependencies: {
       if (!studioManagedAnalysisEnabled() || !dependencies.requireManagedSource) {
         throw new Error('Managed Studio analysis unavailable.');
       }
-      await dependencies.requireManagedSource(input, source, signal);
+      const state = await dependencies.requireManagedSource(input, source, signal);
       signal.throwIfAborted();
+      if (state) return { state };
     }
     const probeJob = await dependencies.ensureCpuProbe(source, signal);
     if (!id.safeParse(probeJob.jobId).success) throw new Error('Invalid CPU probe job reference.');

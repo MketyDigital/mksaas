@@ -104,7 +104,7 @@ export async function createStudioMeteredAnalysis(database: Database, request: N
   });
   return createStudioVideoAnalysisRuntime({ database, request, indexerConfig: policy.indexer,
     managedSource: storage && aliases ? { storage: { account: storage.account, container: storage.container },
-      resolve: aliases.resolveApproved } : undefined,
+      inspect: aliases.inspectApproved } : undefined,
     async admitProbe(plan, signal) {
       signal.throwIfAborted();
       if (!await current(plan)) throw new Error('Studio analysis tariff unavailable.');
