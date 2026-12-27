@@ -57,13 +57,14 @@ function verifyAudioProbe(text: string, expectedDuration: number) {
       audio.length !== 1 || !audio[0]?.codec_name?.startsWith('pcm_') ||
       data.streams?.some((stream) => stream.codec_type === 'video')) throw new Error('Audio probe validation failed.');
 }
-function verifyProbe(text: string, expectedDuration: number) {
+function verifyProbe(text: string, expectedDuration: number, requireAudio = false) {
   const data = JSON.parse(text) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; width?: number; height?: number }> };
   const duration = Number(data.format?.duration) * 1000;
   const videos = data.streams?.filter((s) => s.codec_type === 'video') ?? [];
   if (!Number.isFinite(duration) || Math.abs(duration - expectedDuration) > 150 ||
       videos.length !== 1 || !videos[0]?.width || !videos[0].height ||
-      videos[0].width > 3840 || videos[0].height > 2160) throw new Error('Media probe validation failed.');
+      videos[0].width > 3840 || videos[0].height > 2160 ||
+      (requireAudio && data.streams?.filter((stream) => stream.codec_type === 'audio').length !== 1)) throw new Error('Media probe validation failed.');
 }
 
 /** Inspect stored, digest-verified source bytes using a fixed local demuxer.
@@ -134,12 +135,31 @@ export async function executeCpuProcessing(raw: unknown, options: Options) {
       else verifyProbe(probe, source.durationMs);
     }
     for (const source of plan.sources) await options.authorize(source);
-    await run(options.ffmpeg, [...plan.args.slice(0, -1), '-fs', String(plan.maxOutputBytes), plan.output], dir, signal);
+    if (plan.audioMix) {
+      const mix = plan.audioMix;
+      try {
+        await run(options.ffmpeg, [...mix.args, '-fs', String(mix.maxBytes), mix.output], dir, signal);
+        const intermediate = await stat(join(dir, mix.output));
+        if (!intermediate.isFile() || intermediate.size < 1 || intermediate.size >= mix.maxBytes) throw new Error('Invalid intermediate.');
+        const probe = JSON.parse(await run(options.ffprobe, ['-v', 'error', '-protocol_whitelist', 'file',
+          '-f', 'mov', '-show_entries', 'format=duration:stream=codec_type,codec_name', '-of', 'json', mix.output], dir, signal)) as {
+          format?: { duration?: string }; streams?: Array<{ codec_type?: string; codec_name?: string }>;
+        };
+        const duration = Number(probe.format?.duration) * 1000;
+        if (!Number.isFinite(duration) || Math.abs(duration - plan.expectedDurationMs) > 150 ||
+            probe.streams?.length !== 1 || probe.streams[0]?.codec_type !== 'audio' || probe.streams[0]?.codec_name !== 'aac') {
+          throw new Error('Invalid intermediate.');
+        }
+      } catch { throw new Error('Media audio mixing stage failed.'); }
+    }
+    try {
+      await run(options.ffmpeg, [...plan.args.slice(0, -1), '-fs', String(plan.maxOutputBytes), plan.output], dir, signal);
+    } catch { throw new Error('Media output encoding stage failed.'); }
     const path = join(dir, plan.output);
     const metadata = await stat(path);
     if (!metadata.isFile() || metadata.size < 1 || metadata.size >= plan.maxOutputBytes) throw new Error('Media output size failed.');
     if (plan.output === 'output.mp4') {
-      verifyProbe(await run(options.ffprobe, ['-v','error','-protocol_whitelist','file','-show_entries','format=duration:stream=codec_type,width,height','-of','json',plan.output], dir, signal), plan.expectedDurationMs);
+      verifyProbe(await run(options.ffprobe, ['-v','error','-protocol_whitelist','file','-show_entries','format=duration:stream=codec_type,width,height','-of','json',plan.output], dir, signal), plan.expectedDurationMs, Boolean(plan.audioMix));
     }
     const bytes = await readFile(path);
     if (plan.output === 'output.png' && !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw new Error('Invalid thumbnail.');

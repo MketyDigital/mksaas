@@ -38,6 +38,7 @@ export function planCpuProcessing(raw: unknown) {
     '-of', 'json', inputPath(index, item)]);
   const prefix = [...common, ...sources.flatMap((item, index) => input(index, item))];
   let args: string[], output = 'output.mp4', expectedDurationMs = total;
+  let audioMix: { args: string[]; output: string; maxBytes: number } | undefined;
   switch (request.operation) {
     case 'trim':
       if (request.startMs >= request.endMs || request.endMs > request.source.durationMs) throw new Error('Invalid trim interval.');
@@ -70,7 +71,17 @@ export function planCpuProcessing(raw: unknown) {
         ',asetpts=PTS-STARTPTS[b];[a][b]amix=inputs=2:duration=longest:normalize=0,' +
         'alimiter=limit=0.95,apad=whole_dur=' + targetDuration +
         ',atrim=duration=' + targetDuration + ',asetpts=PTS-STARTPTS[out]';
-      args = [...prefix, '-filter_complex_threads', '1', '-filter_complex', filter, '-map', '0:v:0', '-map', '[out]', '-t', seconds(expectedDurationMs), ...encode, output];
+      // Separate audio filtering from video encoding/mux scheduling. The
+      // intermediate is finite, private, size-checked, and shares the job timeout.
+      audioMix = {
+        args: [...common, ...sources.flatMap((item, index) => ['-vn', ...input(index, item)]),
+          '-filter_complex_threads', '1', '-filter_complex', filter, '-map', '[out]', '-t', targetDuration,
+          '-map_metadata', '-1', '-map_chapters', '-1', '-threads', '2', '-c:a', 'aac', '-b:a', '128k'],
+        output: 'mixed-audio.m4a', maxBytes: 32_000_000,
+      };
+      args = [...common, '-an', ...input(0, request.source), '-protocol_whitelist', 'file', '-f', 'mov', '-i', audioMix.output,
+        '-map', '0:v:0', '-map', '1:a:0', '-t', targetDuration,
+        ...encode.map((value, index) => encode[index - 1] === '-c:a' ? 'copy' : value), output];
       break;
     }
     case 'join': {
@@ -81,5 +92,5 @@ export function planCpuProcessing(raw: unknown) {
       break;
     }
   }
-  return { version: 'cpu-processing-v1', compute: 'cpu' as const, sources, probes, args, output, expectedDurationMs, maxOutputBytes: 24_000_000, timeoutMs: 300_000 };
+  return { version: 'cpu-processing-v1', compute: 'cpu' as const, sources, probes, args, ...(audioMix ? { audioMix } : {}), output, expectedDurationMs, maxOutputBytes: 24_000_000, timeoutMs: 300_000 };
 }
