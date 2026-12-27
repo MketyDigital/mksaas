@@ -1,10 +1,10 @@
-import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 
 import { createMketyPaymentReference } from '@/features/payments/reference';
 import type { Database } from '@/shared/db';
 import {
   billingCheckouts, billingPeriods, billingPlans, billingPlanVersions, billingSettlements, billingSubscriptions,
-  privateArtifactRevisions, productContractFunding, productContracts, productContractUsage, productEngagements, tenants,
+  privateArtifactRevisions, productContractFunding, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioVideoPlans, tenants,
 } from '@/shared/db/schema';
 
 import {
@@ -15,11 +15,12 @@ import {
   normalizeCapabilityReceipt,
 } from './capability-accounting';
 import { studioEconomicQuoteEligible } from './economic-admission';
-import { isStudioGeneratedCapability, studioGeneratedOutputKey } from './studio-capability-keys';
+import { isStudioGeneratedCapability, studioCapabilityRequestKey, studioGeneratedOutputKey, studioVideoQueueKey } from './studio-capability-keys';
 import { internalProviderCostPolicy, normalizeProductTerms, productTerms } from './terms';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Product = typeof productEngagements.$inferSelect.productKey;
+type StudioVideoAttempt = { jobId: string; projectId: string; token: string; attempts: number; planSha256: string };
 export type ContractScope = { tenantId: string; productKey: Product; engagementId: string };
 
 /** Call only from a trusted server boundary that resolved actor and tenant authorization. */
@@ -46,10 +47,11 @@ export function createProductContractService(database: Pick<Database, 'transacti
       .where(and(eq(productContractFunding.contractId, contractId), eq(billingCheckouts.status, 'completed')));
     return BigInt(row.amount);
   }
-  async function assertAllowance(tx: Tx, contractId: string, terms: ReturnType<typeof productTerms.parse>, amount: bigint) {
+  async function assertAllowance(tx: Tx, contractId: string, terms: ReturnType<typeof productTerms.parse>, amount: bigint, excludeUsageId?: string) {
     const [usage] = await tx.select({ total: sql<string>`coalesce(sum(case when ${productContractUsage.status} = 'held'
       then ${productContractUsage.reservedMinor} else ${productContractUsage.actualMinor} end), 0)::text` })
-      .from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+      .from(productContractUsage).where(and(eq(productContractUsage.contractId, contractId),
+        excludeUsageId ? ne(productContractUsage.id, excludeUsageId) : undefined));
     const next = BigInt(usage.total) + amount;
     const availableFunding = await funded(tx, contractId) - BigInt(terms.serviceFeeMinor);
     const serviceAllowance = terms.studioTrial ? BigInt(terms.spendingLimitMinor) : availableFunding * 100n / BigInt(terms.studioPromotionPercent ?? 100);
@@ -58,7 +60,7 @@ export function createProductContractService(database: Pick<Database, 'transacti
     }
     return availableFunding;
   }
-  async function reserveOrCheck(scope: ContractScope, contractId: string, requestKey: string | null, capability: string, reservedMinor: bigint, now: Date, expectedRateVersion?: string, pricingSnapshot?: unknown, expectedTermsSha256?: string) {
+  async function reserveOrCheck(scope: ContractScope, contractId: string, requestKey: string | null, capability: string, reservedMinor: bigint, now: Date, expectedRateVersion?: string, pricingSnapshot?: unknown, expectedTermsSha256?: string, attempt?: StudioVideoAttempt) {
     return database.transaction(async (tx) => {
       const row = await read(tx, scope, contractId);
       const terms = productTerms.parse(row.terms);
@@ -71,6 +73,37 @@ export function createProductContractService(database: Pick<Database, 'transacti
       if (pricing?.price.arithmetic === 'studio-video-output-v1' && capability !== 'video-generation') throw new Error('Studio output tariff is video-specific.');
       if (pricing && (scope.productKey !== 'studio' || pricing.price.rateVersion !== terms.rateVersion ||
           pricing.reserved !== reservedMinor)) throw new Error('Contract capability price mismatch.');
+      // Lock the job after the engagement. Promotion of an undispatched
+      // queue hold is itself the durable attempt fence; duplicate delivery
+      // cannot create a second provider-dispatch permission.
+      let queueHold: typeof productContractUsage.$inferSelect | undefined;
+      if (attempt) {
+        if (scope.productKey !== 'studio' || capability !== 'video-generation' || !pricing ||
+            pricing.price.projectId !== attempt.projectId ||
+            requestKey !== studioCapabilityRequestKey(attempt.projectId, 'video:' + attempt.jobId + ':' + attempt.attempts)) {
+          throw new Error('Studio video attempt unavailable.');
+        }
+        const [job] = await tx.select().from(sharedJobs).where(and(eq(sharedJobs.id, attempt.jobId),
+          eq(sharedJobs.product, 'studio'), eq(sharedJobs.operation, 'studio-video-v1'),
+          eq(sharedJobs.tenantId, scope.tenantId), eq(sharedJobs.projectId, attempt.projectId),
+          gt(sharedJobs.leaseUntil, sql`clock_timestamp()`))).for('update');
+        if (!job || job.state.status !== 'leased' || job.state.token !== attempt.token ||
+            job.state.attempts !== attempt.attempts) throw new Error('Studio video lease unavailable.');
+        const [stored] = await tx.select().from(studioVideoPlans).where(and(eq(studioVideoPlans.jobId, job.id),
+          eq(studioVideoPlans.contractId, contractId), eq(studioVideoPlans.planSha256, attempt.planSha256)));
+        const [slot] = await tx.select().from(sharedGpuSlots).where(and(eq(sharedGpuSlots.jobId, job.id),
+          eq(sharedGpuSlots.leaseToken, attempt.token), eq(sharedGpuSlots.accelerator, 'a100')));
+        if (!stored || !slot) throw new Error('Studio video attempt unavailable.');
+        [queueHold] = await tx.select().from(productContractUsage).where(and(
+          eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, studioVideoQueueKey(job.id))));
+        if (queueHold && (queueHold.status !== 'held' || queueHold.providerReceipt !== null ||
+            queueHold.actualMinor !== null || queueHold.actualProviderCostUsdMicros !== null ||
+            queueHold.capability !== capability || queueHold.reservedMinor !== reservedMinor ||
+            queueHold.reservedProviderCostUsdMicros !== pricing.providerReserved ||
+            JSON.stringify(normalizeCapabilityPrice(queueHold.pricingSnapshot).price) !== JSON.stringify(pricing.price))) {
+          throw new Error('Studio video queue reservation conflict.');
+        }
+      }
       if (requestKey !== null) {
         const [existing] = await tx.select().from(productContractUsage).where(and(
           eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, requestKey),
@@ -86,14 +119,15 @@ export function createProductContractService(database: Pick<Database, 'transacti
       }
       if (terms.studioTrial) {
         if (scope.productKey !== 'studio' || process.env.MKETY_STUDIO_TRIALS_ENABLED !== 'true' || capability !== 'video-generation' || !pricing || pricing.price.provider !== 'ltx-self-hosted') throw new Error('Studio trial work unavailable.');
-        const [attempts] = await tx.select({ count: sql<string>`count(*)::text` }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+        const [attempts] = await tx.select({ count: sql<string>`count(*)::text` }).from(productContractUsage).where(and(eq(productContractUsage.contractId, contractId),
+            queueHold ? ne(productContractUsage.id, queueHold.id) : undefined));
         if (BigInt(attempts.count) >= BigInt(terms.studioTrial.maxAttempts)) throw new Error('Studio trial attempts exhausted.');
       }
       if (scope.productKey === 'studio' && !studioEconomicQuoteEligible({
         currency: terms.currency, trial: Boolean(terms.studioTrial), paymentPercent: terms.studioPromotionPercent ?? 100,
         capability, quote: pricing, requireFullCost: process.env.MKETY_STUDIO_FULL_COST_REQUIRED === 'true',
       })) throw new Error('Studio production quote requires review.');
-      const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor);
+      const availableFunding = await assertAllowance(tx, contractId, terms, reservedMinor, queueHold?.id);
       if (pricing) {
         const policy = internalProviderCostPolicy.safeParse(row.internalCostPolicy);
         if (terms.currency !== 'USD' || !policy.success || policy.data.termsSha256 !== row.termsSha256 || pricing.providerReserved === null) {
@@ -107,12 +141,15 @@ export function createProductContractService(database: Pick<Database, 'transacti
             and ${productContractUsage.status} <> 'released' and
             (${productContractUsage.reservedProviderCostUsdMicros} is null or
               (${productContractUsage.status} = 'settled' and ${productContractUsage.actualProviderCostUsdMicros} is null)))::text`,
-        }).from(productContractUsage).where(eq(productContractUsage.contractId, contractId));
+        }).from(productContractUsage).where(and(eq(productContractUsage.contractId, contractId),
+          queueHold ? ne(productContractUsage.id, queueHold.id) : undefined));
         const nextCost = BigInt(cost.spent) + pricing.providerReserved;
         if (BigInt(cost.unresolved) > 0n || nextCost > BigInt(policy.data.limitUsdMicros) ||
             (!terms.studioTrial && nextCost > availableFunding * 10_000n)) throw new Error('Studio provider cost envelope exhausted or requires review.');
       }
-      if (requestKey !== null) await tx.insert(productContractUsage).values({
+      if (queueHold && requestKey !== null) {
+        await tx.update(productContractUsage).set({ requestKey }).where(eq(productContractUsage.id, queueHold.id));
+      } else if (requestKey !== null) await tx.insert(productContractUsage).values({
         contractId, requestKey, capability, reservedMinor, pricingSnapshot: pricing?.price ?? null,
         reservedProviderCostUsdMicros: pricing?.providerReserved ?? null,
       });
@@ -324,6 +361,44 @@ export function createProductContractService(database: Pick<Database, 'transacti
         throw new Error('Studio video funding unavailable.');
       }
       await reserveOrCheck(scope, contractId, null, 'video-generation', reservedMinor, now, expectedRateVersion, pricingSnapshot, termsSha256);
+    },
+    /** Reserve only in the same transaction that publishes the immutable job. */
+    reserveStudioVideoQueueFunding(scope: ContractScope, contractId: string, termsSha256: string,
+      jobId: string, reservedMinor: bigint, expectedRateVersion: string, pricingSnapshot: unknown, now = new Date()) {
+      if (scope.productKey !== 'studio' || pricingSnapshot === undefined || !/^[a-f0-9]{64}$/.test(termsSha256)) {
+        throw new Error('Studio video funding unavailable.');
+      }
+      return reserveOrCheck(scope, contractId, studioVideoQueueKey(jobId), 'video-generation',
+        reservedMinor, now, expectedRateVersion, pricingSnapshot, termsSha256);
+    },
+    reserveStudioVideoAttempt(scope: ContractScope, contractId: string, termsSha256: string,
+      attempt: StudioVideoAttempt, reservedMinor: bigint, expectedRateVersion: string, pricingSnapshot: unknown, now = new Date()) {
+      return reserveOrCheck(scope, contractId,
+        studioCapabilityRequestKey(attempt.projectId, 'video:' + attempt.jobId + ':' + attempt.attempts),
+        'video-generation', reservedMinor, now, expectedRateVersion, pricingSnapshot, termsSha256, attempt);
+    },
+    /** Terminal failed job with an unpromoted queue hold: no attempt ever used
+     * this hold. Reconcile/leased/queued jobs are never released by this path. */
+    releaseStudioVideoQueueFunding(scope: ContractScope, contractId: string, jobId: string) {
+      return database.transaction(async (tx) => {
+        if (scope.productKey !== 'studio') throw new Error('Studio video funding unavailable.');
+        await read(tx, scope, contractId);
+        const [job] = await tx.select().from(sharedJobs).where(and(eq(sharedJobs.id, jobId),
+          eq(sharedJobs.product, 'studio'), eq(sharedJobs.operation, 'studio-video-v1'),
+          eq(sharedJobs.tenantId, scope.tenantId))).for('update');
+        if (!job || job.state.status !== 'failed') return false;
+        const [stored] = await tx.select({ jobId: studioVideoPlans.jobId }).from(studioVideoPlans)
+          .where(and(eq(studioVideoPlans.jobId, jobId), eq(studioVideoPlans.contractId, contractId)));
+        if (!stored) return false;
+        const [released] = await tx.update(productContractUsage).set({ status: 'released',
+          actualMinor: 0n, actualProviderCostUsdMicros: 0n }).where(and(
+          eq(productContractUsage.contractId, contractId), eq(productContractUsage.requestKey, studioVideoQueueKey(jobId)),
+          eq(productContractUsage.capability, 'video-generation'), eq(productContractUsage.status, 'held'),
+          isNull(productContractUsage.providerReceipt), isNotNull(productContractUsage.pricingSnapshot),
+          isNull(productContractUsage.actualMinor), isNull(productContractUsage.actualProviderCostUsdMicros)))
+          .returning({ id: productContractUsage.id });
+        return Boolean(released);
+      });
     },
     /** Trusted service boundary. Call after verifying the private reused result and approved tariff. */
     chargeReusedService(scope: ContractScope, contractId: string, input: {

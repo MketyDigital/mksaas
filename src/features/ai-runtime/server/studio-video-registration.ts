@@ -39,6 +39,7 @@ export function createStudioVideoWorkerRegistration(database:Database,fetcher:ty
     reviewer:{origin:process.env.MKETY_STUDIO_VIDEO_REVIEWER_ORIGIN??'',secret:process.env.MKETY_STUDIO_VIDEO_REVIEWER_SECRET??''},
     readSource:(artifact,signal)=>media.content.read(artifact,24000000,signal),fetcher,
   });
+  const ledger=createProductContractService(database);
   const registration=createStudioVideoWorker({
     load:(id,tenantId,projectId)=>loadStudioVideoPlan(database,id,tenantId,projectId),
     authorize:async(plan,signal,phase)=>{
@@ -50,7 +51,10 @@ export function createStudioVideoWorkerRegistration(database:Database,fetcher:ty
     runner:transport,
     review:(plan,result,signal,source)=>transport.review(plan,result,source,signal),
     store:media.content.store,
-    ledger:createProductContractService(database),
+    ledger,
+    reserveAttempt:(prepared,job)=>ledger.reserveStudioVideoAttempt(prepared.plan.contract,prepared.plan.contractId,prepared.plan.termsSha256,
+      {jobId:job.id,projectId:job.projectId,token:job.state.token,attempts:job.state.attempts,planSha256:prepared.planSha256},
+      prepared.pricing.reserved,prepared.plan.policy.rateVersion,prepared.pricing.price),
   });
   return [route,registration] as const;
 }

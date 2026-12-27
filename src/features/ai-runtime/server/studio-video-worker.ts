@@ -30,6 +30,7 @@ export function createStudioVideoWorker(config:{
   review(plan:StudioVideoPlan,result:{bytes:Uint8Array;evidence:z.infer<typeof evidence>},signal:AbortSignal,source?:PrivateArtifact):Promise<Review>;
   store(scope:StudioVideoPlan['request']['scope']&{idempotencyKey:string},output:{bytes:Uint8Array;mimeType:string},signal:AbortSignal):Promise<string>;
   ledger:Ledger;
+  reserveAttempt?(prepared:Prepared,job:Parameters<JobHandler>[0]):Promise<{created:boolean}>;
 }):JobHandlerRegistration {
   const execute:JobHandler=async(job,signal,inputs)=>{
     if(process.env.MKETY_STUDIO_VIDEO_ENABLED!=='true'||job.product!=='studio'||job.operation!=='studio-video-v1')return 'not-dispatched';
@@ -47,7 +48,8 @@ export function createStudioVideoWorker(config:{
       await config.prepareStorage?.(signal);
     }catch{return 'not-dispatched';}
     const key=studioCapabilityRequestKey(job.projectId,'video:'+job.id+':'+job.state.attempts);
-    const hold=await config.ledger.reserve(plan.contract,plan.contractId,key,'video-generation',pricing.reserved,new Date(),plan.policy.rateVersion,pricing.price);
+    const hold=config.reserveAttempt?await config.reserveAttempt(prepared,job):
+      await config.ledger.reserve(plan.contract,plan.contractId,key,'video-generation',pricing.reserved,new Date(),plan.policy.rateVersion,pricing.price);
     if(!hold.created)return 'unknown';
     let dispatched=false;
     try{

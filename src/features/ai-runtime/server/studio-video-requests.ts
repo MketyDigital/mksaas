@@ -135,12 +135,13 @@ export function createStudioVideoRequests(database:Database){
           reviewEvidenceRef:input.evidenceRef,request:row.request,policy:approval.policy},now);
         if(!studioEconomicQuoteEligible({currency:terms.currency,trial:Boolean(terms.studioTrial),paymentPercent:terms.studioPromotionPercent??100,capability:'video-generation',quote:prepared.pricing,requireFullCost:process.env.MKETY_STUDIO_FULL_COST_REQUIRED==='true'}))throw unavailable();
         await createStudioVideoApprovals(tx).authorize(prepared.plan,signal,now);
-        // Fail before queue publication if this immutable quote cannot be funded
-        // now. The worker still creates the actual attempt hold before dispatch.
-        await createProductContractService(tx).checkStudioVideoQueueFunding(prepared.plan.contract,contract.id,
-          prepared.plan.termsSha256,prepared.pricing.reserved,prepared.plan.policy.rateVersion,prepared.pricing.price,now);
         signal.throwIfAborted();
         const job=await persistStudioVideoPlan(tx,prepared,createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000}));
+        // The outbox/job and funded hold commit together, or neither does.
+        const hold=await createProductContractService(tx).reserveStudioVideoQueueFunding(prepared.plan.contract,contract.id,
+          prepared.plan.termsSha256,job.jobId,prepared.pricing.reserved,prepared.plan.policy.rateVersion,prepared.pricing.price,now);
+        if(!hold.created)throw unavailable();
+        signal.throwIfAborted();
         await tx.update(studioVideoRequests).set({...reviewed,status:'queued',jobId:job.jobId}).where(eq(studioVideoRequests.id,row.id));
         return {status:'queued',jobId:job.jobId};
       });

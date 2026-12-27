@@ -21,3 +21,9 @@ export function studioGeneratedRequestKey(contractId: string, outputKey: string)
   const hash = outputKey.startsWith(prefix) ? outputKey.slice(prefix.length) : '';
   return /^[a-f0-9]{64}$/.test(hash) ? 'capability:' + hash : null;
 }
+
+/** Undispatched video hold; never a provider request or generated-output key. */
+export function studioVideoQueueKey(jobId: string) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(jobId)) throw new Error('Invalid Studio video job identity.');
+  return 'video-queue:' + jobId;
+}

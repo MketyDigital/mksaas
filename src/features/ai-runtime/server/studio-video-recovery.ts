@@ -10,11 +10,36 @@ import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-
 
 import { prepareStudioVideoPlan } from './studio-video-plan';
 
+/** Sweep only terminal failures with a still-unpromoted queue hold. The job
+ * and ledger locks are rechecked by the service; no provider or GPU calls. */
+export async function releaseFailedStudioVideoQueueFunding(database:Database,batchSize=20){
+  if(!Number.isInteger(batchSize)||batchSize<1||batchSize>100)throw new Error('Invalid Studio recovery batch.');
+  const rows=await database.select({jobId:sharedJobs.id,contractId:productContracts.id,tenantId:sharedJobs.tenantId,
+    engagementId:productEngagements.id,usageId:productContractUsage.id})
+    .from(studioVideoPlans).innerJoin(sharedJobs,eq(sharedJobs.id,studioVideoPlans.jobId))
+    .innerJoin(productContracts,eq(productContracts.id,studioVideoPlans.contractId))
+    .innerJoin(productEngagements,and(eq(productEngagements.id,productContracts.engagementId),eq(productEngagements.tenantId,sharedJobs.tenantId)))
+    .innerJoin(productContractUsage,and(eq(productContractUsage.contractId,productContracts.id),
+      sql`${productContractUsage.requestKey} = 'video-queue:' || ${sharedJobs.id}::text`))
+    .where(and(eq(sharedJobs.product,'studio'),eq(sharedJobs.operation,'studio-video-v1'),eq(productEngagements.productKey,'studio'),
+      sql`${sharedJobs.state}->>'status' = 'failed'`,eq(productContractUsage.capability,'video-generation'),
+      eq(productContractUsage.status,'held'),isNull(productContractUsage.providerReceipt)))
+    .orderBy(sql`${productContractUsage.recoveryAttemptedAt} NULLS FIRST`,sharedJobs.id).limit(batchSize);
+  const ledger=createProductContractService(database);
+  let released=0;
+  for(const row of rows){
+    await database.update(productContractUsage).set({recoveryAttemptedAt:new Date()}).where(eq(productContractUsage.id,row.usageId));
+    if(await ledger.releaseStudioVideoQueueFunding({productKey:'studio',tenantId:row.tenantId,engagementId:row.engagementId},row.contractId,row.jobId))released++;
+  }
+  return released;
+}
+
 /** A reported, locally bound output receipt is written only after the runner
  * returned and independent review passed. Expiry or missing evidence alone
  * cannot prove non-dispatch. Never call a provider or retry generation here. */
 export async function recoverStudioVideoJobs(database:Database,batchSize=20){
   if(!Number.isInteger(batchSize)||batchSize<1||batchSize>100)throw new Error('Invalid Studio recovery batch.');
+  await releaseFailedStudioVideoQueueFunding(database,batchSize);
   // PostgreSQL SHA256 over exactly the same JSON string as studioCapabilityRequestKey.
   // UUIDs and integer attempt numbers cannot introduce JSON escaping.
   const attemptKey=sql<string>`'capability:' || encode(sha256(convert_to(concat('["', ${sharedJobs.projectId}, '","video:', ${sharedJobs.id}, ':', ${sharedJobs.state}->>'attempts', '"]'), 'UTF8')), 'hex')`;

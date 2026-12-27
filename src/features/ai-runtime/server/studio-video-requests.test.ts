@@ -1,14 +1,19 @@
 /** @jest-environment node */
-import { billingCheckouts, externalIdentities, productContractFunding, productContractUsage, productContracts, productEngagements, projects, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
+import { eq } from 'drizzle-orm';
+import { billingCheckouts, externalIdentities, productContractFunding, productContractUsage, productContracts, productEngagements, projects, sharedGpuSlots, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { createProductContractService } from '@/features/product-contracts/server/service';
 
 import { createStudioVideoApprovals } from './studio-video-approvals';
 import { createStudioVideoRequests } from './studio-video-requests';
+import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
+import { studioCapabilityRequestKey, studioVideoQueueKey } from '@/features/product-contracts/server/studio-capability-keys';
+import { loadStudioVideoPlan } from './studio-video-plan-store';
+import { releaseFailedStudioVideoQueueFunding } from './studio-video-recovery';
 
 it('records private idempotent production intake, rejects cross-seat reads, and never queues without explicit review',async()=>{
-  const fixture=await enterprisePostgres([externalIdentities,productContractFunding,productContractUsage,productContracts,productEngagements,projects,sharedJobs,studioVideoApprovals,studioVideoPlans,studioVideoRequests]);
+  const fixture=await enterprisePostgres([externalIdentities,productContractFunding,productContractUsage,productContracts,productEngagements,projects,sharedGpuSlots,sharedJobs,studioVideoApprovals,studioVideoPlans,studioVideoRequests]);
   const oldVideo=process.env.MKETY_STUDIO_VIDEO_ENABLED,oldQueue=process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;
   try{
     const {database,client}=fixture;
@@ -65,13 +70,48 @@ it('records private idempotent production intake, rejects cross-seat reads, and 
       billingPeriodId:crypto.randomUUID(),provider:'fixture',purpose:'product_contract_funding',amountExpectedMinor:1000n,currency:'USD',status:'completed'}).returning();
     await database.insert(productContractFunding).values({settlementId:crypto.randomUUID(),checkoutId:checkout.id,contractId:contract.id,amountMinor:1000n});
     const queued=await service.review(command,'ops',signal);
-    expect(await database.select().from(productContractUsage)).toEqual([]);
+    const [held]=await database.select().from(productContractUsage);
+    const [job]=await database.select().from(sharedJobs);
+    expect(held).toMatchObject({requestKey:studioVideoQueueKey(job.id),status:'held',reservedMinor:120n,actualMinor:null});
     expect(queued).toMatchObject({status:'queued'});
     expect((await database.select().from(sharedJobs))).toHaveLength(1);
     expect((await database.select().from(studioVideoPlans))).toHaveLength(1);
     await expect(service.review(command,'ops',signal)).rejects.toThrow('unavailable');
     expect((await database.select().from(sharedJobs))).toHaveLength(1);
     expect(await service.list(contract.id,'owner')).toEqual(expect.arrayContaining([expect.objectContaining({id:second.id,status:'queued'})]));
+    const ledger=createProductContractService(database);
+    // A second queued quote cannot use the funds already held by the first.
+    const third=await service.submit({...input,operationKey:crypto.randomUUID()},'owner');
+    await database.update(productContractFunding).set({amountMinor:120n}).where(eq(productContractFunding.contractId,contract.id));
+    await expect(service.review({...command,id:third.id},'ops',signal)).rejects.toThrow('allowance exhausted');
+    expect(await database.select().from(sharedJobs)).toHaveLength(1);
+    expect(await ledger.releaseStudioVideoQueueFunding(scope,contract.id,job.id)).toBe(false);
+    const jobs=createPostgresJobDelivery(database,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000});
+    const leased=await jobs.claim({version:1,jobId:job.id});
+    if(!leased)throw new Error('Fixture lease unavailable.');
+    expect(await jobs.reserveGpu(job.id,leased.state.token,'a100')).toBe('reserved');
+    const prepared=await loadStudioVideoPlan(database,job.id,tenantId,project.id);
+    if(!prepared)throw new Error('Fixture plan unavailable.');
+    const attempt={jobId:job.id,projectId:project.id,token:leased.state.token,attempts:leased.state.attempts,planSha256:prepared.planSha256};
+    const reserve=()=>ledger.reserveStudioVideoAttempt(scope,contract.id,contract.termsSha256,attempt,prepared.pricing.reserved,'r1',prepared.pricing.price);
+    await expect(reserve()).resolves.toMatchObject({created:true});
+    await expect(reserve()).resolves.toMatchObject({created:false});
+    const [promoted]=await database.select().from(productContractUsage);
+    expect(promoted).toMatchObject({id:held.id,requestKey:studioCapabilityRequestKey(project.id,'video:'+job.id+':1'),status:'held',reservedMinor:120n});
+    await jobs.settle(job.id,leased.state.token,'unknown');
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(0);
+    expect((await database.select().from(productContractUsage))[0].status).toBe('held');
+    // A separate queued job cancelled before dispatch releases only its own hold.
+    await database.update(productContractFunding).set({amountMinor:1000n}).where(eq(productContractFunding.contractId,contract.id));
+    await service.review({...command,id:third.id},'ops',signal);
+    const pending=(await database.select().from(sharedJobs)).find(candidate=>candidate.id!==job.id)!;
+    await database.update(sharedJobs).set({state:{status:'failed',attempts:0},deliveryAt:null,leaseUntil:null}).where(eq(sharedJobs.id,pending.id));
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(1);
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(0);
+    expect(await database.select().from(productContractUsage)).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:held.id,status:'held'}),
+      expect.objectContaining({requestKey:studioVideoQueueKey(pending.id),status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n}),
+    ]));
   }finally{
     if(oldVideo===undefined)delete process.env.MKETY_STUDIO_VIDEO_ENABLED;else process.env.MKETY_STUDIO_VIDEO_ENABLED=oldVideo;
     if(oldQueue===undefined)delete process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;else process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED=oldQueue;

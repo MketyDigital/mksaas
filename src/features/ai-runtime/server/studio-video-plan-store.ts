@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 
+import { createProductContractService } from '@/features/product-contracts/server/service';
 import type { Database } from '@/shared/db';
-import { sharedJobs, studioVideoPlans } from '@/shared/db/schema';
+import { productEngagements, sharedJobs, studioVideoPlans } from '@/shared/db/schema';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
 import { prepareStudioVideoPlan, type StudioVideoPlan } from './studio-video-plan';
@@ -21,8 +22,19 @@ export async function enqueueStudioVideo(database:Database,raw:unknown,authorize
   await authorize(prepared.plan);
   return database.transaction(async tx=>{
     await authorize(prepared.plan);
+    const [engagement]=await tx.select({id:productEngagements.id}).from(productEngagements).where(and(
+      eq(productEngagements.id,prepared.plan.contract.engagementId),eq(productEngagements.tenantId,prepared.plan.contract.tenantId),
+      eq(productEngagements.productKey,'studio'))).for('update');
+    if(!engagement)throw new Error('Video agreement unavailable.');
     const jobs=createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000});
-    return persistStudioVideoPlan(tx,prepared,jobs);
+    const prior=await jobs.findByRequest(prepared.admission);
+    const job=await persistStudioVideoPlan(tx,prepared,jobs);
+    if(!prior){
+      const hold=await createProductContractService(tx).reserveStudioVideoQueueFunding(prepared.plan.contract,prepared.plan.contractId,
+        prepared.plan.termsSha256,job.jobId,prepared.pricing.reserved,prepared.plan.policy.rateVersion,prepared.pricing.price);
+      if(!hold.created)throw new Error('Video queue funding conflict.');
+    }
+    return job;
   });
 }
 export async function loadStudioVideoPlan(database:Database,jobId:string,tenantId:string,projectId:string) {
