@@ -15,6 +15,7 @@ import { releaseFailedStudioVideoQueueFunding } from './studio-video-recovery';
 it('records private idempotent production intake, rejects cross-seat reads, and never queues without explicit review',async()=>{
   const fixture=await enterprisePostgres([externalIdentities,productContractFunding,productContractUsage,productContracts,productEngagements,projects,sharedGpuSlots,sharedJobs,studioVideoApprovals,studioVideoPlans,studioVideoRequests]);
   const oldVideo=process.env.MKETY_STUDIO_VIDEO_ENABLED,oldQueue=process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;
+  const oldRecovery=process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED;
   try{
     const {database,client}=fixture;
     await client.exec('CREATE TABLE saas_template.tenant_memberships (tenant_id uuid NOT NULL, user_id text NOT NULL)');
@@ -112,9 +113,37 @@ it('records private idempotent production intake, rejects cross-seat reads, and 
       expect.objectContaining({id:held.id,status:'held'}),
       expect.objectContaining({requestKey:studioVideoQueueKey(pending.id),status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n}),
     ]));
+    // An expired/cancelled first lease may enter reconciliation before
+    // promotion. No attempt key exists and the original queue hold is intact.
+    const fourth=await service.submit({...input,operationKey:crypto.randomUUID()},'owner');
+    await service.review({...command,id:fourth.id},'ops',signal);
+    const undispatched=(await database.select().from(sharedJobs)).find(candidate=>candidate.id!==job.id&&candidate.id!==pending.id)!;
+    const interrupted=await jobs.claim({version:1,jobId:undispatched.id});
+    if(!interrupted)throw new Error('Fixture lease unavailable.');
+    await jobs.settle(undispatched.id,interrupted.state.token,'unknown');
+    delete process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED;
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(0);
+    process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED='true';
+    // Simulate a historical mixed-version attempt row. Its mere presence
+    // blocks this proof, even though the queue key also remains.
+    const legacyKey=studioCapabilityRequestKey(project.id,'video:'+undispatched.id+':1');
+    await database.insert(productContractUsage).values({contractId:contract.id,requestKey:legacyKey,capability:'video-generation',reservedMinor:120n});
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(0);
+    await database.delete(productContractUsage).where(eq(productContractUsage.requestKey,legacyKey));
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(1);
+    expect(await releaseFailedStudioVideoQueueFunding(database)).toBe(0);
+    const [terminal]=await database.select().from(sharedJobs).where(eq(sharedJobs.id,undispatched.id));
+    expect(terminal.state).toEqual({status:'failed',attempts:1});
+    expect(await database.select().from(productContractUsage)).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:held.id,status:'held'}),
+      expect.objectContaining({requestKey:studioVideoQueueKey(undispatched.id),status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n}),
+    ]));
+    const [slot]=await database.select().from(sharedGpuSlots).where(eq(sharedGpuSlots.jobId,job.id));
+    expect(slot.leaseToken).toBe(leased.state.token);
   }finally{
     if(oldVideo===undefined)delete process.env.MKETY_STUDIO_VIDEO_ENABLED;else process.env.MKETY_STUDIO_VIDEO_ENABLED=oldVideo;
     if(oldQueue===undefined)delete process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED;else process.env.MKETY_STUDIO_VIDEO_QUEUE_ENABLED=oldQueue;
+    if(oldRecovery===undefined)delete process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED;else process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED=oldRecovery;
     await fixture.client.close();
   }
 });

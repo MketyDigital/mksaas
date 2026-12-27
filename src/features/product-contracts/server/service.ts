@@ -6,6 +6,7 @@ import {
   billingCheckouts, billingPeriods, billingPlans, billingPlanVersions, billingSettlements, billingSubscriptions,
   privateArtifactRevisions, productContractFunding, productContracts, productContractUsage, productEngagements, sharedGpuSlots, sharedJobs, studioVideoPlans, tenants,
 } from '@/shared/db/schema';
+import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
 import {
   assertCapabilityReceiptIdentity,
@@ -377,8 +378,10 @@ export function createProductContractService(database: Pick<Database, 'transacti
         studioCapabilityRequestKey(attempt.projectId, 'video:' + attempt.jobId + ':' + attempt.attempts),
         'video-generation', reservedMinor, now, expectedRateVersion, pricingSnapshot, termsSha256, attempt);
     },
-    /** Terminal failed job with an unpromoted queue hold: no attempt ever used
-     * this hold. Reconcile/leased/queued jobs are never released by this path. */
+    /** An unpromoted queue hold is a durable pre-dispatch fence. Only terminal
+     * failed jobs or reconciled jobs with no recorded attempt may be released.
+     * Active leases, queued jobs and promoted/ambiguous attempts stay held.
+     * Enable the reconciled path only after all old workers have drained. */
     releaseStudioVideoQueueFunding(scope: ContractScope, contractId: string, jobId: string) {
       return database.transaction(async (tx) => {
         if (scope.productKey !== 'studio') throw new Error('Studio video funding unavailable.');
@@ -386,7 +389,19 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const [job] = await tx.select().from(sharedJobs).where(and(eq(sharedJobs.id, jobId),
           eq(sharedJobs.product, 'studio'), eq(sharedJobs.operation, 'studio-video-v1'),
           eq(sharedJobs.tenantId, scope.tenantId))).for('update');
-        if (!job || job.state.status !== 'failed') return false;
+        if (!job || (job.state.status !== 'failed' && job.state.status !== 'reconcile')) return false;
+        if (job.state.status === 'reconcile') {
+          if (process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED !== 'true' ||
+              !job.state.token || !Number.isInteger(job.state.attempts) ||
+              job.state.attempts < 1 || job.state.attempts > 3) return false;
+          // An earlier mixed-version worker might have created a separate
+          // attempt row. Never infer non-dispatch from the queue key alone.
+          const keys = Array.from({ length: job.state.attempts }, (_, index) =>
+            studioCapabilityRequestKey(job.projectId, 'video:' + job.id + ':' + (index + 1)));
+          const [attempt] = await tx.select({ id: productContractUsage.id }).from(productContractUsage)
+            .where(and(eq(productContractUsage.contractId, contractId), inArray(productContractUsage.requestKey, keys))).limit(1);
+          if (attempt) return false;
+        }
         const [stored] = await tx.select({ jobId: studioVideoPlans.jobId }).from(studioVideoPlans)
           .where(and(eq(studioVideoPlans.jobId, jobId), eq(studioVideoPlans.contractId, contractId)));
         if (!stored) return false;
@@ -397,7 +412,17 @@ export function createProductContractService(database: Pick<Database, 'transacti
           isNull(productContractUsage.providerReceipt), isNotNull(productContractUsage.pricingSnapshot),
           isNull(productContractUsage.actualMinor), isNull(productContractUsage.actualProviderCostUsdMicros)))
           .returning({ id: productContractUsage.id });
-        return Boolean(released);
+        if (!released) return false;
+        if (job.state.status === 'reconcile') {
+          // Both this recovery and dispatch promotion lock engagement then job.
+          // No live lease can emerge from reconcile. Release the exact local
+          // slot and job in the same transaction as the unpromoted hold.
+          const jobs = createPostgresJobDelivery(tx, { maxAttempts: 3, leaseMs: 600_000, retryDelayMs: 30_000 });
+          const finalized = await jobs.finalizeReconciledJob({ product: 'studio', tenantId: job.tenantId, projectId: job.projectId },
+            job.id, job.state.token!, 'failed');
+          if (!finalized) throw new Error('Studio queue recovery conflict.');
+        }
+        return true;
       });
     },
     /** Trusted service boundary. Call after verifying the private reused result and approved tariff. */

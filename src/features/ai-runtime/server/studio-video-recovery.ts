@@ -10,8 +10,8 @@ import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-
 
 import { prepareStudioVideoPlan } from './studio-video-plan';
 
-/** Sweep only terminal failures with a still-unpromoted queue hold. The job
- * and ledger locks are rechecked by the service; no provider or GPU calls. */
+/** Sweep terminal failures and, after the version gate, pre-dispatch reconciliations
+ * with a still-unpromoted queue hold. The service rechecks locks and attempt history. */
 export async function releaseFailedStudioVideoQueueFunding(database:Database,batchSize=20){
   if(!Number.isInteger(batchSize)||batchSize<1||batchSize>100)throw new Error('Invalid Studio recovery batch.');
   const rows=await database.select({jobId:sharedJobs.id,contractId:productContracts.id,tenantId:sharedJobs.tenantId,
@@ -22,14 +22,18 @@ export async function releaseFailedStudioVideoQueueFunding(database:Database,bat
     .innerJoin(productContractUsage,and(eq(productContractUsage.contractId,productContracts.id),
       sql`${productContractUsage.requestKey} = 'video-queue:' || ${sharedJobs.id}::text`))
     .where(and(eq(sharedJobs.product,'studio'),eq(sharedJobs.operation,'studio-video-v1'),eq(productEngagements.productKey,'studio'),
-      sql`${sharedJobs.state}->>'status' = 'failed'`,eq(productContractUsage.capability,'video-generation'),
+      (process.env.MKETY_STUDIO_VIDEO_QUEUE_RECOVERY_ENABLED==='true'
+        ? sql`${sharedJobs.state}->>'status' IN ('failed','reconcile')`
+        : sql`${sharedJobs.state}->>'status' = 'failed'`),eq(productContractUsage.capability,'video-generation'),
       eq(productContractUsage.status,'held'),isNull(productContractUsage.providerReceipt)))
     .orderBy(sql`${productContractUsage.recoveryAttemptedAt} NULLS FIRST`,sharedJobs.id).limit(batchSize);
   const ledger=createProductContractService(database);
   let released=0;
   for(const row of rows){
     await database.update(productContractUsage).set({recoveryAttemptedAt:new Date()}).where(eq(productContractUsage.id,row.usageId));
-    if(await ledger.releaseStudioVideoQueueFunding({productKey:'studio',tenantId:row.tenantId,engagementId:row.engagementId},row.contractId,row.jobId))released++;
+    try {
+      if(await ledger.releaseStudioVideoQueueFunding({productKey:'studio',tenantId:row.tenantId,engagementId:row.engagementId},row.contractId,row.jobId))released++;
+    } catch { /* Keep the exact hold intact and continue other recovery rows. */ }
   }
   return released;
 }
