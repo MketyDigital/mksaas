@@ -110,8 +110,11 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
     delete process.env[flags[0]!];
     await expect(store.reserve(current, signal)).rejects.toThrow('unavailable');
     process.env[flags[0]!] = 'true';
-    const id = await store.reserve(current, signal);
+    const reservation = await store.reserveApproved(approved, signal);
+    expect(reservation.source).toEqual(current);
+    const id = reservation.id;
     expect(await store.reserve(current, signal)).toBe(id);
+    await expect(reader.reserveApproved(approved, signal)).rejects.toThrow('unavailable');
     const contenders = await Promise.allSettled([store.reserve(other, signal), store.reserve(extra, signal)]);
     expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     const winner = contenders[0]!.status === 'fulfilled' ? other : extra;

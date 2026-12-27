@@ -212,6 +212,15 @@ export function createStudioIndexerAliasStore(input: {
   }
   return {
     reserve: store.reserve,
+    async reserveApproved(raw: unknown, signal: AbortSignal) {
+      const source = approvedSource.parse(raw);
+      await authorizeScope(source, signal);
+      const session = await promotedSession(source, database);
+      if (!session) throw unavailable();
+      const promoted = { ...source, uploadSessionId: session.uploadSessionId, manifestSha256: session.manifestSha256 };
+      const id = await store.reserve(promoted, signal);
+      return { id, source: promoted };
+    },
     resolve: store.resolve,
     inspectApproved,
     async resolveApproved(raw: unknown, signal: AbortSignal) {
