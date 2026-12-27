@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import type { StudioDirectUploadGrant } from '@/shared/infrastructure/studio-direct-upload';
 import type { Database } from '@/shared/db';
 import { externalIdentities, productContracts, productEngagements, projects, studioLargeUploadSessions, tenantMemberships } from '@/shared/db/schema';
 import { assertStudioLargeMediaAllowance, studioLargeMediaManifest } from '@/shared/infrastructure/studio-large-media-plan';
@@ -102,11 +103,55 @@ export function releaseStudioLargeUploadReservation(
   signal.throwIfAborted();
   return database.transaction(async tx => {
     const access = await authorize(tx, userId, input, now);
+    const [session] = await tx.select().from(studioLargeUploadSessions).where(and(
+      eq(studioLargeUploadSessions.contractId, input.contractId), eq(studioLargeUploadSessions.tenantId, access.tenantId),
+      eq(studioLargeUploadSessions.projectId, input.projectId), eq(studioLargeUploadSessions.operationSha256, operationSha256)));
+    if (!session || session.grantExpiresAt) throw unavailable();
     await tx.update(studioLargeUploadSessions).set({ status: 'released', releasedAt: now }).where(and(
       eq(studioLargeUploadSessions.contractId, input.contractId), eq(studioLargeUploadSessions.tenantId, access.tenantId),
       eq(studioLargeUploadSessions.projectId, input.projectId), eq(studioLargeUploadSessions.operationSha256, operationSha256),
       eq(studioLargeUploadSessions.status, 'reserved')));
     signal.throwIfAborted();
   });
+}
+
+
+/** Persist a grant lease before returning any bearer URL. A failed second
+ * authorization discards the signed URL. Leased reservations require verified
+ * storage cleanup before release, even after their credentials expire. */
+export async function issueStudioLargeUploadGrant(
+  database: Database, userId: string, raw: unknown, sessionId: string,
+  sign: (tenantId: string, sessionId: string, expiresAt: string, signal: AbortSignal) => Promise<StudioDirectUploadGrant>,
+  signal: AbortSignal,
+) {
+  if (process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED !== 'true') throw unavailable();
+  const input = scopeSchema.parse(raw);
+  if (!z.uuid().safeParse(sessionId).success) throw unavailable();
+  const operationSha256 = operationHash(userId, input.operationKey);
+  async function check(tx: Tx, now: Date) {
+    const access = await authorize(tx, userId, input, now);
+    const [session] = await tx.select().from(studioLargeUploadSessions).where(and(
+      eq(studioLargeUploadSessions.id, sessionId), eq(studioLargeUploadSessions.contractId, input.contractId),
+      eq(studioLargeUploadSessions.tenantId, access.tenantId), eq(studioLargeUploadSessions.projectId, input.projectId),
+      eq(studioLargeUploadSessions.operationSha256, operationSha256), eq(studioLargeUploadSessions.status, 'reserved')));
+    if (!session || session.expiresAt <= now) throw unavailable();
+    return { access, session };
+  }
+  signal.throwIfAborted();
+  const { access, session } = await database.transaction(tx => check(tx, new Date()));
+  const expiresAt = new Date(Math.floor(Math.min(Date.now() + 10 * 60_000, session.expiresAt.getTime()) / 1000) * 1000).toISOString();
+  if (Date.parse(expiresAt) <= Date.now()) throw unavailable();
+  const grant = await sign(access.tenantId, sessionId, expiresAt, signal);
+  if (grant.sessionId !== sessionId || grant.expiresAt !== expiresAt) throw unavailable();
+  signal.throwIfAborted();
+  await database.transaction(async tx => {
+    const { session: current } = await check(tx, new Date());
+    if (Date.parse(expiresAt) <= Date.now() || Date.parse(expiresAt) > current.expiresAt.getTime()) throw unavailable();
+    const until = new Date(Math.max(Date.parse(expiresAt), current.grantExpiresAt?.getTime() ?? 0));
+    await tx.update(studioLargeUploadSessions).set({ grantExpiresAt: until }).where(eq(studioLargeUploadSessions.id, sessionId));
+    signal.throwIfAborted();
+  });
+  signal.throwIfAborted();
+  return grant;
 }
 

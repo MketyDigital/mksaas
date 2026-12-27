@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
-import { createStudioLargeUploadSession, releaseStudioLargeUploadReservation } from './studio-large-upload-sessions';
+import { createStudioLargeUploadSession, issueStudioLargeUploadGrant, releaseStudioLargeUploadReservation } from './studio-large-upload-sessions';
 import { reserveStudioUpload } from './studio-upload-admission';
 
 it('reserves exact large-media quota, binds retries, and shares the legacy allowance lock', async () => {
@@ -20,11 +20,11 @@ it('reserves exact large-media quota, binds retries, and shares the legacy allow
     await database.insert(externalIdentities).values({ userId: 'owner', provider: 'zitadel', subject: 'signer' });
     const [project] = await database.insert(projects).values({ tenantId, name: 'Project', slug: 'fixture' }).returning();
     const [engagement] = await database.insert(productEngagements).values({ tenantId, productKey: 'studio', engagementKey: 'fixture' }).returning();
-    const now = new Date('2026-12-20T00:00:00Z');
+    const now = new Date();
     const terms = { legalVersion: 'v1', parties: 'Fixture', signatorySubject: 'signer', studioProjectIds: [project.id],
       studioUploads: { totalBytes: '96000000', maxFiles: 2, maxFileBytes: 96000000 },
       studioLargeMediaUploads: { totalBytes: '5000000000', maxFiles: 2, maxFileBytes: 5000000000 },
-      startsAt: '2026-01-01T00:00:00Z', endsAt: '2027-01-01T00:00:00Z', currency: 'USD',
+      startsAt: new Date(now.getTime() - 86400000).toISOString(), endsAt: new Date(now.getTime() + 86400000).toISOString(), currency: 'USD',
       commitmentMinor: '100', minimumFundingMinor: '100', serviceFeeMinor: '0', spendingLimitMinor: '100',
       fundingMode: 'full_period', engagementType: 'fixed_project', capabilities: ['media-upload'], rateVersion: 'r1',
       rightsAndData: 'Fixture rights', serviceAndCancellation: 'Fixture service' };
@@ -51,10 +51,19 @@ it('reserves exact large-media quota, binds retries, and shares the legacy allow
     const [released] = await database.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, held.id));
     expect(released.status).toBe('released');
     await expect(createStudioLargeUploadSession(database, 'owner', input, signal, now)).rejects.toThrow();
-    expect((await createStudioLargeUploadSession(database, 'owner', { ...input, operationKey: crypto.randomUUID() }, signal, now)).id).not.toBe(held.id);
+    const nextScope = { ...scope, operationKey: crypto.randomUUID() };
+    const next = await createStudioLargeUploadSession(database, 'owner', { ...nextScope, manifest }, signal, now);
+    expect(next.id).not.toBe(held.id);
+    const grant = await issueStudioLargeUploadGrant(database, 'owner', nextScope, next.id,
+      async (_tenant, sessionId, expiresAt) => ({ provider: 'fixture', sessionId, expiresAt, url: 'https://example.com/staging' }), signal);
+    expect(grant.sessionId).toBe(next.id);
+    await expect(releaseStudioLargeUploadReservation(database, 'owner', nextScope, signal)).rejects.toThrow();
+    await expect(issueStudioLargeUploadGrant(database, 'other', nextScope, next.id,
+      async (_tenant, sessionId, expiresAt) => ({ provider: 'fixture', sessionId, expiresAt, url: 'https://example.com/staging' }), signal)).rejects.toThrow();
   } finally {
     if (previous === undefined) delete process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED;
     else process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED = previous;
     await fixture.client.close();
   }
 });
+

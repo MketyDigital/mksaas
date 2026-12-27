@@ -51,3 +51,12 @@ have passed. Do not infer a signed allocation receipt from the observation file.
 
 ## GB-scale media foundation (not activated)
 Migration 0091 changes only the artifact byte-length representation to bigint; the existing 0090 size constraint remains intact. Review the table rewrite/lock on an isolated database before applying. Existing JavaScript consumers retain safe integer numbers. The legacy browser uploader now hashes incrementally without loading an entire file. A separate v2 manifest supports MP4 up to 30 GB using 8 MB slices, bounded JSON bodies, exact block geometry and bigint allowance arithmetic. Proposed plan caps are 500 MB / 5 GB / 30 GB and 5 GB exports; they are not active entitlements. No v2 route or grant is issued yet. Still required: transactional session persistence, scoped quarantine upload credentials, direct block upload, asynchronous immutable finalization, quota and abandoned-session cleanup, range/proxy delivery, URL ingestion, export workers and accepted independent GPU/review evidence. Do not loosen the legacy constraint or turn on flags before those consumers and live acceptance are complete.
+
+## Direct large-media staging candidate (disabled)
+
+The v2 browser uploader stages 8 MB blocks directly to a single private Azure staging blob using a short-lived, write-only user-delegation SAS. The server persists the grant expiry under the agreement lock before returning a URL. Leased reservations cannot be released by the reservation-only release function.
+
+The worker verifies the staging ETag, block hashes, whole-file SHA-256, size and MP4 signature. Promotion reads with If-Match, stages verified blocks into a separate private artifact container, conditionally commits only when absent, and verifies the destination. A staged upload is never a ready artifact. The worker must still atomically transfer the quota claim, record the immutable revision and recheck rights before delivery.
+
+Before enabling, provision a dedicated private staging container, narrowly scoped data permissions and account-level delegation-key permission, exact-origin CORS for PUT and required Azure headers, bounded grant issuance and staging lifecycle cleanup. SAS write permission does not enforce a byte limit at Azure; monitor staging costs and validate sizes before promotion. Never log SAS URLs. Verify expired grants, abandoned uploads, cleanup and quota reconciliation with real Azure fixtures. No public route, finalization queue, cleanup worker or production flag is enabled by this candidate.
+

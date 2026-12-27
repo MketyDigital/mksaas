@@ -17,6 +17,7 @@ export const studioLargeUploadSessions = appSchema.table('studio_large_upload_se
   status: varchar('status', { length: 16 }).default('reserved').notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  grantExpiresAt: timestamp('grant_expires_at', { withTimezone: true }),
   releasedAt: timestamp('released_at', { withTimezone: true }),
 }, table => [
   foreignKey({ name: 'studio_large_upload_contract_fk', columns: [table.contractId], foreignColumns: [productContracts.id] }).onDelete('restrict'),
@@ -26,3 +27,4 @@ export const studioLargeUploadSessions = appSchema.table('studio_large_upload_se
   check('studio_large_upload_digest_check', sql`${table.operationSha256} ~ '^[a-f0-9]{64}$' AND ${table.manifestSha256} ~ '^[a-f0-9]{64}$'`),
   check('studio_large_upload_release_check', sql`(${table.status} = 'reserved' AND ${table.releasedAt} IS NULL) OR (${table.status} = 'released' AND ${table.releasedAt} IS NOT NULL)`),
 ]);
+
