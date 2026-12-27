@@ -98,6 +98,32 @@ function outputCollector(maxBytes: number) {
   };
 }
 
+/** Private preview needs only the exact native port-forward operation. */
+export function createAzureSandboxPrivateIngress({ client, control }: {
+  client: { sandboxes: Pick<AzureSandboxSdkClient['sandboxes'], 'startPortForward'> };
+  control: Pick<AzureSandboxControlEvidence, 'assertPrivatePort'>;
+}) {
+  async function call<T>(signal: AbortSignal, work: () => Promise<T>) {
+    const value = await untilAborted(signal, work);
+    signal.throwIfAborted();
+    return value;
+  }
+  async function read(target: { nativeId: string; port: number }, path: string, method: 'GET' | 'HEAD', signal: AbortSignal) {
+    assertId(target.nativeId);
+    if (target.port !== WORKSPACE_PRIVATE_PREVIEW_PORT) throw new Error('Private sandbox port unavailable.');
+    await call(signal, () => control.assertPrivatePort(target.nativeId, target.port, signal));
+    const pending = client.sandboxes.startPortForward(target.nativeId, target.port, { abortSignal: signal });
+    void pending.then((tunnel) => {
+      if (signal.aborted) void closeBounded(tunnel).catch(() => {});
+    }, () => {});
+    const tunnel = await call(signal, () => pending);
+    try { return await readAzureSandboxPrivateHttp(tunnel, target.port, path, method, signal); }
+    finally { await closeBounded(tunnel); }
+  }
+
+  return { provider: AZURE_WORKSPACE_SANDBOX_PROVIDER, version: AZURE_WORKSPACE_SANDBOX_VERSION, read };
+}
+
 /** SDK-facing transport. The supplied execution client must disable native
  * create retries; the separately scoped cleanup client must retain deletion
  * access while execution is disabled. Never bind production by default.
@@ -149,18 +175,7 @@ export function createAzureSandboxSdkTransport(options: {
     } finally { await closeBounded(opened); }
   }
 
-  async function read(target: { nativeId: string; port: number }, path: string, method: 'GET' | 'HEAD', signal: AbortSignal) {
-    assertId(target.nativeId);
-    if (target.port !== WORKSPACE_PRIVATE_PREVIEW_PORT) throw new Error('Private sandbox port unavailable.');
-    await call(signal, () => control.assertPrivatePort(target.nativeId, target.port, signal));
-    const pending = client.sandboxes.startPortForward(target.nativeId, target.port, { abortSignal: signal });
-    void pending.then((tunnel) => {
-      if (signal.aborted) void closeBounded(tunnel).catch(() => {});
-    }, () => {});
-    const tunnel = await call(signal, () => pending);
-    try { return await readAzureSandboxPrivateHttp(tunnel, target.port, path, method, signal); }
-    finally { await closeBounded(tunnel); }
-  }
+  const { read } = createAzureSandboxPrivateIngress({ client, control });
 
   const transport: AzureWorkspaceSandboxTransport = {
     async create(input, signal, beforeDispatch) {

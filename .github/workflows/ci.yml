@@ -79,6 +79,15 @@ jobs:
           node scripts/build-shared-job-functions.mjs
           MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false node dist/shared-job-functions/index.js
 
+      - name: Build dedicated disabled Workspace preview host
+        run: |
+          node scripts/build-workspace-preview-host.mjs
+          MKETY_WORKSPACE_PREVIEW_HOST_ENABLED=false PORT=18080 node dist/workspace-preview/index.cjs &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/healthz | grep -F '"enabled":false'
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/)" = 404
+
   type-check:
     name: Type-check
     runs-on: ubuntu-latest

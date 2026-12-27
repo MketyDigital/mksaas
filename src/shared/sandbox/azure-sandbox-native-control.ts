@@ -142,7 +142,10 @@ export function createAzureSandboxNativeControl(options: {
     },
     async assertPrivatePort(id, port, signal) {
       if (port !== WORKSPACE_PRIVATE_PREVIEW_PORT) throw unavailable();
-      // Each tunnel rechecks the recorded instance; no public port creation.
+      // Recheck both group/disk drift and the exact recorded instance.
+      // No public port creation or mutable image fallback.
+      await inspectGroup(signal, true);
+      await inspectDisk(signal);
       isolation(await readModel(id, signal));
     },
     async confirmPermanentDeletion(id, signal) {
