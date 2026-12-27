@@ -9,6 +9,7 @@ import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
 
 import { createStudioCpuRenderCommercialAdmission } from './studio-cpu-render-admission';
 import { createStudioCpuRenderWorkerRegistration } from './studio-cpu-render-registration';
+import { configuredStudioIndexerAliasStorage, createStudioIndexerAliasStore } from './studio-indexer-alias-store';
 import { createStudioMediaPolicies } from './studio-media-policies';
 import { createStudioVideoAnalysisRuntime } from './studio-video-analysis-runtime';
 
@@ -94,7 +95,16 @@ export async function createStudioMeteredAnalysis(database: Database, request: N
       JSON.stringify(active.policy) !== JSON.stringify(policy)) return null;
     return active;
   }
+  const storage = configuredStudioIndexerAliasStorage();
+  const aliases = storage && createStudioIndexerAliasStore({ database, storage,
+    async authorizeCurrentScope(scope, signal) {
+      signal.throwIfAborted();
+      if (!await current(scope)) throw new Error('Studio analysis tariff unavailable.');
+    },
+  });
   return createStudioVideoAnalysisRuntime({ database, request, indexerConfig: policy.indexer,
+    managedSource: storage && aliases ? { storage: { account: storage.account, container: storage.container },
+      resolve: aliases.resolveApproved } : undefined,
     async admitProbe(plan, signal) {
       signal.throwIfAborted();
       if (!await current(plan)) throw new Error('Studio analysis tariff unavailable.');

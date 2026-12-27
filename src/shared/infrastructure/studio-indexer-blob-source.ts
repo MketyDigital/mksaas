@@ -66,9 +66,9 @@ export async function verifyStudioIndexerBlobSource(config: BlobConfig, input: B
   const versionId = input.versionId;
   const url = studioIndexerBlobUrl(storage, artifact.revision, versionId);
   signal.throwIfAborted();
-  await input.authorizeCurrentLeaseAndSource(signal);
-  signal.throwIfAborted();
   const token = await config.getStorageToken(signal);
+  signal.throwIfAborted();
+  await input.authorizeCurrentLeaseAndSource(signal);
   signal.throwIfAborted();
   const response = await (config.fetcher ?? fetch)(url, {
     method: 'GET', signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
@@ -121,9 +121,9 @@ export async function prepareStudioIndexerBlobSource(config: BlobConfig & {
 
   async function request(url: URL, method: 'HEAD' | 'PUT', canonicalRead: boolean, headers: Record<string, string> = {}, body?: string) {
     signal.throwIfAborted();
-    await input.authorizeCurrentLeaseAndSource(signal);
-    signal.throwIfAborted();
     const token = await tokenFor(canonicalRead);
+    signal.throwIfAborted();
+    await input.authorizeCurrentLeaseAndSource(signal);
     signal.throwIfAborted();
     return fetcher(url, { method, body, signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
       headers: { Authorization: `Bearer ${token}`, 'x-ms-version': '2023-11-03', 'x-ms-date': new Date().toUTCString(), ...headers } });

@@ -9,17 +9,25 @@ import { prepareStudioIndexerBlobSource, type StudioIndexerBlobSource, studioInd
 import { STUDIO_MANAGED_ANALYSIS_BYTES, STUDIO_MULTIPART_ANALYSIS_BYTES, studioAnalysisSourceSchema, studioManagedAnalysisEnabled } from '@/shared/media/studio-analysis-limits';
 
 const uuid = z.uuid();
-const aliasSource = z.strictObject({
+const approvedSource = z.strictObject({
   ...studioAnalysisSourceSchema.shape,
-  tenantId: uuid, projectId: uuid, contractId: uuid, uploadSessionId: uuid,
-  manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  tenantId: uuid, projectId: uuid, contractId: uuid,
   contentType: z.literal('video/mp4'),
   byteLength: z.number().int().gt(STUDIO_MULTIPART_ANALYSIS_BYTES).max(STUDIO_MANAGED_ANALYSIS_BYTES),
+});
+const aliasSource = approvedSource.extend({
+  uploadSessionId: uuid, manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
 const containerName = z.string().regex(/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9]$/);
 const storageConfig = z.strictObject({ account: z.string().regex(/^[a-z0-9]{3,24}$/),
   container: containerName, canonicalContainer: containerName,
 }).refine(value => value.container !== value.canonicalContainer);
+export function configuredStudioIndexerAliasStorage() {
+  const result = storageConfig.safeParse({ account: process.env.MKETY_SHARED_JOB_BLOB_ACCOUNT,
+    container: process.env.MKETY_STUDIO_INDEXER_ALIAS_CONTAINER, canonicalContainer: process.env.MKETY_SHARED_JOB_BLOB_CONTAINER });
+  return result.success ? result.data : null;
+}
+
 const claimSchema = z.strictObject({ id: uuid, attemptId: uuid });
 const clock = sql`clock_timestamp()`;
 const unavailable = () => new Error('Studio Indexer alias unavailable.');
@@ -38,16 +46,18 @@ export function createStudioIndexerAliasStore(input: {
   database: Database;
   storage: z.infer<typeof storageConfig>;
   authorizeCurrentScope(scope: { tenantId: string; projectId: string; contractId: string }, signal: AbortSignal): Promise<void>;
-  capacityBytes: bigint;
-  getStorageToken(signal: AbortSignal): Promise<string>;
-  getCanonicalReadToken(signal: AbortSignal): Promise<string>;
-  fetcher?: typeof fetch;
+  writer?: {
+    capacityBytes: bigint;
+    getStorageToken(signal: AbortSignal): Promise<string>;
+    getCanonicalReadToken(signal: AbortSignal): Promise<string>;
+    fetcher?: typeof fetch;
+  };
 }) {
   const storage = storageConfig.parse(input.storage);
   const { database } = input;
   const table = studioIndexerAliases;
   const rights = createStudioArtifactRightsService(database);
-  const { capacityBytes } = input;
+  const { writer } = input;
   const contracts = productContracts;
   const sessions = studioLargeUploadSessions;
   const artifacts = privateArtifactRevisions;
@@ -65,23 +75,29 @@ export function createStudioIndexerAliasStore(input: {
     eq(table.manifestSha256, s.manifestSha256), eq(table.sha256, s.sha256), eq(table.byteLength, s.byteLength));
   const liveClaim = (s: Source, claim: Claim) => and(exact(s), eq(table.id, claim.id),
     eq(table.attemptId, claim.attemptId), gt(table.leaseExpiresAt, clock), isNull(table.versionId));
-  async function authorize(source: Source, reader: Reader, signal: AbortSignal) {
-    signal.throwIfAborted();
-    if (!studioManagedAnalysisEnabled()) throw unavailable();
-    const { artifactId, contractId, projectId, tenantId, termsSha256 } = source;
-    const [contract] = await reader.select({ terms: contracts.terms }).from(contracts)
-      .innerJoin(productEngagements, eq(productEngagements.id, contracts.engagementId)).where(agreement(source));
-    const terms = productTerms.safeParse(contract?.terms);
-    if (!terms.success || !terms.data.studioProjectIds?.includes(projectId) ||
-        !terms.data.capabilities.includes('video-analysis')) throw unavailable();
-    const [session, ambiguous] = await reader.select({ id: sessions.id,
+  async function promotedSession(source: z.infer<typeof approvedSource>, reader: Reader) {
+    const { artifactId, contractId, projectId, tenantId } = source;
+    const [session, ambiguous] = await reader.select({ uploadSessionId: sessions.id,
       manifestSha256: sessions.manifestSha256, byteLength: sessions.byteLength,
     }).from(sessions).innerJoin(artifacts, eq(artifacts.artifactId, sessions.artifactId))
       .where(and(eq(sessions.contractId, contractId), eq(sessions.tenantId, tenantId), eq(sessions.projectId, projectId),
         eq(sessions.artifactId, artifactId), eq(sessions.status, 'promoted'), eq(artifacts.storage, 'azure-blob'),
         eq(artifacts.revisionId, source.revisionId))).limit(2);
-    if (!session || ambiguous || session.id !== source.uploadSessionId || session.byteLength !== source.byteLength ||
-        session.manifestSha256 !== source.manifestSha256) throw unavailable();
+    return !ambiguous && session?.byteLength === source.byteLength ? session : null;
+  }
+  async function authorize(source: Source, reader: Reader, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!studioManagedAnalysisEnabled()) throw unavailable();
+    const { artifactId, contractId, projectId, termsSha256 } = source;
+    const [contract] = await reader.select({ terms: contracts.terms }).from(contracts)
+      .innerJoin(productEngagements, eq(productEngagements.id, contracts.engagementId)).where(agreement(source));
+    const terms = productTerms.safeParse(contract?.terms);
+    if (!terms.success || !terms.data.studioProjectIds?.includes(projectId) ||
+        !terms.data.capabilities.includes('video-analysis')) throw unavailable();
+    const session = await promotedSession(source, reader);
+    if (!session || session.uploadSessionId !== source.uploadSessionId || session.manifestSha256 !== source.manifestSha256) {
+      throw unavailable();
+    }
     const approved = await rights.resolveUse({ scope: revision(source), artifactId, contractId,
       capability: 'video-analysis', termsSha256 }, new Date(), reader);
     if (!approved || approved.rightsDecisionId !== source.rightsDecisionId || approved.revisionId !== source.revisionId ||
@@ -96,7 +112,7 @@ export function createStudioIndexerAliasStore(input: {
     return { kind: 'managed-blob', storage: { account, container }, revision: scoped,
       byteLength: source.byteLength, sha256: source.sha256, contentType: source.contentType, versionId };
   }
-  async function authorizeScope(source: Source, signal: AbortSignal) {
+  async function authorizeScope(source: z.infer<typeof approvedSource>, signal: AbortSignal) {
     signal.throwIfAborted();
     if (!studioManagedAnalysisEnabled()) throw unavailable();
     const { tenantId, projectId, contractId } = source;
@@ -105,6 +121,8 @@ export function createStudioIndexerAliasStore(input: {
   }
   const store = {
     async reserve(raw: unknown, signal: AbortSignal) {
+      if (!writer) throw unavailable();
+      const { capacityBytes } = writer;
       const source = aliasSource.parse(raw);
       await authorizeScope(source, signal);
       return database.transaction(async (tx) => {
@@ -180,7 +198,16 @@ export function createStudioIndexerAliasStore(input: {
   return {
     reserve: store.reserve,
     resolve: store.resolve,
+    async resolveApproved(raw: unknown, signal: AbortSignal) {
+      const source = approvedSource.parse(raw);
+      await authorizeScope(source, signal);
+      const session = await promotedSession(source, database);
+      if (!session) return null;
+      return store.resolve({ ...source, uploadSessionId: session.uploadSessionId,
+        manifestSha256: session.manifestSha256 }, signal);
+    },
     async prepare(raw: unknown, signal: AbortSignal) {
+      if (!writer) throw unavailable();
       const source = aliasSource.parse(raw);
       const verified = await store.resolve(source, signal);
       if (verified) return { state: 'ready' as const, proof: verified };
@@ -198,7 +225,7 @@ export function createStudioIndexerAliasStore(input: {
         .where(and(eq(sessions.id, source.uploadSessionId), eq(sessions.manifestSha256, source.manifestSha256)));
       if (!session) throw unavailable();
       const result = await prepareStudioIndexerBlobSource({ storage, canonicalContainer: storage.canonicalContainer,
-        getStorageToken: input.getStorageToken, getCanonicalReadToken: input.getCanonicalReadToken, fetcher: input.fetcher,
+        getStorageToken: writer.getStorageToken, getCanonicalReadToken: writer.getCanonicalReadToken, fetcher: writer.fetcher,
       }, {
         attemptId: owner.attemptId, manifest: session.manifest, manifestSha256: source.manifestSha256,
         artifact: { revision: revision(source), storage: 'azure-blob', byteLength: source.byteLength,

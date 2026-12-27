@@ -6,7 +6,9 @@ import { join } from 'node:path';
 
 import { planCpuProcessing } from './cpu-processing';
 import { STUDIO_MULTIPART_ANALYSIS_BYTES } from './studio-analysis-limits';
+import { stageStudioExportFile, type StudioExportBlockStager } from './studio-export-staging';
 import { type StudioProbeBlockReader, withStudioSeekableProbe } from './studio-seekable-probe';
+import { STUDIO_EXPORT_PLAN_BYTES } from '../infrastructure/studio-large-media-plan';
 
 type Source = ReturnType<typeof planCpuProcessing>['sources'][number];
 type Options = {
@@ -184,8 +186,56 @@ export async function probeStudioVideoStream(stream: ReadableStream<Uint8Array>,
  * memory, CPU, disk and process limits independently of this module. */
 export async function executeCpuProcessing(raw: unknown, options: Options) {
   const plan = planCpuProcessing(raw);
+  return renderCpuFile(plan, options, { root: tmpdir(), maxBytes: plan.maxOutputBytes, allowExact: false },
+    async (path, signal, authorize) => {
+      const bytes = await readFile(path);
+      if (plan.output === 'output.png' && !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+        throw new Error('Invalid thumbnail.');
+      }
+      await authorize();
+      signal.throwIfAborted();
+      return { bytes, sha256: hash(bytes), contentType: plan.output === 'output.png' ? 'image/png' : 'video/mp4',
+        durationMs: plan.expectedDurationMs, version: plan.version, compute: plan.compute };
+    });
+}
+
+/** The caller owns a fenced, hard-quota scratch lease sized for inputs,
+ * intermediates and encoder overhead, and aborts the job if it is lost. */
+export async function executeStudioExport(raw: unknown, options: Options & {
+  scratchLease: { root: string; maxOutputBytes: number; assertCurrent(signal: AbortSignal): Promise<void> };
+  stageBlock: StudioExportBlockStager;
+}) {
+  const plan = planCpuProcessing(raw);
+  const lease = options.scratchLease;
+  if (process.env.MKETY_STUDIO_LARGE_EXPORT_ENABLED !== 'true' || plan.output !== 'output.mp4' ||
+      !Number.isSafeInteger(lease.maxOutputBytes) || lease.maxOutputBytes < 1 || lease.maxOutputBytes > STUDIO_EXPORT_PLAN_BYTES) {
+    throw new Error('Large Studio export unavailable.');
+  }
+  options.signal.throwIfAborted();
+  await lease.assertCurrent(options.signal);
+  options.signal.throwIfAborted();
+  return renderCpuFile(plan, options, {
+    root: lease.root, maxBytes: lease.maxOutputBytes, allowExact: true,
+    assertScratchCurrent: (signal) => lease.assertCurrent(signal),
+  },
+    async (path, signal, authorize) => stageStudioExportFile({
+      path, signal, maxBytes: lease.maxOutputBytes, stageBlock: options.stageBlock,
+      authorize: async () => {
+        await lease.assertCurrent(signal);
+        await authorize();
+      },
+    }));
+}
+
+async function renderCpuFile<Result>(plan: ReturnType<typeof planCpuProcessing>, options: Options,
+  output: { root: string; maxBytes: number; allowExact: boolean; assertScratchCurrent?(signal: AbortSignal): Promise<void> },
+  consume: (path: string, signal: AbortSignal, authorize: () => Promise<void>) => Promise<Result>) {
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(plan.timeoutMs)]);
-  const dir = await mkdtemp(join(tmpdir(), 'mkety-cpu-'));
+  const assertScratchCurrent = async () => {
+    await output.assertScratchCurrent?.(signal);
+    signal.throwIfAborted();
+  };
+  const dir = await mkdtemp(join(output.root, 'mkety-cpu-'));
   try {
     let total = 0;
     for (const [index, source] of plan.sources.entries()) {
@@ -194,6 +244,7 @@ export async function executeCpuProcessing(raw: unknown, options: Options) {
       const bytes = await options.readSource(source, signal);
       total += bytes.byteLength;
       if (!bytes.byteLength || total > 128000000 || hash(bytes) !== source.sha256) throw new Error('Media source integrity or size failed.');
+      if (output.assertScratchCurrent) await assertScratchCurrent();
       await writeFile(join(dir, inputPath(index, source)), bytes, { flag: 'wx', mode: 0o600 });
       const probe = await run(options.ffprobe, plan.probes[index]!, dir, signal);
       if (isAudio(source)) verifyAudioProbe(probe, source.durationMs);
@@ -201,6 +252,7 @@ export async function executeCpuProcessing(raw: unknown, options: Options) {
     }
     for (const source of plan.sources) await options.authorize(source);
     if (plan.audioMix) {
+      if (output.assertScratchCurrent) await assertScratchCurrent();
       const mix = plan.audioMix;
       try {
         await run(options.ffmpeg, [...mix.args, '-fs', String(mix.maxBytes), mix.output], dir, signal);
@@ -217,20 +269,19 @@ export async function executeCpuProcessing(raw: unknown, options: Options) {
         }
       } catch { throw new Error('Media audio mixing stage failed.'); }
     }
+    if (output.assertScratchCurrent) await assertScratchCurrent();
+    const exclusiveLimit = output.maxBytes + (output.allowExact ? 1 : 0);
     try {
-      await run(options.ffmpeg, [...plan.args.slice(0, -1), '-fs', String(plan.maxOutputBytes), plan.output], dir, signal);
+      await run(options.ffmpeg, [...plan.args.slice(0, -1), '-fs', String(exclusiveLimit), plan.output], dir, signal);
     } catch { throw new Error('Media output encoding stage failed.'); }
     const path = join(dir, plan.output);
     const metadata = await stat(path);
-    if (!metadata.isFile() || metadata.size < 1 || metadata.size >= plan.maxOutputBytes) throw new Error('Media output size failed.');
+    if (!metadata.isFile() || metadata.size < 1 || metadata.size >= exclusiveLimit) throw new Error('Media output size failed.');
     if (plan.output === 'output.mp4') {
       verifyProbe(await run(options.ffprobe, ['-v','error','-protocol_whitelist','file','-show_entries','format=duration:stream=codec_type,width,height','-of','json',plan.output], dir, signal), plan.expectedDurationMs, Boolean(plan.audioMix));
     }
-    const bytes = await readFile(path);
-    if (plan.output === 'output.png' && !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw new Error('Invalid thumbnail.');
-    for (const source of plan.sources) await options.authorize(source);
-    signal.throwIfAborted();
-    return { bytes, sha256: hash(bytes), contentType: plan.output === 'output.png' ? 'image/png' : 'video/mp4',
-      durationMs: plan.expectedDurationMs, version: plan.version, compute: plan.compute };
+    return await consume(path, signal, async () => {
+      for (const source of plan.sources) await options.authorize(source);
+    });
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

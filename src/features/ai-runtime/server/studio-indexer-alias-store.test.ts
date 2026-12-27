@@ -92,9 +92,17 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
         else controller.close();
       } }), { headers });
     });
-    const store = createStudioIndexerAliasStore({ database, storage: { account: 'fixture', container: 'alias-media', canonicalContainer: 'canonical-media' },
-      capacityBytes: BigInt(byteLength) * 2n, authorizeCurrentScope: async () => {}, getStorageToken: async () => 'fixture',
-      getCanonicalReadToken: async () => 'fixture', fetcher: fetcher as unknown as typeof fetch });
+    const config = { database, storage: { account: 'fixture', container: 'alias-media', canonicalContainer: 'canonical-media' },
+      authorizeCurrentScope: async () => {} };
+    const reader = createStudioIndexerAliasStore(config);
+    const store = createStudioIndexerAliasStore({ ...config, writer: {
+      capacityBytes: BigInt(byteLength) * 2n, getStorageToken: async () => 'fixture',
+      getCanonicalReadToken: async () => 'fixture', fetcher: fetcher as unknown as typeof fetch,
+    } });
+    const { uploadSessionId: _session, manifestSha256: _manifest, ...approved } = current;
+    await expect(reader.reserve(current, signal)).rejects.toThrow('unavailable');
+    await expect(reader.prepare(current, signal)).rejects.toThrow('unavailable');
+    expect(await reader.resolveApproved(approved, signal)).toBeNull();
     delete process.env[flags[0]!];
     await expect(store.reserve(current, signal)).rejects.toThrow('unavailable');
     process.env[flags[0]!] = 'true';
@@ -110,6 +118,8 @@ it('reserves separate capacity, verifies and reuses only exact proof, and never 
     expect(fetcher.mock.calls.map(([, request]) => request.method))
       .toEqual(['HEAD', 'HEAD', ...Array<string>(chunks.length + 1).fill('PUT'), 'GET']);
     expect(await store.resolve(current, signal)).toMatchObject({ versionId });
+    expect(await reader.resolveApproved(approved, signal)).toMatchObject({ versionId, sha256, byteLength });
+    await expect(reader.resolveApproved({ ...approved, projectId: crypto.randomUUID() }, signal)).resolves.toBeNull();
     await expect(store.resolve({ ...current, manifestSha256: hash('drift') }, signal)).rejects.toThrow('unavailable');
     await database.update(studioArtifactRights).set({ revokedAt: new Date() }).where(eq(studioArtifactRights.id, current.rightsDecisionId));
     await expect(store.resolve(current, signal)).rejects.toThrow('unavailable');
