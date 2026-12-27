@@ -645,6 +645,13 @@
       "when": 1798050000007,
       "tag": "0091_private_artifact_bigint",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1798050000008,
+      "tag": "0092_studio_large_upload_sessions",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import type { Database } from '@/shared/db';
-import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, tenantMemberships } from '@/shared/db/schema';
+import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions, tenantMemberships } from '@/shared/db/schema';
 import { CLIENT_UPLOAD_KEY_PREFIX } from '@/shared/infrastructure/private-artifact-content';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 import { STUDIO_EXTENDED_UPLOAD_BYTES, STUDIO_LARGE_UPLOAD_BYTES, studioResumableUploadByteLimit, studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
@@ -79,6 +79,16 @@ export function reserveStudioUpload(database: Database, userId: string, raw: unk
         prior.byteLength !== input.byteLength || prior.sha256 !== input.sha256 || prior.contentType !== input.contentType) throw new Error('Upload operation conflict.');
     } else {
       const usage = await readStudioUploadUsage(tx, scope.tenantId, agreement.id);
+      // Large reservations share the engagement lock and negotiated aggregate cap.
+      if (terms.studioLargeMediaUploads) {
+        const [pending] = await tx.select({
+          bytes: sql<string>`coalesce(sum(${studioLargeUploadSessions.byteLength}), 0)::text`,
+          files: sql<string>`count(*)::text`,
+        }).from(studioLargeUploadSessions).where(and(eq(studioLargeUploadSessions.contractId, input.contractId),
+          eq(studioLargeUploadSessions.tenantId, scope.tenantId), eq(studioLargeUploadSessions.status, 'reserved')));
+        if (BigInt(usage.bytes) + BigInt(pending!.bytes) + BigInt(input.byteLength) > BigInt(terms.studioLargeMediaUploads.totalBytes) ||
+          BigInt(usage.files) + BigInt(pending!.files) + 1n > BigInt(terms.studioLargeMediaUploads.maxFiles)) throw new Error('Upload allowance exhausted.');
+      }
       if (BigInt(usage.bytes) + BigInt(input.byteLength) > BigInt(allowance.totalBytes) ||
         BigInt(usage.files) + 1n > BigInt(allowance.maxFiles)) throw new Error('Upload allowance exhausted.');
     }
@@ -89,3 +99,4 @@ export function reserveStudioUpload(database: Database, userId: string, raw: unk
       artifact, alreadyReady: Boolean(prior?.readyAt) };
   });
 }
+
