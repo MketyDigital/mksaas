@@ -1,15 +1,18 @@
 /** @jest-environment node */
 import { eq } from 'drizzle-orm';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 
-import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions } from '@/shared/db/schema';
+import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, sharedJobs, studioArtifactRights, studioLargeUploadSessions } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { createStudioLargeUploadSession, finalizeNextStudioLargeUpload, issueStudioLargeUploadGrant, recoverNextStudioLargeUpload, releaseStudioLargeUploadReservation, sealStudioLargeUpload } from './studio-large-upload-sessions';
-import { readStudioUploadUsage, reserveStudioUpload } from './studio-upload-admission';
+import { releaseTerminalStudioUpload } from './studio-terminal-upload-release';
+import { studioTerminalUploadProof } from './studio-terminal-upload-evidence';
+import { readStudioUploadUsage, reserveStudioUpload, studioUploadPrefix } from './studio-upload-admission';
 
 it('reserves exact large-media quota, binds retries, and shares one allowance and promotes verified bytes', async () => {
   const fixture = await enterprisePostgres([externalIdentities, privateArtifactRevisions, productContracts,
-    productEngagements, projects, studioLargeUploadSessions]);
+    productEngagements, projects, sharedJobs, studioArtifactRights, studioLargeUploadSessions]);
   const previous = process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED;
   try {
     process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED = 'true';
@@ -111,6 +114,70 @@ it('reserves exact large-media quota, binds retries, and shares one allowance an
     const [after] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, sealed.artifactId));
     expect(after?.readyAt).not.toBeNull();
     expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });
+    // A second exhausted attempt is not a delivered file. A signed fence
+    // plus fresh active-key/block-list absence releases only that claim.
+    const old = new Date(Date.now() - 7_200_000);
+    const failedManifest = { version: 2, contentType: 'video/mp4', byteLength: 1, sha256: 'd'.repeat(64), chunkSha256: ['d'.repeat(64)] };
+    const manifestSha256 = createHash('sha256').update(JSON.stringify(failedManifest)).digest('hex');
+    const operationSha256 = 'e'.repeat(64);
+    const [failedArtifact] = await database.insert(privateArtifactRevisions).values({
+      tenantId, projectId: project.id, product: 'studio', storage: 'azure-blob',
+      sha256: failedManifest.sha256, byteLength: 1, contentType: 'video/mp4',
+      idempotencyKey: studioUploadPrefix(agreement.id) + operationSha256 + '-' + manifestSha256 + '-direct',
+    }).returning();
+    const [failed] = await database.insert(studioLargeUploadSessions).values({
+      tenantId, projectId: project.id, contractId: agreement.id, operationSha256, manifestSha256,
+      manifest: failedManifest, byteLength: 1, status: 'sealed', artifactId: failedArtifact.artifactId,
+      sealedBy: 'owner', expiresAt: old, grantExpiresAt: old, leaseExpiresAt: old, leaseToken: crypto.randomUUID(), promotionAttempts: 3,
+    }).returning();
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const pem = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' }));
+    const proof = studioTerminalUploadProof.parse({
+      kind: 'studio-terminal-upload-release-v1', tenantId, projectId: project.id, contractId: agreement.id,
+      sessionId: failed.id, artifactId: failedArtifact.artifactId, revisionId: failedArtifact.revisionId,
+      manifestSha256, outputSha256: failedManifest.sha256, account: 'fixture', stagingContainer: 'staging', artifactContainer: 'media',
+      leaseToken: failed.leaseToken, leaseExpiresAt: old.toISOString(), grantExpiresAt: old.toISOString(),
+      sessionExpiresAt: old.toISOString(), fencedAt: new Date(Date.now() - 60_000).toISOString(),
+      writerFenceEvidenceRef: 'ops:fixture', allWritersFenced: true,
+    });
+    const payload = Buffer.from(JSON.stringify(proof)), signature = sign(null, payload, privateKey);
+    const config = {
+      MKETY_STUDIO_TERMINAL_UPLOAD_RELEASE_ENABLED: 'true',
+      MKETY_STUDIO_TERMINAL_RELEASE_KEY_SHA256: createHash('sha256').update(pem).digest('hex'),
+      MKETY_SHARED_JOB_BLOB_ACCOUNT: 'fixture', MKETY_SHARED_JOB_BLOB_CONTAINER: 'media',
+      MKETY_STUDIO_STAGING_CONTAINER: 'staging',
+    };
+    const prior = Object.keys(config).map(key => [key, process.env[key]] as const);
+    Object.assign(process.env, config);
+    try {
+      const missing = () => new Response(null, { status: 404, headers: { 'x-ms-error-code': 'BlobNotFound' } });
+      const fetcher = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
+      const release = () => releaseTerminalStudioUpload({ database, payload, signature, publicKey: pem, signal, fetcher,
+        getReadToken: async () => 'reader', getCleanupToken: async () => 'cleanup' });
+      expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000001', files: '2' });
+      fetcher.mockResolvedValueOnce(missing()).mockResolvedValueOnce(new Response('<BlockList/>'));
+      await expect(release()).rejects.toThrow('release unavailable');
+      expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000001', files: '2' });
+      fetcher.mockClear();
+      fetcher.mockImplementation(async (url, options) => {
+        if (options?.method === 'DELETE') {
+          expect(String(url)).toContain('/staging/');
+          return new Response(null, { status: 202 });
+        }
+        return missing();
+      });
+      expect(await release()).toEqual({ state: 'released' });
+      expect(fetcher).toHaveBeenCalledTimes(6);
+      expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });
+      const [tombstone] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, failedArtifact.artifactId));
+      expect(tombstone.retiredAt).not.toBeNull();
+      expect(tombstone.readyAt).toBeNull();
+      expect(await release()).toEqual({ state: 'released' });
+      expect(fetcher).toHaveBeenCalledTimes(6);
+    } finally {
+      for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
+
   } finally {
     if (previous === undefined) delete process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED;
     else process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED = previous;

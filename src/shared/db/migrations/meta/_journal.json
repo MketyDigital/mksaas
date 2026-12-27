@@ -687,6 +687,13 @@
       "when": 1798379872816,
       "tag": "0097_studio_export_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798379872817,
+      "tag": "0098_studio_terminal_upload_release",
+      "breakpoints": true
     }
   ]
 }

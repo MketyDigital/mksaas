@@ -111,7 +111,8 @@ export async function recoverStudioExport(input: {
     if (price.routeId !== original.policyId || price.projectId !== projectId || price.provider !== 'studio-cpu' ||
         price.version !== 'cpu-processing-v1' || receipt.outputArtifact || receipt.videoReview) throw unavailable();
     const charge = calculateCapabilityCharge(price, receipt);
-    if (charge.reserved !== hold.reservedMinor || charge.providerReserved !== hold.reservedProviderCostUsdMicros) throw unavailable();
+    if (charge.reserved !== hold.reservedMinor || charge.providerReserved !== hold.reservedProviderCostUsdMicros ||
+        (hold.status === 'settled' && (charge.actual !== hold.actualMinor || charge.providerActual !== hold.actualProviderCostUsdMicros))) throw unavailable();
     await createProductContractService(tx).settleRecordedCapability({ tenantId, productKey: 'studio', engagementId }, contractId, identity.requestKey);
     await createPostgresArtifactIndex(tx).markReady({ revision, storage: 'azure-blob',
       sha256: original.manifest.sha256, byteLength: original.manifest.byteLength, contentType: 'video/mp4' }, signal);

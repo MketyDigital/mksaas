@@ -27,7 +27,17 @@ export async function readStudioUploadUsage(database: DbRead, tenantId: string, 
     bytes: sql<string>`coalesce(sum(${privateArtifactRevisions.byteLength}), 0)::text`,
     files: sql<string>`count(*)::text`,
   }).from(privateArtifactRevisions).where(and(eq(privateArtifactRevisions.tenantId, tenantId),
-    eq(privateArtifactRevisions.product, 'studio'), like(privateArtifactRevisions.idempotencyKey, studioUploadPrefix(contractId) + '%')));
+    eq(privateArtifactRevisions.product, 'studio'), like(privateArtifactRevisions.idempotencyKey, studioUploadPrefix(contractId) + '%'),
+    sql`NOT EXISTS (SELECT 1 FROM ${studioLargeUploadSessions} WHERE
+      ${studioLargeUploadSessions.contractId} = ${contractId} AND
+      ${studioLargeUploadSessions.tenantId} = ${privateArtifactRevisions.tenantId} AND
+      ${studioLargeUploadSessions.projectId} = ${privateArtifactRevisions.projectId} AND
+      ${studioLargeUploadSessions.status} = 'released' AND
+      ${studioLargeUploadSessions.stagingCleanedAt} IS NOT NULL AND
+      ${studioLargeUploadSessions.terminalRelease}->'proof'->>'artifactId' = ${privateArtifactRevisions.artifactId}::text AND
+      ${studioLargeUploadSessions.terminalRelease}->'proof'->>'revisionId' = ${privateArtifactRevisions.revisionId}::text AND
+      ${privateArtifactRevisions.retiredAt} IS NOT NULL AND ${privateArtifactRevisions.readyAt} IS NULL AND
+      ${privateArtifactRevisions.retirementReview}->>'kind' = 'studio-terminal-upload-release-v1')`));
   const [pending] = await database.select({
     bytes: sql<string>`coalesce(sum(${studioLargeUploadSessions.byteLength}), 0)::text`,
     files: sql<string>`count(*)::text`,
