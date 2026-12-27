@@ -84,7 +84,7 @@ jobs:
           python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py test_independent_evidence.py test_content_preflight.py test_visual_assessment.py
           cd ../p6
           PYTHONPATH=../studio-ltx python3 -m unittest -v test_collect_aca_execution.py test_supplier_cost_report.py test_reconcile_exact_gpu_meter.py
-          sh -n build.sh
+          sh -n ../studio-ltx/build.sh
 
   node-oci-arm64:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64 }}

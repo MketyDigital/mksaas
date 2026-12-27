@@ -37,6 +37,7 @@ export async function recoverStudioExport(input: {
   const [stored] = await database.select().from(studioCpuRenderPlans).where(eq(studioCpuRenderPlans.jobId, jobId));
   const original = studioExportState.parse(stored?.exportState);
   if (original.phase === 'reserved' || original.planSha256 !== plan.planSha256) throw unavailable();
+  const manifest = original.manifest;
   const originalJson = JSON.stringify(original);
   const revision = { ...scope, artifactId: original.artifactId, revisionId: original.revisionId };
   const identity = studioCpuRenderOutputIdentity({ tenantId, projectId, contractId, jobId });
@@ -78,18 +79,18 @@ export async function recoverStudioExport(input: {
       eq(privateArtifactRevisions.revisionId, original.revisionId), eq(privateArtifactRevisions.tenantId, tenantId),
       eq(privateArtifactRevisions.projectId, projectId), eq(privateArtifactRevisions.product, 'studio'),
       eq(privateArtifactRevisions.idempotencyKey, identity.artifactKey)));
-    if (!artifact || artifact.retiredAt || artifact.sha256 !== original.manifest.sha256 ||
-        artifact.byteLength !== original.manifest.byteLength || artifact.storage !== 'azure-blob' || artifact.contentType !== 'video/mp4') throw unavailable();
+    if (!artifact || artifact.retiredAt || artifact.sha256 !== manifest.sha256 ||
+        artifact.byteLength !== manifest.byteLength || artifact.storage !== 'azure-blob' || artifact.contentType !== 'video/mp4') throw unavailable();
     stop.throwIfAborted();
     return row.engagementId;
   }
   await authorize(database, signal);
   const proof = await verifyAzureStudioExport({ account: input.account, container: input.container,
     getReadToken: input.getReadToken, fetcher: input.fetcher }, { revision, attemptId: original.attemptId,
-    manifest: original.manifest, ...('versionId' in original ? { versionId: original.versionId } : {}),
+    manifest, ...('versionId' in original ? { versionId: original.versionId } : {}),
     authorize: async stop => { await authorize(database, stop); } }, signal);
   const verified = original.phase === 'staged' ? requireStudioExportTransition(original, { ...original, phase: 'verified', versionId: proof.versionId }) : original;
-  const result = { artifactId: original.artifactId, status: 'rights-review-required', sha256: original.manifest.sha256,
+  const result = { artifactId: original.artifactId, status: 'rights-review-required', sha256: manifest.sha256,
     contentType: 'video/mp4', durationMs: render.expectedDurationMs, version: 'cpu-processing-v1', compute: 'cpu' };
   return database.transaction(async tx => {
     const [agreement] = await tx.select({ id: productContracts.id }).from(productContracts)
@@ -115,7 +116,7 @@ export async function recoverStudioExport(input: {
         (hold.status === 'settled' && (charge.actual !== hold.actualMinor || charge.providerActual !== hold.actualProviderCostUsdMicros))) throw unavailable();
     await createProductContractService(tx).settleRecordedCapability({ tenantId, productKey: 'studio', engagementId }, contractId, identity.requestKey);
     await createPostgresArtifactIndex(tx).markReady({ revision, storage: 'azure-blob',
-      sha256: original.manifest.sha256, byteLength: original.manifest.byteLength, contentType: 'video/mp4' }, signal);
+      sha256: manifest.sha256, byteLength: manifest.byteLength, contentType: 'video/mp4' }, signal);
     const published = verified.phase === 'published' ? verified : requireStudioExportTransition(verified, {
       ...original, phase: 'published', versionId: proof.versionId,
     });
