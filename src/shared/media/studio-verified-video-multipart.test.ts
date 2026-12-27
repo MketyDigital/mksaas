@@ -1,3 +1,4 @@
+/** @jest-environment node */
 import { createHash } from 'node:crypto';
 
 import { studioVerifiedVideoMultipart } from './studio-verified-video-multipart';
