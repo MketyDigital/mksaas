@@ -1,4 +1,4 @@
-import { and, eq, like, sql } from 'drizzle-orm';
+import { and, eq, like, or, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
@@ -7,6 +7,7 @@ import { externalIdentities, privateArtifactRevisions, productContracts, product
 import { CLIENT_UPLOAD_KEY_PREFIX } from '@/shared/infrastructure/private-artifact-content';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 import { STUDIO_EXTENDED_UPLOAD_BYTES, studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
+import { studioUploadManifest } from '@/shared/infrastructure/studio-upload-manifest';
 
 import { productTerms, studioContractRole } from './terms';
 
@@ -15,6 +16,7 @@ const uploadInput = z.strictObject({
   contractId: id, engagementId: id, projectId: id, operationKey: id,
   byteLength: z.number().int().min(1).max(STUDIO_EXTENDED_UPLOAD_BYTES), sha256: z.string().regex(/^[a-f0-9]{64}$/),
   contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac', 'video/mp4']),
+  chunkSha256: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(12).optional(),
 });
 export const studioUploadPrefix = (contractId: string) => CLIENT_UPLOAD_KEY_PREFIX + 'studio-' + id.parse(contractId) + '-';
 
@@ -36,6 +38,10 @@ export function reserveStudioUpload(database: Database, userId: string, raw: unk
   const input = uploadInput.parse(raw);
   signal.throwIfAborted();
   if (input.byteLength > studioUploadByteLimit()) throw new Error('Upload unavailable.');
+  const manifest = input.chunkSha256 === undefined ? undefined : studioUploadManifest.parse({
+    byteLength: input.byteLength, sha256: input.sha256, chunkSha256: input.chunkSha256,
+  });
+  if (manifest && process.env.MKETY_STUDIO_RESUMABLE_UPLOADS_ENABLED !== 'true') throw new Error('Upload unavailable.');
   if(input.contentType==='video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED!=='true')throw new Error('Video upload unavailable.');
   return database.transaction(async (tx) => {
     const [engagement] = await tx.select().from(productEngagements)
@@ -54,13 +60,21 @@ export function reserveStudioUpload(database: Database, userId: string, raw: unk
     const allowance = terms.studioUploads;
     if (!allowance || !studioContractRole(terms, seats[0]!.subject) || !terms.studioProjectIds?.includes(project.id) ||
       !terms.capabilities.includes('media-upload') || input.byteLength > allowance.maxFileBytes) throw new Error('Upload unavailable.');
-    const key = 'studio-' + agreement.id + '-' + createHash('sha256').update(JSON.stringify([userId, input.operationKey])).digest('hex');
+    const operation = 'studio-' + agreement.id + '-' + createHash('sha256').update(JSON.stringify([userId, input.operationKey])).digest('hex');
+    // Pin the ordered manifest in the existing immutable request identity. The
+    // engagement lock prevents another manifest or single-upload mode from
+    // claiming the same operation. No new schema or unbounded block IDs.
+    const key = operation + (manifest ? '-' + createHash('sha256').update(JSON.stringify(manifest.chunkSha256)).digest('hex') : '');
     const indexedKey = CLIENT_UPLOAD_KEY_PREFIX + key;
     const scope = { product: 'studio' as const, tenantId: engagement.tenantId, projectId: project.id };
-    const [prior] = await tx.select().from(privateArtifactRevisions).where(and(eq(privateArtifactRevisions.tenantId, scope.tenantId),
-      eq(privateArtifactRevisions.product, 'studio'), eq(privateArtifactRevisions.idempotencyKey, indexedKey)));
+    const previous = await tx.select().from(privateArtifactRevisions).where(and(eq(privateArtifactRevisions.tenantId, scope.tenantId),
+      eq(privateArtifactRevisions.product, 'studio'), or(
+        eq(privateArtifactRevisions.idempotencyKey, CLIENT_UPLOAD_KEY_PREFIX + operation),
+        like(privateArtifactRevisions.idempotencyKey, CLIENT_UPLOAD_KEY_PREFIX + operation + '-%')))).limit(2);
+    if (previous.length > 1) throw new Error('Upload operation conflict.');
+    const [prior] = previous;
     if (prior) {
-      if (prior.projectId !== project.id || prior.retiredAt || prior.storage !== 'azure-blob' ||
+      if (prior.idempotencyKey !== indexedKey || prior.projectId !== project.id || prior.retiredAt || prior.storage !== 'azure-blob' ||
         prior.byteLength !== input.byteLength || prior.sha256 !== input.sha256 || prior.contentType !== input.contentType) throw new Error('Upload operation conflict.');
     } else {
       const usage = await readStudioUploadUsage(tx, scope.tenantId, agreement.id);
@@ -70,6 +84,7 @@ export function reserveStudioUpload(database: Database, userId: string, raw: unk
     const metadata = { storage: 'azure-blob' as const, byteLength: input.byteLength, sha256: input.sha256, contentType: input.contentType };
     const artifact = await createPostgresArtifactIndex(tx).reserveOutput({ ...scope, idempotencyKey: indexedKey }, metadata, signal);
     return { scope, contract: { productKey: 'studio' as const, tenantId: scope.tenantId, engagementId: engagement.id },
-      contractId: agreement.id, rateVersion: terms.rateVersion, key, metadata, artifactId: artifact.revision.artifactId };
+      contractId: agreement.id, rateVersion: terms.rateVersion, key, metadata, artifactId: artifact.revision.artifactId,
+      artifact, alreadyReady: Boolean(prior?.readyAt) };
   });
 }

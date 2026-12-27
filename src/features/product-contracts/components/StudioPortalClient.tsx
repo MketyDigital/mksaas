@@ -5,11 +5,12 @@ import { useEffect, useRef, useState } from 'react';
 import { StudioBriefIntake } from './StudioBriefIntake';
 import { StudioSpeechPanel } from './StudioSpeechPanel';
 import { StudioVideoRequestPanel } from './StudioVideoRequestPanel';
+import { type StudioUploadProgress, uploadStudioResumable } from './studio-resumable-upload';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
-type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; resumableUploadsEnabled?: boolean; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioTrial?: { maxAttempts: number; maxDurationMs: number; modes: string[] }; studioPromotionPercent?: number; studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
@@ -27,7 +28,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
   const [file, setFile] = useState<File | null>(null);
   const [preview,setPreview]=useState<{artifactId:string;url:string;contractId:string}|null>(null);
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview.url);},[preview]);
-  const uploadRetry = useRef<{ file: File; projectId: string; contractId: string; key: string } | null>(null);
+  const uploadRetry = useRef<{ file: File; projectId: string; contractId: string; key: string; resumable: boolean; progress: StudioUploadProgress } | null>(null);
   const lock = useRef(false);
 
   async function exclusive(work: () => Promise<void>) {
@@ -117,14 +118,23 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
     await exclusive(async () => {
       if (selectedFile.size < 1 || selectedFile.size > detail.uploadAllowance!.maxFileBytes) throw new Error('File size');
       const prior = uploadRetry.current;
-      const key = prior?.file === selectedFile && prior.projectId === uploadProject && prior.contractId === agreement.contractId ? prior.key : crypto.randomUUID();
-      uploadRetry.current = { file: selectedFile, projectId: uploadProject, contractId: agreement.contractId, key };
-      const response = await fetch('/api/studio/uploads', { method: 'POST', headers: {
-        'Content-Type': selectedFile.type, 'x-studio-contract': agreement.contractId, 'x-studio-engagement': agreement.engagementId,
-        'x-studio-project': uploadProject, 'x-studio-upload-key': key,
-      }, body: selectedFile });
-      if (!response.ok) throw new Error('Upload unavailable');
-      const receipt = await response.json() as { artifactId: string };
+      const attempt = prior?.file === selectedFile && prior.projectId === uploadProject && prior.contractId === agreement.contractId
+        ? prior : { file: selectedFile, projectId: uploadProject, contractId: agreement.contractId, key: crypto.randomUUID(),
+          resumable: detail.resumableUploadsEnabled === true && selectedFile.size > 2_000_000, progress: { nextBlock: 0 } };
+      uploadRetry.current = attempt;
+      const headers = { 'x-studio-contract': agreement.contractId, 'x-studio-engagement': agreement.engagementId,
+        'x-studio-project': uploadProject, 'x-studio-upload-key': attempt.key };
+      let receipt: { artifactId: string };
+      if (attempt.resumable) {
+        receipt = await uploadStudioResumable(selectedFile, headers, attempt.progress, (done, total) =>
+          setMessage('Uploading media: ' + done + ' of ' + total + ' blocks verified.'));
+      } else {
+        const response = await fetch('/api/studio/uploads', { method: 'POST', headers: {
+          ...headers, 'Content-Type': selectedFile.type,
+        }, body: selectedFile });
+        if (!response.ok) throw new Error('Upload unavailable');
+        receipt = await response.json() as { artifactId: string };
+      }
       uploadRetry.current = null; await open(agreement);
       setMessage('Upload verified. Artifact ' + receipt.artifactId + ' awaits rights review before use.');
     });

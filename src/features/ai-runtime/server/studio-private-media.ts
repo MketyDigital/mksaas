@@ -1,6 +1,7 @@
 import type { Database } from '@/shared/db';
 import { createAzureBlobArtifactContent } from '@/shared/infrastructure/azure-blob-artifact-content';
 import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
+import { createAzureStudioBlockUpload } from '@/shared/infrastructure/azure-studio-block-upload';
 import type { PrivateObjectContent } from '@/shared/infrastructure/private-artifact-content';
 
 import { createPrivateMediaCapabilities } from './private-media-capabilities';
@@ -21,6 +22,7 @@ export function createStudioPrivateMedia(database: Database, fetcher: typeof fet
     media: capabilities.media,
     content: capabilities.content,
     uploads: capabilities.uploads,
+    blocks: createAzureStudioBlockUpload({ account, container, getStorageToken, fetcher }),
     transcription: capabilities.transcription,
     /** Read-only preflight before paid generation. A private reachable container
      * is necessary but not proof of write RBAC; real write acceptance is P6.00.

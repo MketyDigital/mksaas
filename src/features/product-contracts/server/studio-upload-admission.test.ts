@@ -43,6 +43,21 @@ it('enforces exact agreement upload allowance atomically, including pending rese
     }
     await reserveStudioUpload(database, 'owner', { ...input, operationKey: crypto.randomUUID(), byteLength: 4 }, signal, now);
     await expect(reserveStudioUpload(database, 'owner', { ...input, operationKey: crypto.randomUUID(), byteLength: 1 }, signal, now)).rejects.toThrow('allowance exhausted');
+    const old = process.env.MKETY_STUDIO_RESUMABLE_UPLOADS_ENABLED;
+    try {
+      process.env.MKETY_STUDIO_RESUMABLE_UPLOADS_ENABLED = 'true';
+      // Isolated fixture raises the agreement allowance for this second scenario.
+      await database.update(productContracts).set({ terms: { ...terms, studioUploads: { totalBytes: '30', maxFiles: 5, maxFileBytes: 8 } } }).where(eq(productContracts.id, agreement.id));
+      const chunked = { ...input, operationKey: crypto.randomUUID(), chunkSha256: ['d'.repeat(64)] };
+      const held = await reserveStudioUpload(database, 'owner', chunked, signal, now);
+      expect((await reserveStudioUpload(database, 'owner', chunked, signal, now)).artifactId).toBe(held.artifactId);
+      await expect(reserveStudioUpload(database, 'owner', { ...chunked, chunkSha256: ['e'.repeat(64)] }, signal, now)).rejects.toThrow('conflict');
+      await expect(reserveStudioUpload(database, 'owner', { ...chunked, chunkSha256: undefined }, signal, now)).rejects.toThrow('conflict');
+      expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '16', files: '3' });
+    } finally {
+      if (old === undefined) delete process.env.MKETY_STUDIO_RESUMABLE_UPLOADS_ENABLED;
+      else process.env.MKETY_STUDIO_RESUMABLE_UPLOADS_ENABLED = old;
+    }
     await database.update(productContracts).set({ terms: { ...terms, studioUploads: undefined } }).where(eq(productContracts.id, agreement.id));
     await expect(reserveStudioUpload(database, 'owner', { ...input, operationKey: crypto.randomUUID(), byteLength: 1 }, signal, now)).rejects.toThrow('Upload unavailable');
   } finally { await fixture.client.close(); }
