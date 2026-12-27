@@ -6,7 +6,7 @@ import { studioDirectMediaEnabled } from '@/shared/infrastructure/studio-direct-
 import { studioResumableUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import {
   externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
-  studioArtifactRights, studioJobLinks, tenantMemberships, tenants,
+  studioArtifactRights, studioJobLinks, studioLargeUploadSessions, tenantMemberships, tenants,
 } from '@/shared/db/schema';
 
 import { studioJobInputsVisible } from './studio-job-links';
@@ -86,10 +86,20 @@ export async function readStudioPortal(database: Database, userId: string, contr
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
     ...row.terms.studioUploads, maxFileBytes: studioDirectMediaEnabled() ? row.terms.studioUploads.maxFileBytes : Math.min(row.terms.studioUploads.maxFileBytes, studioResumableUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
+  const rangeIds = new Set<string>();
+  if (process.env.MKETY_STUDIO_RANGE_MEDIA_ENABLED === 'true' && process.env.MKETY_STUDIO_MEDIA_DELIVERY_ENABLED === 'true' &&
+      process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true' && media.length) {
+    const direct = await database.select({ artifactId: studioLargeUploadSessions.artifactId }).from(studioLargeUploadSessions)
+      .where(and(eq(studioLargeUploadSessions.contractId, row.contract.id), eq(studioLargeUploadSessions.tenantId, row.tenantId),
+        eq(studioLargeUploadSessions.status, 'promoted'), inArray(studioLargeUploadSessions.artifactId, media.map(item => item.artifactId))));
+    for (const item of direct) if (item.artifactId) rangeIds.add(item.artifactId);
+  }
   return { agreement, jobs, uploadAllowance, uploadResumeScope: uploadAllowance ? createHash('sha256').update(JSON.stringify([userId,row.contract.id])).digest('hex') : undefined, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
-    ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&
+    ...item, canRangePreview: rangeIds.has(item.artifactId) && item.contentType === 'video/mp4' &&
+      row.terms.capabilities.includes('media-delivery') && Array.isArray(capabilities) && capabilities.includes('media-delivery'),
+    canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
       (['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType) || (item.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true' &&
-        (item.byteLength <= 24_000_000 || process.env.MKETY_STUDIO_LARGE_TRANSFERS_ENABLED === 'true'))),
+        (item.byteLength <= 24_000_000 || (item.byteLength <= 96_000_000 && process.env.MKETY_STUDIO_LARGE_TRANSFERS_ENABLED === 'true')))),
   })), activity, tenantId: row.tenantId, capabilities: row.terms.capabilities };
 }

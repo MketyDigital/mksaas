@@ -19,6 +19,7 @@ export const studioLargeUploadSessions = appSchema.table('studio_large_upload_se
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   grantExpiresAt: timestamp('grant_expires_at', { withTimezone: true }),
   releasedAt: timestamp('released_at', { withTimezone: true }),
+  stagingCleanedAt: timestamp('staging_cleaned_at', { withTimezone: true }),
   artifactId: uuid('artifact_id'),
   sealedBy: varchar('sealed_by', { length: 255 }),
   leaseToken: uuid('lease_token'),

@@ -9,7 +9,7 @@ import { uploadStudioVideo } from './studio-direct-video-upload';
 import { persistentStudioUpload, type StudioUploadProgress, uploadStudioResumable } from './studio-resumable-upload';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
-type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
+type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean; canRangePreview?: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
 type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; directMediaEnabled?: boolean; resumableUploadsEnabled?: boolean; uploadResumeScope?: string; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioTrial?: { maxAttempts: number; maxDurationMs: number; modes: string[] }; studioPromotionPercent?: number; studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
@@ -28,7 +28,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
   const [uploadProject, setUploadProject] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [preview,setPreview]=useState<{artifactId:string;url:string;contractId:string}|null>(null);
-  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview.url);},[preview]);
+  useEffect(()=>()=>{if(preview?.url.startsWith('blob:'))URL.revokeObjectURL(preview.url);},[preview]);
   const uploadRetry = useRef<{ file: File; projectId: string; contractId: string; key: string; resumable: boolean; progress: StudioUploadProgress; save?: () => void; clear?: () => void } | null>(null);
   const lock = useRef(false);
 
@@ -99,7 +99,13 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
     });
   }
   async function previewVideo(item:Media){
-    if(!detail?.tenantId||!item.canDownload||item.contentType!=='video/mp4'||item.byteLength>24_000_000)return;
+    if(!detail?.tenantId||item.contentType!=='video/mp4')return;
+    if(item.canRangePreview){
+      const query=new URLSearchParams({...target(detail.agreement),tenantId:detail.tenantId,projectId:item.projectId,artifactId:item.artifactId});
+      setPreview({artifactId:item.artifactId,contractId:detail.agreement.contractId,url:'/api/studio/media/range?'+query});
+      return;
+    }
+    if(!item.canDownload||item.byteLength>24_000_000)return;
     const agreement=detail.agreement;
     const tenantId=detail.tenantId;
     await exclusive(async()=>{
@@ -228,11 +234,11 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
             </div> : <p className="text-sm">New uploads are unavailable for this agreement.</p>}
             {detail.media.map((item) => <div key={item.artifactId} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
               <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
-              {item.contentType==='video/mp4'&&item.canDownload&&item.byteLength<=24_000_000?<button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={()=>void previewVideo(item)}>Preview</button>:null}
+              {item.contentType==='video/mp4'&&(item.canRangePreview||(item.canDownload&&item.byteLength<=24_000_000))?<button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={()=>void previewVideo(item)}>Preview</button>:null}
               <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
             </div>)}
           </div>
-          {preview?.contractId===detail.agreement.contractId&&detail.media.some(item=>item.artifactId===preview.artifactId&&item.canDownload)?<section className="space-y-2 rounded border p-3">
+          {preview?.contractId===detail.agreement.contractId&&detail.media.some(item=>item.artifactId===preview.artifactId&&(item.canDownload||item.canRangePreview))?<section className="space-y-2 rounded border p-3">
             <h3 className="font-semibold">Private video preview</h3>
             <p className="text-sm">The original approved clip may not yet contain captions. No public link is created.</p>
             {/* This is a preview of the approved original, not a generated caption track. Caption production belongs to the media processing phase. */}

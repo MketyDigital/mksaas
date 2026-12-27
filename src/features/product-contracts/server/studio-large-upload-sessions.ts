@@ -246,3 +246,42 @@ export async function finalizeNextStudioLargeUpload(
   });
   return true;
 }
+
+/** Release abandoned reservations only after the grant and session have
+ * expired, plus a drain window, and the staging adapter confirms absence.
+ * Promoted artifacts are never deleted by this worker. Failed sealed
+ * sessions retain the immutable artifact claim for separate reconciliation. */
+export async function cleanupNextStudioLargeUpload(
+  database: Database,
+  cleanup: (target: { tenantId: string; sessionId: string }, signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+  now = new Date(),
+) {
+  const cutoff = new Date(now.getTime() - 60 * 60_000);
+  const [candidate] = await database.select({
+    session: studioLargeUploadSessions, engagementId: productContracts.engagementId,
+  }).from(studioLargeUploadSessions).innerJoin(productContracts, eq(productContracts.id, studioLargeUploadSessions.contractId))
+    .where(and(isNull(studioLargeUploadSessions.stagingCleanedAt),
+      or(isNull(studioLargeUploadSessions.grantExpiresAt), lte(studioLargeUploadSessions.grantExpiresAt, cutoff)),
+      or(and(eq(studioLargeUploadSessions.status, 'reserved'), lte(studioLargeUploadSessions.expiresAt, cutoff)),
+        eq(studioLargeUploadSessions.status, 'promoted'))))
+    .orderBy(asc(studioLargeUploadSessions.createdAt)).limit(1);
+  if (!candidate) return false;
+  const { session } = candidate;
+  signal.throwIfAborted();
+  if (session.grantExpiresAt) await cleanup({ tenantId: session.tenantId, sessionId: session.id }, signal);
+  signal.throwIfAborted();
+  return database.transaction(async tx => {
+    const [engagement] = await tx.select().from(productEngagements).where(eq(productEngagements.id, candidate.engagementId)).for('update');
+    if (!engagement || engagement.tenantId !== session.tenantId) throw unavailable();
+    const [current] = await tx.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, session.id));
+    if (!current || current.stagingCleanedAt || current.status !== session.status ||
+        (current.grantExpiresAt && current.grantExpiresAt > cutoff) ||
+        (current.status === 'reserved' && current.expiresAt > cutoff)) return false;
+    await tx.update(studioLargeUploadSessions).set(current.status === 'reserved'
+      ? { status: 'released', releasedAt: now, stagingCleanedAt: now }
+      : { stagingCleanedAt: now }).where(eq(studioLargeUploadSessions.id, session.id));
+    signal.throwIfAborted();
+    return true;
+  });
+}

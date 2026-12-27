@@ -7,7 +7,7 @@ import { configuredStudioVideoOutputRecovery } from '@/features/ai-runtime/serve
 import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from '@/features/ai-runtime/server/studio-video-recovery';
 import { configuredStudioVideoNonDispatchLookup } from '@/features/ai-runtime/server/studio-video-transport';
 import { finalizeRecoveredWorkspaceSandboxTasks, recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
-import { finalizeNextStudioLargeUpload } from '@/features/product-contracts/server/studio-large-upload-sessions';
+import { cleanupNextStudioLargeUpload, finalizeNextStudioLargeUpload } from '@/features/product-contracts/server/studio-large-upload-sessions';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { createArtifactVerificationHandlers } from '@/shared/infrastructure/artifact-verification-job';
@@ -16,6 +16,7 @@ import { createAzureJobDelivery } from '@/shared/infrastructure/azure-job-delive
 import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
 import { readAzureStudioStagingIdentity } from '@/shared/infrastructure/azure-studio-direct-upload';
 import { promoteAzureStudioStaging } from '@/shared/infrastructure/azure-studio-promotion';
+import { cleanupAzureStudioStaging } from '@/shared/infrastructure/azure-studio-staging-cleanup';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import type { JobProviderStatusLookup } from '@/shared/infrastructure/job-provider-status';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
@@ -103,6 +104,19 @@ export function startSharedJobFunctions(
     if (!blobAccount || !blobContainer || !stagingContainer || stagingContainer === blobContainer ||
         !process.env.MKETY_STUDIO_PROMOTION_CLIENT_ID) throw new Error('Studio promotion configuration unavailable.');
     const promotionToken = createAzureStorageTokenSource('MKETY_STUDIO_PROMOTION', fetch, true);
+    if (process.env.MKETY_STUDIO_STAGING_CLEANUP_ENABLED === 'true') {
+      const cleanupToken = createAzureStorageTokenSource('MKETY_STUDIO_STAGING_CLEANUP', fetch, true);
+      app.timer('cleanupStudioDirectMedia', {
+        schedule: '45 */5 * * * *', useMonitor: true,
+        handler: async (_timer, context) => {
+          const signal = AbortSignal.timeout(30_000);
+          const cleaned = await withRequestDatabase(database => cleanupNextStudioLargeUpload(database, (target, taskSignal) =>
+            cleanupAzureStudioStaging({ ...target, account: blobAccount, stagingContainer, artifactContainer: blobContainer,
+              getStorageToken: cleanupToken }, taskSignal), signal));
+          context.log('Studio staging cleanup.', { cleaned });
+        },
+      });
+    }
     app.timer('finalizeStudioDirectMedia', {
       schedule: '15 */5 * * * *', useMonitor: true,
       handler: async (_timer, context) => {

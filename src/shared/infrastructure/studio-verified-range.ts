@@ -1,0 +1,67 @@
+import { createHash } from 'node:crypto';
+
+import { privateArtifactKey, type PrivateArtifact } from './private-artifacts';
+import { readPrivateObject } from './read-private-object';
+import { STUDIO_V2_BLOCK_BYTES, studioLargeMediaBlock, studioLargeMediaManifest, type StudioLargeMediaManifest } from './studio-large-media-plan';
+
+export function studioVerifiedRange(header: string | null, byteLength: number) {
+  const match = /^bytes=(\d{0,11})-(\d{0,11})$/.exec(header ?? '');
+  if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(byteLength) || byteLength < 1) return null;
+  let start: number, end: number;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!suffix) return null;
+    start = Math.max(0, byteLength - suffix);
+    end = byteLength - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Math.min(Number(match[2]), byteLength - 1) : byteLength - 1;
+  }
+  if (start >= byteLength || end < start) return null;
+  const blockIndex = Math.floor(start / STUDIO_V2_BLOCK_BYTES);
+  const block = studioLargeMediaBlock(byteLength, blockIndex);
+  return { start, end: Math.min(end, block.offset + block.length - 1), blockIndex, block };
+}
+
+/** Verify the complete aligned block against the persisted manifest before
+ * returning the requested subset. The adapter never downloads the whole MP4. */
+export async function readAzureStudioVerifiedRange(config: {
+  account: string; container: string; artifact: PrivateArtifact; manifest: StudioLargeMediaManifest;
+  range: NonNullable<ReturnType<typeof studioVerifiedRange>>;
+  getStorageToken(signal: AbortSignal): Promise<string>; fetcher?: typeof fetch;
+}, signal: AbortSignal) {
+  const { artifact } = config;
+  const manifest = studioLargeMediaManifest.parse(config.manifest);
+  const selected = config.range;
+  const checked = studioVerifiedRange('bytes=' + selected.start + '-' + selected.end, artifact.byteLength);
+  if (!checked || checked.blockIndex !== selected.blockIndex || checked.block.offset !== selected.block.offset ||
+      checked.block.length !== selected.block.length || checked.end !== selected.end ||
+      !/^[a-z0-9]{3,24}$/.test(config.account) ||
+      !/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9]$/.test(config.container) ||
+      artifact.storage !== 'azure-blob' || artifact.revision.product !== 'studio' ||
+      artifact.contentType !== 'video/mp4' || manifest.byteLength !== artifact.byteLength || manifest.sha256 !== artifact.sha256) {
+    throw new Error('Studio media range unavailable.');
+  }
+  const { offset, length } = checked.block;
+  const end = offset + length - 1;
+  const token = await config.getStorageToken(signal);
+  signal.throwIfAborted();
+  const response = await (config.fetcher ?? fetch)('https://' + config.account + '.blob.core.windows.net/' +
+    config.container + '/' + privateArtifactKey(artifact.revision), {
+    method: 'GET', signal, cache: 'no-store', redirect: 'error',
+    headers: { Authorization: 'Bearer ' + token, 'x-ms-version': '2023-11-03', 'x-ms-date': new Date().toUTCString(),
+      Range: 'bytes=' + offset + '-' + end, 'Accept-Encoding': 'identity' },
+  });
+  if (response.status !== 206 || !response.body || response.headers.has('content-encoding') ||
+      response.headers.get('content-range') !== 'bytes ' + offset + '-' + end + '/' + manifest.byteLength ||
+      response.headers.get('content-length') !== String(length)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Studio media range unavailable.');
+  }
+  const bytes = await readPrivateObject(response.body, length, length, signal);
+  if (bytes.byteLength !== length || createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== manifest.chunkSha256[checked.blockIndex]) {
+    throw new Error('Studio media block checksum mismatch.');
+  }
+  signal.throwIfAborted();
+  return bytes.slice(checked.start - offset, checked.end - offset + 1);
+}

@@ -37,7 +37,9 @@ export function createStudioWorkAuthorizer(input: {
     const { request, database } = input;
     const token = request.cookies.get(studioCookie)?.value;
     if (process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true' || !token ||
-      request.nextUrl.origin !== studioOrigin || request.headers.get('origin') !== studioOrigin ||
+      request.nextUrl.origin !== studioOrigin || (request.headers.get('origin') !== studioOrigin &&
+        !(request.method === 'GET' && request.nextUrl.pathname === '/api/studio/media/range' && capability === 'media-delivery' &&
+          !request.headers.get('origin') && request.headers.get('sec-fetch-site') === 'same-origin')) ||
       contract.productKey !== 'studio' || scope.product !== 'studio' || scope.tenantId !== contract.tenantId) {
       throw unavailable();
     }
