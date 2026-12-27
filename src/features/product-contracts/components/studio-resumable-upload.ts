@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
+
 import { STUDIO_UPLOAD_BLOCK_BYTES, type StudioUploadManifest } from '@/shared/infrastructure/studio-upload-manifest';
 
 export type StudioUploadProgress = { manifest?: StudioUploadManifest; nextBlock: number };
@@ -7,12 +10,14 @@ async function sha(bytes: ArrayBuffer) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), value => value.toString(16).padStart(2, '0')).join('');
 }
 export async function manifestFor(file: File): Promise<StudioUploadManifest> {
-  const fullHash = await sha(await file.arrayBuffer());
+  const fullHash = sha256.create();
   const chunkSha256: string[] = [];
   for (let offset = 0; offset < file.size; offset += STUDIO_UPLOAD_BLOCK_BYTES) {
-    chunkSha256.push(await sha(await file.slice(offset, offset + STUDIO_UPLOAD_BLOCK_BYTES).arrayBuffer()));
+    const bytes = await file.slice(offset, offset + STUDIO_UPLOAD_BLOCK_BYTES).arrayBuffer();
+    fullHash.update(new Uint8Array(bytes));
+    chunkSha256.push(await sha(bytes));
   }
-  return { byteLength: file.size, sha256: fullHash, chunkSha256 };
+  return { byteLength: file.size, sha256: bytesToHex(fullHash.digest()), chunkSha256 };
 }
 
 /** Local retry cursor only; the server still binds every operation to the

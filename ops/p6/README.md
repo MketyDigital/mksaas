@@ -48,3 +48,6 @@ overruns with real provider evidence before enabling production routes.
 No resources were provisioned or deployed by this change. P6 acceptance remains
 open until CI and the separately authorized Azure and sandbox acceptance checks
 have passed. Do not infer a signed allocation receipt from the observation file.
+
+## GB-scale media foundation (not activated)
+Migration 0091 changes only the artifact byte-length representation to bigint; the existing 0090 size constraint remains intact. Review the table rewrite/lock on an isolated database before applying. Existing JavaScript consumers retain safe integer numbers. The legacy browser uploader now hashes incrementally without loading an entire file. A separate v2 manifest supports MP4 up to 30 GB using 8 MB slices, bounded JSON bodies, exact block geometry and bigint allowance arithmetic. Proposed plan caps are 500 MB / 5 GB / 30 GB and 5 GB exports; they are not active entitlements. No v2 route or grant is issued yet. Still required: transactional session persistence, scoped quarantine upload credentials, direct block upload, asynchronous immutable finalization, quota and abandoned-session cleanup, range/proxy delivery, URL ingestion, export workers and accepted independent GPU/review evidence. Do not loosen the legacy constraint or turn on flags before those consumers and live acceptance are complete.

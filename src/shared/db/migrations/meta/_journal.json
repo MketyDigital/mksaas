@@ -638,6 +638,13 @@
       "when": 1798050000006,
       "tag": "0090_studio_large_transfers",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1798050000007,
+      "tag": "0091_private_artifact_bigint",
+      "breakpoints": true
     }
   ]
 }

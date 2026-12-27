@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, integer, jsonb, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { bigint, check, foreignKey, jsonb, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import type { ArtifactProduct, ArtifactStorageProvider } from '@/shared/infrastructure/private-artifacts';
 
@@ -17,7 +17,7 @@ export const privateArtifactRevisions = appSchema.table(
     idempotencyKey: varchar('idempotency_key', { length: 200 }).notNull(),
     storage: varchar('storage', { length: 32 }).$type<ArtifactStorageProvider>().notNull(),
     sha256: varchar('sha256', { length: 64 }).notNull(),
-    byteLength: integer('byte_length').notNull(),
+    byteLength: bigint('byte_length', { mode: 'number' }).notNull(),
     contentType: varchar('content_type', { length: 127 }).notNull(),
     readyAt: timestamp('ready_at', { withTimezone: true }),
     retiredAt: timestamp('retired_at', { withTimezone: true }),
