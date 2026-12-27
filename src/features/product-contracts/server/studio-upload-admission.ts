@@ -6,6 +6,7 @@ import type { Database } from '@/shared/db';
 import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions, tenantMemberships } from '@/shared/db/schema';
 import { CLIENT_UPLOAD_KEY_PREFIX } from '@/shared/infrastructure/private-artifact-content';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
+import { studioDirectMediaEnabled } from '@/shared/infrastructure/studio-direct-upload';
 import { STUDIO_EXTENDED_UPLOAD_BYTES, STUDIO_LARGE_UPLOAD_BYTES, studioResumableUploadByteLimit, studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import { studioUploadManifest } from '@/shared/infrastructure/studio-upload-manifest';
 
@@ -42,6 +43,7 @@ export async function readStudioUploadUsage(database: DbRead, tenantId: string, 
 export function reserveStudioUpload(database: Database, userId: string, raw: unknown, signal: AbortSignal, now = new Date()) {
   const input = uploadInput.parse(raw);
   signal.throwIfAborted();
+  if (input.contentType === 'video/mp4' && studioDirectMediaEnabled()) throw new Error('Use direct Studio media upload.');
   if (input.byteLength > (input.chunkSha256 ? studioResumableUploadByteLimit() : studioUploadByteLimit()) ||
       (input.byteLength > STUDIO_EXTENDED_UPLOAD_BYTES && input.contentType !== 'video/mp4')) throw new Error('Upload unavailable.');
   const manifest = input.chunkSha256 === undefined ? undefined : studioUploadManifest.parse({

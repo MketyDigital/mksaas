@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle
 import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
+import { studioDirectMediaEnabled } from '@/shared/infrastructure/studio-direct-upload';
 import { studioResumableUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import {
   externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
@@ -83,7 +84,7 @@ export async function readStudioPortal(database: Database, userId: string, contr
     status: productContractUsage.status }).from(productContractUsage)
     .where(eq(productContractUsage.contractId, row.contract.id)).orderBy(desc(productContractUsage.id)).limit(100);
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
-    ...row.terms.studioUploads, maxFileBytes: Math.min(row.terms.studioUploads.maxFileBytes, studioResumableUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
+    ...row.terms.studioUploads, maxFileBytes: studioDirectMediaEnabled() ? row.terms.studioUploads.maxFileBytes : Math.min(row.terms.studioUploads.maxFileBytes, studioResumableUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
   return { agreement, jobs, uploadAllowance, uploadResumeScope: uploadAllowance ? createHash('sha256').update(JSON.stringify([userId,row.contract.id])).digest('hex') : undefined, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&

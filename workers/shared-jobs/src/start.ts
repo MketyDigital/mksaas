@@ -7,11 +7,15 @@ import { configuredStudioVideoOutputRecovery } from '@/features/ai-runtime/serve
 import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from '@/features/ai-runtime/server/studio-video-recovery';
 import { configuredStudioVideoNonDispatchLookup } from '@/features/ai-runtime/server/studio-video-transport';
 import { finalizeRecoveredWorkspaceSandboxTasks, recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
+import { finalizeNextStudioLargeUpload } from '@/features/product-contracts/server/studio-large-upload-sessions';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
 import { createArtifactVerificationHandlers } from '@/shared/infrastructure/artifact-verification-job';
 import { createAzureBlobArtifactContent } from '@/shared/infrastructure/azure-blob-artifact-content';
 import { createAzureJobDelivery } from '@/shared/infrastructure/azure-job-delivery';
+import { createAzureStorageTokenSource } from '@/shared/infrastructure/azure-storage-identity';
+import { readAzureStudioStagingIdentity } from '@/shared/infrastructure/azure-studio-direct-upload';
+import { promoteAzureStudioStaging } from '@/shared/infrastructure/azure-studio-promotion';
 import type { JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import type { JobProviderStatusLookup } from '@/shared/infrastructure/job-provider-status';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
@@ -91,6 +95,29 @@ export function startSharedJobFunctions(
           ...(lookup ? await recoverStudioVideoNonDispatch(database,lookup,5,configuredStudioVideoOutputRecovery(database)) : {}),
         }));
         context.log('Studio video recovery completed.', counts);
+      },
+    });
+  }
+  if (process.env.MKETY_STUDIO_DIRECT_MEDIA_WORKER_ENABLED === 'true') {
+    const stagingContainer = process.env.MKETY_STUDIO_STAGING_CONTAINER;
+    if (!blobAccount || !blobContainer || !stagingContainer || stagingContainer === blobContainer ||
+        !process.env.MKETY_STUDIO_PROMOTION_CLIENT_ID) throw new Error('Studio promotion configuration unavailable.');
+    const promotionToken = createAzureStorageTokenSource('MKETY_STUDIO_PROMOTION', fetch, true);
+    app.timer('finalizeStudioDirectMedia', {
+      schedule: '15 */5 * * * *', useMonitor: true,
+      handler: async (_timer, context) => {
+        const signal = AbortSignal.timeout(10 * 60_000);
+        const completed = await withRequestDatabase(database => finalizeNextStudioLargeUpload(database, async ({ artifact, sessionId, manifest }, taskSignal) => {
+          const sourceEtag = await readAzureStudioStagingIdentity({
+            account: blobAccount, container: stagingContainer, tenantId: artifact.revision.tenantId,
+            sessionId, byteLength: manifest.byteLength, getStorageToken: promotionToken,
+          }, taskSignal);
+          await promoteAzureStudioStaging({
+            account: blobAccount, stagingContainer, artifactContainer: blobContainer,
+            sessionId, sourceEtag, artifact, manifest, getStorageToken: promotionToken,
+          }, taskSignal);
+        }, signal));
+        context.log('Studio direct media finalization.', { completed });
       },
     });
   }

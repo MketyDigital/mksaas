@@ -2,15 +2,15 @@ import { createHash } from 'node:crypto';
 import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 
-import type { StudioDirectUploadGrant } from '@/shared/infrastructure/studio-direct-upload';
 import type { Database } from '@/shared/db';
 import { externalIdentities, productContracts, productEngagements, projects, studioLargeUploadSessions, tenantMemberships } from '@/shared/db/schema';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
 import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
+import type { StudioDirectUploadGrant } from '@/shared/infrastructure/studio-direct-upload';
 import { assertStudioLargeMediaAllowance, studioLargeMediaManifest } from '@/shared/infrastructure/studio-large-media-plan';
 
-import { productTerms, studioContractRole } from './terms';
 import { readStudioUploadUsage, studioUploadPrefix } from './studio-upload-admission';
+import { productTerms, studioContractRole } from './terms';
 
 const inputSchema = z.strictObject({
   engagementId: z.uuid(), contractId: z.uuid(), projectId: z.uuid(), operationKey: z.uuid(),

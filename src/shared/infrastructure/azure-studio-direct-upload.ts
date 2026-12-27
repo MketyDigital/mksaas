@@ -124,3 +124,25 @@ export async function verifyAzureStudioStaging(config: {
   signal.throwIfAborted();
   return { etag, byteLength: config.manifest.byteLength, sha256: config.manifest.sha256 };
 }
+
+
+/** Inspect the exact committed staging identity; promotion verifies bytes. */
+export async function readAzureStudioStagingIdentity(config: {
+  account: string; container: string; tenantId: string; sessionId: string;
+  byteLength: number; getStorageToken(signal: AbortSignal): Promise<string>; fetcher?: typeof fetch;
+}, signal: AbortSignal) {
+  if (!/^[a-z0-9]{3,24}$/.test(config.account) || !/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9]$/.test(config.container)) throw unavailable();
+  const path = studioStagingPath(config.tenantId, config.sessionId);
+  const token = await config.getStorageToken(signal);
+  signal.throwIfAborted();
+  const response = await (config.fetcher ?? fetch)('https://' + config.account + '.blob.core.windows.net/' + config.container + '/' + path, {
+    method: 'HEAD', redirect: 'error', cache: 'no-store', signal,
+    headers: { Authorization: 'Bearer ' + token, 'x-ms-version': '2023-11-03', 'x-ms-date': new Date().toUTCString() },
+  });
+  await response.body?.cancel().catch(() => {});
+  const etag = response.headers.get('etag');
+  if (response.status !== 200 || !etag || !/^"[^"\r\n]{1,128}"$/.test(etag) ||
+      response.headers.get('content-length') !== String(config.byteLength) || response.headers.has('content-encoding')) throw unavailable();
+  signal.throwIfAborted();
+  return etag;
+}

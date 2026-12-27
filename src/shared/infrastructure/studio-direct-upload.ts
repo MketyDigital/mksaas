@@ -37,3 +37,9 @@ export function assertAzureStudioGrant(raw: unknown, now = Date.now()) {
       expiry <= now || expiry > now + 16 * 60_000) throw new Error('Upload grant unavailable.');
   return { ...grant, url: url.toString() };
 }
+
+/** Direct MP4 transfer is one release gate, not a small-file fallback. */
+export function studioDirectMediaEnabled() {
+  return process.env.MKETY_STUDIO_DIRECT_MEDIA_ENABLED === 'true' &&
+    process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED === 'true';
+}

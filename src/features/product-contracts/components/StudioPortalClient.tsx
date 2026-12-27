@@ -5,12 +5,13 @@ import { useEffect, useRef, useState } from 'react';
 import { StudioBriefIntake } from './StudioBriefIntake';
 import { StudioSpeechPanel } from './StudioSpeechPanel';
 import { StudioVideoRequestPanel } from './StudioVideoRequestPanel';
+import { uploadStudioVideo } from './studio-direct-video-upload';
 import { persistentStudioUpload, type StudioUploadProgress, uploadStudioResumable } from './studio-resumable-upload';
 
 type Agreement = { contractId: string; engagementId: string; tenantName: string; version: number; status: string; role: 'signatory' | 'member'; active: boolean; endsAt: string };
 type Media = { artifactId: string; projectId: string; contentType: string; byteLength: number; canDownload: boolean };
 type UploadAllowance = { totalBytes: string; maxFiles: number; maxFileBytes: number; used: { bytes: string; files: string } };
-type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; resumableUploadsEnabled?: boolean; uploadResumeScope?: string; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
+type Detail = { jobs?: Array<{ id: string; projectId: string; capability: string; status: 'queued' | 'leased' | 'reconcile' | 'completed' | 'failed'; approvedAt: string }>; uploadsEnabled?: boolean; directMediaEnabled?: boolean; resumableUploadsEnabled?: boolean; uploadResumeScope?: string; videoMediaEnabled?: boolean; videoRequestsEnabled?: boolean; uploadAllowance?: UploadAllowance | null; agreement: Agreement; projects: Array<{ id: string; name: string }>; media: Media[]; activity: Array<{ id: string; capability: string; status: string }>; tenantId?: string; capabilities?: string[] };
 type Terms = { studioTrial?: { maxAttempts: number; maxDurationMs: number; modes: string[] }; studioPromotionPercent?: number; studioUploads?: { totalBytes: string; maxFiles: number; maxFileBytes: number }; parties: string; legalVersion: string; rightsAndData: string; serviceAndCancellation: string; currency: string; commitmentMinor: string; minimumFundingMinor: string; serviceFeeMinor: string; spendingLimitMinor: string; startsAt: string; endsAt: string; fundingMode: string; engagementType: string; rateVersion: string; capabilities: string[]; signatorySubject: string; memberSubjects?: string[]; studioProjectIds?: string[] };
 type Contract = { termsHash?: string; status?: string; terms?: Terms };
 
@@ -116,6 +117,17 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
     const agreement = detail.agreement;
     const selectedFile = file;
     await exclusive(async () => {
+      if (selectedFile.size < 1 || selectedFile.size > detail.uploadAllowance!.maxFileBytes) throw new Error('File size');
+      if (selectedFile.type === 'video/mp4' && detail.directMediaEnabled) {
+        if (!detail.uploadResumeScope) throw new Error('Upload scope unavailable');
+        let storage: Storage | undefined;
+        try { storage = window.localStorage; } catch { /* optional */ }
+        const result = await uploadStudioVideo({ file: selectedFile, scope: { ...target(agreement), projectId: uploadProject, resumeScope: detail.uploadResumeScope },
+          signal: new AbortController().signal, storage, onProgress: setMessage });
+        await open(agreement);
+        setMessage(result.status === 'promoted' ? 'Video verified; awaiting rights review.' : 'Video staged; private verification is pending.');
+        return;
+      }
       if (selectedFile.size < 1 || selectedFile.size > detail.uploadAllowance!.maxFileBytes ||
           (selectedFile.size > 24_000_000 && (!detail.resumableUploadsEnabled || selectedFile.type !== 'video/mp4'))) throw new Error('File size');
       const prior = uploadRetry.current;
