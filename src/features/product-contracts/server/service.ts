@@ -425,6 +425,44 @@ export function createProductContractService(database: Pick<Database, 'transacti
         return true;
       });
     },
+    /** Server-only: the authenticated launcher lookup has verified the immutable
+     * wire packet and a durable accepted-before-controller cancellation fence. */
+    releaseStudioVideoNonDispatch(scope: ContractScope, contractId: string,
+      input: { jobId: string; token: string; attempts: number; planSha256: string;
+        attemptKey: string; requestSha256: string; pricingSnapshot: unknown }) {
+      return database.transaction(async tx => {
+        if (scope.productKey !== 'studio' || !/^[a-f0-9]{64}$/.test(input.requestSha256) ||
+            !/^[a-f0-9]{64}$/.test(input.planSha256)) return false;
+        await read(tx, scope, contractId);
+        const [job] = await tx.select().from(sharedJobs).where(and(eq(sharedJobs.id,input.jobId),
+          eq(sharedJobs.tenantId,scope.tenantId),eq(sharedJobs.product,'studio'),
+          eq(sharedJobs.operation,'studio-video-v1'))).for('update');
+        if (!job || job.state.status !== 'reconcile' || job.state.token !== input.token ||
+            job.state.attempts !== input.attempts ||
+            input.attemptKey !== studioCapabilityRequestKey(job.projectId,'video:'+job.id+':'+input.attempts)) return false;
+        const [stored] = await tx.select().from(studioVideoPlans).where(and(eq(studioVideoPlans.jobId,job.id),
+          eq(studioVideoPlans.contractId,contractId),eq(studioVideoPlans.planSha256,input.planSha256)));
+        if (!stored) return false;
+        const where = and(eq(productContractUsage.contractId,contractId),
+          eq(productContractUsage.requestKey,input.attemptKey),eq(productContractUsage.capability,'video-generation'),
+          eq(productContractUsage.status,'held'),isNull(productContractUsage.providerReceipt),
+          isNull(productContractUsage.actualMinor),isNull(productContractUsage.actualProviderCostUsdMicros));
+        const [hold] = await tx.select().from(productContractUsage).where(where);
+        if (!hold || !hold.pricingSnapshot) return false;
+        const priced = normalizeCapabilityPrice(input.pricingSnapshot);
+        if (priced.reserved !== hold.reservedMinor || priced.providerReserved !== hold.reservedProviderCostUsdMicros ||
+            JSON.stringify(priced.price) !== JSON.stringify(normalizeCapabilityPrice(hold.pricingSnapshot).price)) return false;
+        const [released] = await tx.update(productContractUsage).set({status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n,
+          providerReceipt:{kind:'launcher-not-dispatched-v1',attemptKey:input.attemptKey,requestSha256:input.requestSha256}})
+          .where(where).returning({id:productContractUsage.id});
+        if (!released) return false;
+        const jobs = createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600_000,retryDelayMs:30_000});
+        if (!await jobs.finalizeReconciledJob({product:'studio',tenantId:job.tenantId,projectId:job.projectId},job.id,input.token,'failed')) {
+          throw new Error('Studio non-dispatch recovery conflict.');
+        }
+        return true;
+      });
+    },
     /** Trusted service boundary. Call after verifying the private reused result and approved tariff. */
     chargeReusedService(scope: ContractScope, contractId: string, input: {
       requestKey: string; capability: string; rateVersion: string; resultFingerprint: string; amountMinor: bigint;

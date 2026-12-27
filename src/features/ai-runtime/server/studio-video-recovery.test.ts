@@ -8,7 +8,7 @@ import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { prepareStudioVideoPlan } from './studio-video-plan';
 import { loadStudioVideoPlan } from './studio-video-plan-store';
-import { recoverStudioVideoJobs } from './studio-video-recovery';
+import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from './studio-video-recovery';
 
 it('finalizes exactly the receipt-bound video attempt without redispatch; unknown work keeps its GPU hold',async()=>{
   const fixture=await enterprisePostgres([privateArtifactRevisions,productContracts,productContractUsage,productEngagements,sharedGpuSlots,sharedJobs,studioVideoPlans,studioMediaJobs]);
@@ -61,5 +61,25 @@ it('finalizes exactly the receipt-bound video attempt without redispatch; unknow
     expect((await database.select().from(sharedJobs))[0].state.status).toBe('completed');
     expect((await database.select().from(productContractUsage))[0]).toMatchObject({status:'settled',actualMinor:30n,actualProviderCostUsdMicros:30000n});
     expect(await recoverStudioVideoJobs(database)).toEqual({videoFinalized:0,videoHeld:0});
+    // A different interrupted attempt can only be released by exact launcher proof.
+    const next=await prepareStudioVideoPlan({...prepared.plan,operationKey:crypto.randomUUID()},historical);
+    const nextToken=crypto.randomUUID();
+    const [pending]=await database.insert(sharedJobs).values({...next.admission.scope,operation:next.admission.operation,
+      idempotencyKey:next.admission.idempotencyKey,requestSha256:next.admission.requestSha256,inputs:next.inputs,
+      state:{status:'reconcile',attempts:1,token:nextToken}}).returning();
+    await database.insert(studioVideoPlans).values({jobId:pending.id,contractId:agreement.id,planSha256:next.planSha256,plan:next.plan,createdAt:historical});
+    await database.insert(sharedGpuSlots).values({accelerator:'a100',jobId:pending.id,leaseToken:nextToken});
+    const pendingKey=studioCapabilityRequestKey(projectId,'video:'+pending.id+':1');
+    await database.insert(productContractUsage).values({contractId:agreement.id,requestKey:pendingKey,capability:'video-generation',
+      reservedMinor:next.pricing.reserved,reservedProviderCostUsdMicros:next.pricing.providerReserved,pricingSnapshot:next.pricing.price});
+    expect(await recoverStudioVideoNonDispatch(database,async()=>null)).toEqual({videoNonDispatchReleased:0});
+    expect(await recoverStudioVideoNonDispatch(database,async()=>({attemptKey:key,requestSha256:'a'.repeat(64)}))).toEqual({videoNonDispatchReleased:0});
+    expect(await database.select().from(sharedGpuSlots)).toHaveLength(1);
+    expect(await recoverStudioVideoNonDispatch(database,async(_plan,_source,attemptKey)=>({attemptKey,requestSha256:'a'.repeat(64)}))).toEqual({videoNonDispatchReleased:1});
+    expect(await recoverStudioVideoNonDispatch(database,async()=>{throw new Error('No duplicate lookup');})).toEqual({videoNonDispatchReleased:0});
+    const [released]=await database.select().from(productContractUsage).where(eq(productContractUsage.requestKey,pendingKey));
+    expect(released).toMatchObject({status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n,
+      providerReceipt:{kind:'launcher-not-dispatched-v1',attemptKey:pendingKey,requestSha256:'a'.repeat(64)}});
+    expect(await database.select().from(sharedGpuSlots)).toHaveLength(0);
   }finally{await fixture.client.close();}
 });

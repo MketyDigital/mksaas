@@ -16,7 +16,7 @@ export const studioVideoExecutionEvidence=z.strictObject({imageDigest:z.string()
   allocatedSeconds:z.number().int().positive().max(480),durationMs:z.number().int().positive().max(30050),
   outputSha256:digest,provenanceRef:z.string().min(1).max(200)});
 const status=z.discriminatedUnion('status',[
-  z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.enum(['accepted','running','failed','unknown'])}),
+  z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.enum(['accepted','running','failed','unknown','not-dispatched'])}),
   z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.literal('completed'),evidence:studioVideoExecutionEvidence}),
 ]);
 const reviewResponse=z.strictObject({requestSha256:digest,outputSha256:digest,reviewId:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
@@ -56,6 +56,35 @@ function exactSource(plan:StudioVideoPlan,source:PrivateArtifact|undefined){
     source.byteLength<1||source.byteLength>MAX_PRIVATE_MEDIA_BYTES)throw unavailable();
   return {sha256:source.sha256,contentType:source.contentType};
 }
+export type StudioVideoNonDispatchLookup = (plan:StudioVideoPlan,source:PrivateArtifact|undefined,
+  key:string,signal:AbortSignal)=>Promise<{attemptKey:string;requestSha256:string}|null>;
+
+/** Read-only trusted launcher evidence. A missing/failed/unknown attempt or
+ * even a terminal ARM status is not a non-dispatch receipt. */
+export function createStudioVideoNonDispatchLookup(config:{launcher:Endpoint;fetcher?:typeof fetch}):StudioVideoNonDispatchLookup {
+  const launcher=endpoint(config.launcher);
+  return async (plan,source,key,signal)=>{
+    attempt.parse(key);
+    const requestSha256=sha(JSON.stringify({...packet(plan),attemptKey:key,source:exactSource(plan,source)}));
+    const response=await (config.fetcher??fetch)(launcher.origin+'/v1/attempts/'+encodeURIComponent(key),{
+      method:'GET',redirect:'error',credentials:'omit',cache:'no-store',signal,
+      headers:{Authorization:'Bearer '+launcher.secret},
+    });
+    if(response.status!==200){await response.body?.cancel().catch(()=>{});return null;}
+    const result=status.parse(await json(response,signal));
+    signal.throwIfAborted();
+    return result.status==='not-dispatched'&&result.attemptKey===key&&result.requestSha256===requestSha256
+      ?{attemptKey:key,requestSha256}:null;
+  };
+}
+
+export function configuredStudioVideoNonDispatchLookup(){
+  if(process.env.MKETY_STUDIO_VIDEO_NON_DISPATCH_RECOVERY_ENABLED!=='true')return undefined;
+  if(!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(process.env.MKETY_STUDIO_VIDEO_RUNTIME_ACCEPTANCE_REF??''))throw unavailable();
+  return createStudioVideoNonDispatchLookup({launcher:{origin:process.env.MKETY_STUDIO_VIDEO_LAUNCHER_ORIGIN??'',
+    secret:process.env.MKETY_STUDIO_VIDEO_LAUNCHER_SECRET??''}});
+}
+
 /** Trusted first-party launcher protocol. Submit once, poll the exact attempt,
  * never follow caller/provider URLs or automatically retry a paid dispatch.
  * A missing terminal receipt is uncertain, not a failure or zero charge. */
@@ -105,7 +134,7 @@ export function createStudioVideoTransport(config:{
           if(response.status!==200)throw unavailable();
           const result=status.parse(await json(response,deadline));
           if(!matches(result))throw unavailable();
-          if(result.status==='failed'||result.status==='unknown')throw unavailable();
+          if(result.status==='failed'||result.status==='unknown'||result.status==='not-dispatched')throw unavailable();
           if(result.status==='completed'){
             const evidence=result.evidence;
             if(evidence.imageDigest!==plan.policy.imageDigest||evidence.codeRevision!==plan.policy.codeRevision||

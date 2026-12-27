@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
 import { studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
@@ -84,7 +85,7 @@ export async function readStudioPortal(database: Database, userId: string, contr
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
     ...row.terms.studioUploads, maxFileBytes: Math.min(row.terms.studioUploads.maxFileBytes, studioUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
-  return { agreement, jobs, uploadAllowance, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
+  return { agreement, jobs, uploadAllowance, uploadResumeScope: uploadAllowance ? createHash('sha256').update(JSON.stringify([userId,row.contract.id])).digest('hex') : undefined, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
       (['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType) || (item.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true')),

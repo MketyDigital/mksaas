@@ -1,10 +1,12 @@
 import { STUDIO_UPLOAD_BLOCK_BYTES, type StudioUploadManifest } from '@/shared/infrastructure/studio-upload-manifest';
 
 export type StudioUploadProgress = { manifest?: StudioUploadManifest; nextBlock: number };
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const RETRY_AGE_MS = 24 * 60 * 60 * 1000;
 async function sha(bytes: ArrayBuffer) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), value => value.toString(16).padStart(2, '0')).join('');
 }
-async function manifestFor(file: File): Promise<StudioUploadManifest> {
+export async function manifestFor(file: File): Promise<StudioUploadManifest> {
   const fullHash = await sha(await file.arrayBuffer());
   const chunkSha256: string[] = [];
   for (let offset = 0; offset < file.size; offset += STUDIO_UPLOAD_BLOCK_BYTES) {
@@ -13,8 +15,36 @@ async function manifestFor(file: File): Promise<StudioUploadManifest> {
   return { byteLength: file.size, sha256: fullHash, chunkSha256 };
 }
 
-/** Resume in the current tab with the same File and operation key. No bearer
- * grants, browser storage of secrets or automatic retry of an unknown commit. */
+/** Local retry cursor only; the server still binds every operation to the
+ * authenticated user, agreement, exact manifest and current authorization. */
+export async function persistentStudioUpload(file:File,scope:string,projectId:string,storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>|undefined,now=Date.now()){
+  if(!/^[a-f0-9]{64}$/.test(scope)||!uuid.test(projectId))throw new Error('Upload resume scope unavailable.');
+  const manifest=await manifestFor(file);
+  const fingerprint=await sha(new TextEncoder().encode(JSON.stringify([file.type,manifest])).buffer);
+  const storageKey='mkety-studio-upload-v1:'+await sha(new TextEncoder().encode(JSON.stringify([scope,projectId])).buffer);
+  let key=crypto.randomUUID() as string;
+  let createdAt=now;
+  const progress:StudioUploadProgress={manifest,nextBlock:0};
+  try{
+    const raw=storage?.getItem(storageKey);
+    if(raw&&raw.length<=384){
+      const value=JSON.parse(raw) as {key?:string;fingerprint?:string;nextBlock?:number;createdAt?:number};
+      if(value.fingerprint===fingerprint&&typeof value.key==='string'&&uuid.test(value.key)&&Number.isInteger(value.nextBlock)&&
+        value.nextBlock!>=0&&value.nextBlock!<=manifest.chunkSha256.length&&typeof value.createdAt==='number'&&
+        value.createdAt<=now&&now-value.createdAt<=RETRY_AGE_MS){
+        key=value.key;createdAt=value.createdAt;progress.nextBlock=value.nextBlock!;
+      }
+    }
+  }catch{/* Unavailable browser storage falls back to the current-tab cursor. */}
+  const record=()=>JSON.stringify({key,fingerprint,nextBlock:progress.nextBlock,createdAt});
+  const save=()=>{try{const value=storage?.getItem(storageKey);if(value&&JSON.parse(value).key===key)storage?.setItem(storageKey,record());}catch{/* optional local cursor */}};
+  const clear=()=>{try{const value=storage?.getItem(storageKey);if(value&&JSON.parse(value).key===key)storage?.removeItem(storageKey);}catch{/* optional local cursor */}};
+  try{storage?.setItem(storageKey,record());}catch{/* optional local cursor */}
+  return {key,progress,save,clear};
+}
+
+/** Resume only the exact manifest. No bearer grants, stored file bytes,
+ * automatic dispatch, or automatic retry of an unknown commit. */
 export async function uploadStudioResumable(file: File, headers: Record<string,string>, progress: StudioUploadProgress,
   onProgress: (done: number, total: number) => void, fetcher: typeof fetch = fetch) {
   progress.manifest ??= await manifestFor(file);

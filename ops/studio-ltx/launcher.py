@@ -117,6 +117,9 @@ class Journal:
                   key TEXT PRIMARY KEY, digest TEXT NOT NULL, status TEXT NOT NULL,
                   evidence TEXT, CHECK(status IN ('accepted','running','completed','unknown'))
                 );
+                CREATE TABLE IF NOT EXISTS undispatched(
+                  key TEXT PRIMARY KEY, digest TEXT NOT NULL
+                );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON attempts((1))
                   WHERE status IN ('accepted','running','unknown');
             """)
@@ -133,7 +136,8 @@ class Journal:
     def status(self, key):
         require(ATTEMPT.fullmatch(key), "Invalid attempt key")
         with closing(self.connect()) as db:
-            row = db.execute("SELECT digest,status,evidence FROM attempts WHERE key=?", (key,)).fetchone()
+            row = db.execute("SELECT digest,status,evidence FROM attempts WHERE key=? UNION ALL "
+                             "SELECT digest,'not-dispatched',NULL FROM undispatched WHERE key=?", (key,key)).fetchone()
         if row is None:
             return None
         result = {"attemptKey": key, "requestSha256": row[0], "status": row[1]}
@@ -149,6 +153,7 @@ class Journal:
         control = self.control_root / key.split(":")[1]
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            require(not db.execute("SELECT 1 FROM undispatched WHERE key=?", (key,)).fetchone(), "Cancelled attempt cannot be replayed")
             prior = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
             if prior:
                 db.execute("COMMIT")
@@ -203,6 +208,11 @@ class Journal:
         control = self.control_root / key.split(":")[1]
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            terminal = db.execute("SELECT digest FROM undispatched WHERE key=?", (key,)).fetchone()
+            if terminal:
+                require(hmac.compare_digest(terminal[0], expected), "Cancellation identity mismatch")
+                db.execute("COMMIT")
+                return True
             row = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
             require(row is not None and hmac.compare_digest(row[0], expected), "Cancellation identity mismatch")
             if row[1] == "completed":
@@ -211,9 +221,15 @@ class Journal:
             marker = control / "cancel.json"
             if not marker.exists():
                 atomic_json(marker, {"attemptKey": key})
-            # Accepted but not running: fence the journal before a controller
-            # can start. Unknown remains blocked until independent evidence.
-            db.execute("UPDATE attempts SET status='unknown' WHERE key=? AND status='accepted'", (key,))
+            # The accepted -> running transition and this transaction are
+            # serialized by SQLite. Only the still-accepted row proves no
+            # controller invocation. Retain a permanent replay tombstone.
+            if row[1] == "accepted":
+                require(not (control / "dispatch.json").exists(), "Unexpected dispatch marker")
+                db.execute("INSERT INTO undispatched(key,digest) VALUES(?,?)", (key,expected))
+                require(db.execute("DELETE FROM attempts WHERE key=? AND status='accepted'", (key,)).rowcount == 1,
+                        "Cancellation fence changed")
+            # Running and unknown attempts remain blocked pending real evidence.
             db.execute("COMMIT")
             return True
 

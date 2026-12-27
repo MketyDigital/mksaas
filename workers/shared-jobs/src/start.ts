@@ -3,6 +3,8 @@ import { app } from '@azure/functions';
 import { ManagedIdentityCredential } from '@azure/identity';
 
 import { createSharedJobWorker } from '@/features/ai-runtime/server/shared-job-worker';
+import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from '@/features/ai-runtime/server/studio-video-recovery';
+import { configuredStudioVideoNonDispatchLookup } from '@/features/ai-runtime/server/studio-video-transport';
 import { finalizeRecoveredWorkspaceSandboxTasks, recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
 import { db } from '@/shared/db/cloudflare';
 import { withRequestDatabase } from '@/shared/db/request';
@@ -78,6 +80,19 @@ export function startSharedJobFunctions(
     statusLookups,
     allowT4: process.env.MKETY_SHARED_JOB_ALLOW_T4 === 'true',
   });
+  const lookup = configuredStudioVideoNonDispatchLookup();
+  if (process.env.MKETY_STUDIO_VIDEO_RECOVERY_ENABLED === 'true' || lookup) {
+    app.timer('recoverStudioVideoAccounting', {
+      schedule: '30 */5 * * * *', useMonitor: true,
+      handler: async (_timer, context) => {
+        const counts = await withRequestDatabase(async database => ({
+          ...(process.env.MKETY_STUDIO_VIDEO_RECOVERY_ENABLED === 'true' ? await recoverStudioVideoJobs(database) : {}),
+          ...(lookup ? await recoverStudioVideoNonDispatch(database,lookup) : {}),
+        }));
+        context.log('Studio video recovery completed.', counts);
+      },
+    });
+  }
   const recoveryProviders = [...sandboxRecoveryProviders];
   const providerKeys = new Set(recoveryProviders.map((adapter) => JSON.stringify([adapter.provider, adapter.version])));
   if (providerKeys.size !== recoveryProviders.length || recoveryProviders.length > 4) {

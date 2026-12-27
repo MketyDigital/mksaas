@@ -36,8 +36,29 @@ class JournalTests(unittest.TestCase):
             self.assertTrue(journal.request_cancel(key, sha(data)))
             self.assertTrue(journal.request_cancel(key, sha(data)))
             journal.run(key)
-            self.assertEqual(journal.status(key)["status"], "unknown")
+            self.assertEqual(journal.status(key), {"attemptKey":key,"requestSha256":sha(data),"status":"not-dispatched"})
             self.assertEqual(json.loads((journal.control_root/key.split(":")[1]/"cancel.json").read_text()), {"attemptKey":key})
+            restarted = Journal(Path(directory)/"work", APPROVED, lambda *_: self.fail("Never replay"))
+            self.assertEqual(restarted.status(key)["status"], "not-dispatched")
+            with self.assertRaises(ValueError):
+                restarted.submit(data, None, sha(data))
+            other = packet("capability:" + "d"*64)
+            self.assertTrue(restarted.submit(other, None, sha(other))[1])
+
+    def test_running_cancellation_never_proves_non_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = "capability:" + "7"*64
+            data = packet(key)
+            def controller(*_):
+                journal.request_cancel(key, sha(data))
+                self.assertEqual(journal.status(key)["status"], "running")
+                raise ValueError("Unconfirmed stop")
+            journal = Journal(Path(directory)/"work", APPROVED, controller)
+            journal.submit(data, None, sha(data))
+            journal.run(key)
+            self.assertEqual(journal.status(key)["status"], "unknown")
+            with self.assertRaises(ValueError):
+                journal.submit(packet("capability:"+"8"*64), None, sha(packet("capability:"+"8"*64)))
 
     def test_single_attempt_completion_and_duplicate(self):
         with tempfile.TemporaryDirectory() as directory:

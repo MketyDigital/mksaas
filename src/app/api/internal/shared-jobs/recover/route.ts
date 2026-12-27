@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import { recoverSharedJobAccounting } from '@/features/ai-runtime/server/shared-job-admission';
-import { recoverStudioVideoJobs } from '@/features/ai-runtime/server/studio-video-recovery';
+import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from '@/features/ai-runtime/server/studio-video-recovery';
+import { configuredStudioVideoNonDispatchLookup } from '@/features/ai-runtime/server/studio-video-transport';
 import { recoverWorkspaceCapabilityAccounting } from '@/features/ai-runtime/server/workspace-capability-recovery';
 import { recoverStudioCapabilityAccounting } from '@/features/product-contracts/server/studio-capability-recovery';
 import { withRequestDatabase } from '@/shared/db/request';
@@ -31,7 +32,9 @@ export async function POST(request: Request) {
     const studio = await withRequestDatabase((database) => recoverStudioCapabilityAccounting(database, batchSize));
     const video = process.env.MKETY_STUDIO_VIDEO_RECOVERY_ENABLED === 'true'
       ? await withRequestDatabase(database => recoverStudioVideoJobs(database,batchSize)) : {};
-    return Response.json({ ok: true, ...counts, ...workspace, ...studio, ...video }, { headers });
+    const lookup = configuredStudioVideoNonDispatchLookup();
+    const nonDispatch = lookup ? await withRequestDatabase(database => recoverStudioVideoNonDispatch(database,lookup)) : {};
+    return Response.json({ ok: true, ...counts, ...workspace, ...studio, ...video, ...nonDispatch }, { headers });
   } catch {
     return Response.json({ ok: false }, { status: 503, headers });
   }

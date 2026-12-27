@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 
 import { prepareStudioVideoPlan } from './studio-video-plan';
-import { createStudioVideoTransport } from './studio-video-transport';
+import { createStudioVideoNonDispatchLookup, createStudioVideoTransport } from './studio-video-transport';
 
 const uuid='11111111-1111-4111-8111-111111111111';
 const key='capability:'+'d'.repeat(64);
@@ -93,4 +93,26 @@ it('requests cancellation only for the exact submitted attempt after worker abor
   expect(fetcher.mock.calls.map(([url])=>String(url))).toEqual([
     launcher.origin+'/v1/attempts',launcher.origin+'/v1/attempts/'+encodeURIComponent(key)+'/cancel',
   ]);
+});
+
+it('only accepts an exact authenticated durable non-dispatch receipt and never submits work during recovery',async()=>{
+  const {transport,fetcher,plan}=await fixture();
+  const signal=new AbortController().signal;
+  await transport.generate(plan,undefined,key,signal);
+  const requestSha256=new Headers(fetcher.mock.calls[0][1]?.headers).get('x-mkety-request-sha256')!;
+  fetcher.mockClear();
+  const lookup=createStudioVideoNonDispatchLookup({launcher,fetcher});
+  const proof={attemptKey:key,requestSha256,status:'not-dispatched'};
+  fetcher.mockResolvedValueOnce(json({...proof,requestSha256:'0'.repeat(64)}));
+  expect(await lookup(plan,undefined,key,signal)).toBeNull();
+  fetcher.mockResolvedValueOnce(json({...proof,status:'unknown'}));
+  expect(await lookup(plan,undefined,key,signal)).toBeNull();
+  fetcher.mockResolvedValueOnce(json({},404));
+  expect(await lookup(plan,undefined,key,signal)).toBeNull();
+  fetcher.mockResolvedValueOnce(json(proof));
+  expect(await lookup(plan,undefined,key,signal)).toEqual({attemptKey:key,requestSha256});
+  for(const [url,init] of fetcher.mock.calls){
+    expect(url).toBe(launcher.origin+'/v1/attempts/'+encodeURIComponent(key));
+    expect(init).toMatchObject({method:'GET',redirect:'error',headers:{Authorization:'Bearer '+launcher.secret}});
+  }
 });
