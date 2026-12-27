@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 import { STUDIO_V2_BLOCK_BYTES, type StudioLargeMediaManifest } from '@/shared/infrastructure/studio-large-media-plan';
 
-import { uploadStudioDirect, type StudioDirectBlockTransport } from './studio-direct-block-upload';
+import { type StudioDirectBlockTransport, uploadStudioDirect } from './studio-direct-block-upload';
 
 it('resumes missing verified blocks and reports staged only after commit', async () => {
   const bytes = new Uint8Array(STUDIO_V2_BLOCK_BYTES + 1);

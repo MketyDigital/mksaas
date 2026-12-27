@@ -1,4 +1,4 @@
-import { privateArtifactKey, type PrivateArtifact } from './private-artifacts';
+import { type PrivateArtifact, privateArtifactKey } from './private-artifacts';
 import { studioDirectBlockId, studioStagingPath } from './studio-direct-upload';
 import { studioLargeMediaManifest, type StudioLargeMediaManifest } from './studio-large-media-plan';
 import { verifyStudioStagedStream } from './studio-staged-verification';

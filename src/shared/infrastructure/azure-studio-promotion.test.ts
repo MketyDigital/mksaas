@@ -44,7 +44,7 @@ it('never commits a corrupt staging object', async () => {
   const calls: string[] = [];
   const corrupt = bytes.slice();
   corrupt[10] = 1;
-  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const fetcher = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(init?.method ?? 'GET');
     if (init?.method === 'HEAD') return new Response(null, { status: 404 });
     return new Response(corrupt, { headers: { etag: '"source"', 'content-length': String(bytes.length) } });

@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 
 import { readPrivateObject } from './read-private-object';
-import { studioStagingPath, type StudioDirectUploadGrant } from './studio-direct-upload';
+import { type StudioDirectUploadGrant, studioStagingPath } from './studio-direct-upload';
 import type { StudioLargeMediaManifest } from './studio-large-media-plan';
 import { verifyStudioStagedStream } from './studio-staged-verification';
 
