@@ -91,34 +91,46 @@ export function createStudioVideoTransport(config:{
       const form=new FormData();
       form.append('request',new Blob([payload],{type:'application/json'}),'request.json');
       await appendSource(form,source,deadline);
-      const submitted=await call(launcher,'/v1/attempts',{method:'POST',headers:{'x-mkety-request-sha256':requestSha256},body:form},deadline);
-      if(submitted.status!==202)throw unavailable();
-      const ack=accepted.parse(await json(submitted,deadline));
-      const matches=(value:{attemptKey:string;requestSha256:string})=>value.attemptKey===key&&value.requestSha256===requestSha256;
-      if(!matches(ack))throw unavailable();
       const path='/v1/attempts/'+encodeURIComponent(key);
-      const maxPolls=Math.ceil((plan.policy.maxAllocatedSeconds+30)*1000/pollMs);
-      for(let i=0;i<maxPolls;i++){
-        await waitFor(pollMs,deadline);
-        const response=await call(launcher,path,{method:'GET'},deadline);
-        if(response.status!==200)throw unavailable();
-        const result=status.parse(await json(response,deadline));
-        if(!matches(result))throw unavailable();
-        if(result.status==='failed'||result.status==='unknown')throw unavailable();
-        if(result.status==='completed'){
-          const evidence=result.evidence;
-          if(evidence.imageDigest!==plan.policy.imageDigest||evidence.codeRevision!==plan.policy.codeRevision||
-            evidence.weightsManifestSha256!==plan.policy.weightsManifestSha256||evidence.pipelineVersion!==plan.policy.pipelineVersion||
-            evidence.allocatedSeconds>plan.policy.maxAllocatedSeconds)throw unavailable();
-          const output=await call(launcher,path+'/output',{method:'GET'},deadline);
-          if(output.status!==200||!output.body||output.headers.get('content-type')!=='video/mp4')throw unavailable();
-          const bytes=await readPrivateObject(output.body,undefined,MAX_PRIVATE_MEDIA_BYTES,deadline);
-          if(bytes.byteLength<12||new TextDecoder().decode(bytes.slice(4,8))!=='ftyp')throw unavailable();
-          await verifyArtifactBytes({byteLength:bytes.byteLength,sha256:evidence.outputSha256},bytes);
-          return {bytes:new Uint8Array(bytes),evidence};
+      try {
+        const submitted=await call(launcher,'/v1/attempts',{method:'POST',headers:{'x-mkety-request-sha256':requestSha256},body:form},deadline);
+        if(submitted.status!==202)throw unavailable();
+        const ack=accepted.parse(await json(submitted,deadline));
+        const matches=(value:{attemptKey:string;requestSha256:string})=>value.attemptKey===key&&value.requestSha256===requestSha256;
+        if(!matches(ack))throw unavailable();
+        const maxPolls=Math.ceil((plan.policy.maxAllocatedSeconds+30)*1000/pollMs);
+        for(let i=0;i<maxPolls;i++){
+          await waitFor(pollMs,deadline);
+          const response=await call(launcher,path,{method:'GET'},deadline);
+          if(response.status!==200)throw unavailable();
+          const result=status.parse(await json(response,deadline));
+          if(!matches(result))throw unavailable();
+          if(result.status==='failed'||result.status==='unknown')throw unavailable();
+          if(result.status==='completed'){
+            const evidence=result.evidence;
+            if(evidence.imageDigest!==plan.policy.imageDigest||evidence.codeRevision!==plan.policy.codeRevision||
+              evidence.weightsManifestSha256!==plan.policy.weightsManifestSha256||evidence.pipelineVersion!==plan.policy.pipelineVersion||
+              evidence.allocatedSeconds>plan.policy.maxAllocatedSeconds)throw unavailable();
+            const output=await call(launcher,path+'/output',{method:'GET'},deadline);
+            if(output.status!==200||!output.body||output.headers.get('content-type')!=='video/mp4')throw unavailable();
+            const bytes=await readPrivateObject(output.body,undefined,MAX_PRIVATE_MEDIA_BYTES,deadline);
+            if(bytes.byteLength<12||new TextDecoder().decode(bytes.slice(4,8))!=='ftyp')throw unavailable();
+            await verifyArtifactBytes({byteLength:bytes.byteLength,sha256:evidence.outputSha256},bytes);
+            return {bytes:new Uint8Array(bytes),evidence};
+          }
+        }
+        throw unavailable();
+      } finally {
+        // This is a durable cancellation request, not proof of deallocation.
+        // Use a separate short deadline because the worker signal is already aborted.
+        if (deadline.aborted) {
+          try {
+            const response=await call(launcher,path+'/cancel',{method:'POST',
+              headers:{'x-mkety-request-sha256':requestSha256}},AbortSignal.timeout(5000));
+            await response.body?.cancel().catch(()=>{});
+          } catch { /* Reconcile the existing attempt; never start another. */ }
         }
       }
-      throw unavailable();
     },
     async review(plan:StudioVideoPlan,result:{bytes:Uint8Array;evidence:unknown},source:PrivateArtifact|undefined,signal:AbortSignal){
       const evidence=studioVideoExecutionEvidence.parse(result.evidence);

@@ -5,6 +5,7 @@ import type { Database } from '@/shared/db';
 import { productEngagements, sharedJobs, studioVideoPlans } from '@/shared/db/schema';
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 
+import { supportedStudioVideoDuration } from './studio-video-duration';
 import { prepareStudioVideoPlan, type StudioVideoPlan } from './studio-video-plan';
 
 export async function persistStudioVideoPlan(database:Pick<Database,'insert'|'select'>,prepared:Awaited<ReturnType<typeof prepareStudioVideoPlan>>,jobs:Pick<ReturnType<typeof createPostgresJobDelivery>,'submit'>){
@@ -19,6 +20,7 @@ export async function persistStudioVideoPlan(database:Pick<Database,'insert'|'se
  * licensed policy from trusted records. No client-supplied approvals. */
 export async function enqueueStudioVideo(database:Database,raw:unknown,authorize:(plan:StudioVideoPlan)=>Promise<void>) {
   const prepared=await prepareStudioVideoPlan(raw);
+  if(!supportedStudioVideoDuration(prepared.plan.request.mode==='video'?prepared.plan.request.sourceDurationMs:prepared.plan.request.durationMs))throw new Error('Video duration unavailable.');
   await authorize(prepared.plan);
   return database.transaction(async tx=>{
     await authorize(prepared.plan);

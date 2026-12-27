@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from runner import CODE_REVISION, WEIGHTS, command, frame_count, load_weights, validate_request
+from runner import CODE_REVISION, WEIGHTS, command, frame_count, inference_dimensions, load_weights, output_dimensions, validate_request
 
 
 def request(mode="text"):
@@ -31,6 +31,20 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(frame_count(5000), 121)
         with self.assertRaises(ValueError):
             frame_count(5150)
+
+    def test_paid_resolutions_use_native_grid_without_upscaling(self):
+        weights = {role: "/models/" + role + ".safetensors" for role in WEIGHTS}
+        for resolution, sizes in {"720p": {"16:9": (1280,720), "9:16": (720,1280), "1:1": (720,720)},
+                                  "1080p": {"16:9": (1920,1080), "9:16": (1080,1920), "1:1": (1080,1080)}}.items():
+            for ratio, exact in sizes.items():
+                data = validate_request({**request(), "resolution": resolution, "aspectRatio": ratio})
+                self.assertEqual(output_dimensions(data), exact)
+                w, h = inference_dimensions(data)
+                self.assertTrue(w >= exact[0] and h >= exact[1] and w % 64 == h % 64 == 0)
+                args = command(data, weights, None, Path("/work/native.mp4"))
+                self.assertEqual((int(args[args.index("--width")+1]), int(args[args.index("--height")+1])), (w,h))
+        with self.assertRaises(ValueError):
+            validate_request({**request(), "resolution": "4k"})
 
     def test_request_refuses_unreviewed_fields_or_modes(self):
         for changes in [{"extra": "no"}, {"codeRevision": "main"}, {"mode": "unknown"}, {"durationMs": True}, {"maxExecutionSeconds": 481}, {"source": {"sha256": "c" * 64, "contentType": "video/mp4"}}]:

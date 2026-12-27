@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from launcher import Journal, read_work_file, read_work_output, sha
+from launcher import Journal, decode_packet, read_work_file, read_work_output, sha
 from runner import CODE_REVISION
 
 APPROVED = {"imageDigest": "sha256:" + "a"*64, "weightsManifestSha256": "b"*64, "codeRevision": CODE_REVISION,
@@ -18,6 +18,27 @@ def packet(key):
 
 
 class JournalTests(unittest.TestCase):
+    def test_resolution_is_explicitly_approved_and_forwarded(self):
+        data = json.dumps({**json.loads(packet('capability:' + 'a'*64)), 'resolution': '720p'}).encode()
+        with self.assertRaises(ValueError):
+            decode_packet(data, None, APPROVED)
+        _, runner = decode_packet(data, None, {**APPROVED, 'resolutions': ['720p']})
+        self.assertEqual(runner['resolution'], '720p')
+
+    def test_cancellation_is_digest_bound_and_fences_accepted_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = "capability:" + "c"*64
+            data = packet(key)
+            journal = Journal(Path(directory)/"work", APPROVED, lambda *_: self.fail("Cancelled work must not start"))
+            journal.submit(data, None, sha(data))
+            with self.assertRaises(ValueError):
+                journal.request_cancel(key, "f"*64)
+            self.assertTrue(journal.request_cancel(key, sha(data)))
+            self.assertTrue(journal.request_cancel(key, sha(data)))
+            journal.run(key)
+            self.assertEqual(journal.status(key)["status"], "unknown")
+            self.assertEqual(json.loads((journal.control_root/key.split(":")[1]/"cancel.json").read_text()), {"attemptKey":key})
+
     def test_single_attempt_completion_and_duplicate(self):
         with tempfile.TemporaryDirectory() as directory:
             calls = []

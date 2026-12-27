@@ -11,7 +11,7 @@ from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from runner import CODE_REVISION, MAX_BYTES, RESOLUTIONS, SOURCE_TYPES, checked_source, digest, duration_ms, json_file, probe, require, validate_request
+from runner import CODE_REVISION, MAX_BYTES, SOURCE_TYPES, checked_source, digest, duration_ms, json_file, output_dimensions, probe, require, validate_request
 
 HASH = re.compile(r"[a-f0-9]{64}\Z")
 REVIEW_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}\Z")
@@ -29,10 +29,12 @@ def parse_request(payload, output, source, expected, approved):
     require(isinstance(expected, str) and HASH.fullmatch(expected) and hmac.compare_digest(sha(payload), expected), "Review digest mismatch")
     require(0 < len(payload) <= 24_000 and 12 <= len(output) <= MAX_BYTES and output[4:8] == b"ftyp", "Invalid review media")
     packet = json.loads(payload)
-    require(isinstance(packet, dict) and set(packet) == FIELDS, "Invalid review fields")
+    require(isinstance(packet, dict) and set(packet) in (FIELDS, FIELDS | {"resolution"}), "Invalid review fields")
     for field in ("imageDigest", "codeRevision", "weightsManifestSha256", "pipelineVersion"):
         require(packet[field] == approved[field], "Unapproved execution identity")
     require(packet["mode"] in approved["modes"], "Unapproved mode")
+    if "resolution" in packet:
+        require(packet["resolution"] in approved.get("resolutions", []), "Unapproved resolution")
     require(type(packet["maxAllocatedSeconds"]) is int and 1 <= packet["maxAllocatedSeconds"] <= approved["maxAllocatedSeconds"], "Invalid allocation bound")
     request = {key: value for key, value in packet.items() if key not in {"imageDigest", "pipelineVersion", "maxAllocatedSeconds", "evidence"}}
     request.update(attemptKey="capability:" + expected, maxExecutionSeconds=packet["maxAllocatedSeconds"])
@@ -58,7 +60,7 @@ def structural_check(work, packet, request):
     info = probe(output)
     streams = info.get("streams", [])
     video = [stream for stream in streams if stream["codec_type"] == "video"]
-    width, height = RESOLUTIONS[packet["aspectRatio"]]
+    width, height = output_dimensions(packet)
     require(1 <= len(streams) <= 8 and len(video) == 1 and video[0]["width"] == width and video[0]["height"] == height, "Output dimensions mismatch")
     require(abs(duration_ms(info) - packet["evidence"]["durationMs"]) <= 50, "Output duration mismatch")
     checked_source(request, work)
@@ -93,7 +95,9 @@ def review(payload, output, source, expected, approved, evaluate, check=structur
         require(digest(work / "review.json") == expected and digest(work / "output.mp4") == verdict["outputSha256"], "Reviewed bytes changed")
         if source is not None:
             require(digest(work / ("source." + extension)) == packet["source"]["sha256"], "Reviewed source changed")
-        return verdict
+        # Resolution is derived from independent structural verification, not
+        # a label supplied by the model/evaluator.
+        return {**verdict, **({"resolution": packet["resolution"]} if "resolution" in packet else {})}
 
 
 def multipart(content_type, body):
@@ -153,7 +157,11 @@ def main():
     secret = os.environ["MKETY_LTX_REVIEWER_SECRET"]
     require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret), "Invalid secret")
     approved = json_file(Path("/config/review-approved.json"), 8000)
-    require(set(approved) == {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "evaluatorSha256"}, "Invalid review approval")
+    fields = {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "evaluatorSha256"}
+    require(set(approved) in (fields, fields | {"resolutions"}), "Invalid review approval")
+    if "resolutions" in approved:
+        require(isinstance(approved["resolutions"], list) and 1 <= len(approved["resolutions"]) <= 2 and
+                all(r in {"720p", "1080p"} for r in approved["resolutions"]), "Invalid resolution approval")
     require(re.fullmatch(r"sha256:[a-f0-9]{64}", approved["imageDigest"]) and HASH.fullmatch(approved["weightsManifestSha256"]) and
             approved["codeRevision"] == CODE_REVISION and isinstance(approved["pipelineVersion"], str) and
             1 <= len(approved["pipelineVersion"]) <= 160 and isinstance(approved["modes"], list) and

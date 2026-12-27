@@ -13,6 +13,10 @@ import time
 CODE_REVISION = "c3a7efb18256cba2d76cc32f5b47811d7c9ad642"
 MAX_BYTES = 24_000_000
 RESOLUTIONS = {"16:9": (1024, 576), "9:16": (576, 1024), "1:1": (640, 640)}
+OUTPUT_RESOLUTIONS = {
+    "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)},
+    "1080p": {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)},
+}
 SOURCE_TYPES = {"image": {"image/png": "png"}, "audio": {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/flac": "flac"}, "video": {"video/mp4": "mp4"}}
 COMMON_WEIGHTS = {"text_encoder", "video_vae", "audio_vae", "spatial_upsampler"}
 WEIGHTS = COMMON_WEIGHTS | {"distilled_transformer", "dev_transformer", "distilled_lora", "ic_lora"}
@@ -36,8 +40,23 @@ def json_file(path, maximum):
         return json.load(data)
 
 
+def output_dimensions(request):
+    return OUTPUT_RESOLUTIONS[request["resolution"]][request["aspectRatio"]] if "resolution" in request else RESOLUTIONS[request["aspectRatio"]]
+
+
+def inference_dimensions(request):
+    width, height = output_dimensions(request)
+    # Two-stage LTX spatial grid. Generate at least the advertised size and
+    # crop only excess border pixels; never upscale the legacy low-res output.
+    if "resolution" in request:
+        return ((width + 63) // 64 * 64, (height + 63) // 64 * 64)
+    return width, height
+
+
 def validate_request(request):
-    require(isinstance(request, dict) and set(request) == FIELDS, "Invalid request fields")
+    require(isinstance(request, dict) and set(request) in (FIELDS, FIELDS | {"resolution"}), "Invalid request fields")
+    if "resolution" in request:
+        require(isinstance(request["resolution"], str) and request["resolution"] in OUTPUT_RESOLUTIONS, "Invalid resolution")
     require(request["model"] == "LTX-2.5" and request["codeRevision"] == CODE_REVISION, "Wrong model revision")
     require(isinstance(request["weightsManifestSha256"], str) and DIGEST.fullmatch(request["weightsManifestSha256"]), "Invalid manifest digest")
     require(isinstance(request["attemptKey"], str) and re.fullmatch(r"capability:[a-f0-9]{64}", request["attemptKey"]), "Invalid attempt")
@@ -92,7 +111,7 @@ def command(request, weights, source, output):
     mode = request["mode"]
     module = {"text": "distilled", "image": "distilled", "audio": "a2vid_two_stage", "video": "ic_lora"}[mode]
     transformer = weights["dev_transformer" if mode == "audio" else "distilled_transformer"]
-    width, height = RESOLUTIONS[request["aspectRatio"]]
+    width, height = inference_dimensions(request)
     args = [sys.executable, "-m", "ltx_pipelines." + module,
             "--transformer-path", transformer, "--text-encoder-path", weights["text_encoder"],
             "--video-vae-path", weights["video_vae"], "--audio-vae-path", weights["audio_vae"],
@@ -186,14 +205,31 @@ def execute(work=Path("/work"), models=Path("/models")):
     remaining = request["maxExecutionSeconds"] - math.ceil(time.monotonic() - started)
     require(remaining > 0, "Execution bound exhausted")
     pending = work / "pending.mp4"
-    run_command(command(request, weights, source, pending), remaining)
+    native = work / "native.mp4" if inference_dimensions(request) != output_dimensions(request) else pending
+    require(not native.exists(), "Use a new attempt directory")
+    run_command(command(request, weights, source, native), remaining)
+    require(native.is_file() and not native.is_symlink() and 12 <= native.stat().st_size <= MAX_BYTES, "Native output unavailable")
+    native_info = probe(native)
+    native_video = [s for s in native_info.get("streams", []) if s["codec_type"] == "video"]
+    nw, nh = inference_dimensions(request)
+    require(len(native_video) == 1 and native_video[0]["width"] == nw and native_video[0]["height"] == nh, "Native dimensions mismatch")
+    if native != pending:
+        width, height = output_dimensions(request)
+        remaining = request["maxExecutionSeconds"] - math.ceil(time.monotonic() - started)
+        require(remaining > 0, "Execution bound exhausted")
+        run_command(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-n", "-protocol_whitelist", "file",
+                     "-f", "mov", "-i", str(native), "-map", "0:v:0", "-map", "0:a:0?",
+                     "-vf", f"crop={width}:{height}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
+                     "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy", "-map_metadata", "-1", "-map_chapters", "-1",
+                     "-movflags", "+faststart", "-fs", str(MAX_BYTES), str(pending)], remaining)
+        native.unlink()
     require(pending.is_file() and not pending.is_symlink() and 12 <= pending.stat().st_size <= MAX_BYTES, "Output unavailable")
     with pending.open("rb") as stream:
         require(stream.read(12)[4:8] == b"ftyp", "Output format unavailable")
     info = probe(pending)
     actual = duration_ms(info)
     video = [s for s in info.get("streams", []) if s["codec_type"] == "video"]
-    width, height = RESOLUTIONS[request["aspectRatio"]]
+    width, height = output_dimensions(request)
     require(len(video) == 1 and video[0]["width"] == width and video[0]["height"] == height, "Output dimensions mismatch")
     require(abs(actual - request["durationMs"]) <= 50, "Output duration mismatch")
     elapsed = math.ceil((time.monotonic() - started) * 1000)

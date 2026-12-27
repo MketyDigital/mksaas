@@ -27,6 +27,20 @@ def verdict(payload,mode="text"):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_resolution_requires_approval_and_verified_dimensions(self):
+        from unittest.mock import patch
+        data = {**packet(), "resolution": "720p"}
+        payload = json.dumps(data).encode()
+        approved = {**APPROVED, "resolutions": ["720p"]}
+        expected = verdict(payload)
+        with self.assertRaises(ValueError):
+            review(payload, OUTPUT, None, sha(payload), APPROVED, lambda _: expected, check=lambda *_:None)
+        with patch("reviewer.probe", return_value={"format":{"duration":"5.0"},"streams":[{"codec_type":"video","width":1024,"height":576}]}):
+            with self.assertRaises(ValueError):
+                review(payload, OUTPUT, None, sha(payload), approved, lambda _: self.fail("Must not review wrong resolution"))
+        with patch("reviewer.probe", return_value={"format":{"duration":"5.0"},"streams":[{"codec_type":"video","width":1280,"height":720}]}):
+            self.assertEqual(review(payload, OUTPUT, None, sha(payload), approved, lambda _:expected), {**expected, "resolution":"720p"})
+
     def test_requires_independent_positive_verdict_and_verified_bytes(self):
         payload=json.dumps(packet()).encode()
         expected=verdict(payload)

@@ -38,10 +38,12 @@ def sha(data):
 def decode_packet(payload, source, approved):
     require(0 < len(payload) <= 24_000, "Invalid request size")
     packet = json.loads(payload)
-    require(isinstance(packet, dict) and set(packet) == FIELDS, "Invalid packet")
+    require(isinstance(packet, dict) and set(packet) in (FIELDS, FIELDS | {"resolution"}), "Invalid packet")
     for key in ("imageDigest", "codeRevision", "weightsManifestSha256", "pipelineVersion"):
         require(packet[key] == approved[key], "Unapproved runtime identity")
     require(packet["mode"] in approved["modes"], "Unapproved mode")
+    if "resolution" in packet:
+        require(packet["resolution"] in approved.get("resolutions", []), "Unapproved resolution")
     require(type(packet["maxAllocatedSeconds"]) is int and 1 <= packet["maxAllocatedSeconds"] <= approved["maxAllocatedSeconds"], "Invalid allocation bound")
     runner = {key: value for key, value in packet.items() if key not in {"imageDigest", "pipelineVersion", "maxAllocatedSeconds"}}
     runner["maxExecutionSeconds"] = packet["maxAllocatedSeconds"]
@@ -196,6 +198,25 @@ class Journal:
                     pipelineVersion=allocation["pipelineVersion"], durationMs=result["durationMs"])
         return evidence
 
+    def request_cancel(self, key, expected):
+        require(ATTEMPT.fullmatch(key) and HASH.fullmatch(expected), "Invalid cancellation identity")
+        control = self.control_root / key.split(":")[1]
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
+            require(row is not None and hmac.compare_digest(row[0], expected), "Cancellation identity mismatch")
+            if row[1] == "completed":
+                db.execute("COMMIT")
+                return False
+            marker = control / "cancel.json"
+            if not marker.exists():
+                atomic_json(marker, {"attemptKey": key})
+            # Accepted but not running: fence the journal before a controller
+            # can start. Unknown remains blocked until independent evidence.
+            db.execute("UPDATE attempts SET status='unknown' WHERE key=? AND status='accepted'", (key,))
+            db.execute("COMMIT")
+            return True
+
     def run(self, key):
         require(ATTEMPT.fullmatch(key), "Invalid attempt key")
         work = self.root / key.split(":")[1]
@@ -281,6 +302,16 @@ def handler(journal, secret):
             return hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + secret).encode())
 
         def do_POST(self):
+            if self.authorized():
+                cancel = re.fullmatch(r"/v1/attempts/(capability:[a-f0-9]{64})/cancel", unquote(self.path))
+                if cancel:
+                    try:
+                        require(not self.headers.get("Transfer-Encoding") and self.headers.get("Content-Length", "0") == "0", "Invalid cancellation body")
+                        pending = journal.request_cancel(cancel.group(1), self.headers.get("x-mkety-request-sha256", ""))
+                        self.send(202, {"status": "cancellation-requested" if pending else "completed"})
+                    except Exception:
+                        self.send(422, {"error": "Attempt unavailable"})
+                    return
             if not self.authorized() or self.path != "/v1/attempts":
                 self.send(404, {"error": "Unavailable"})
                 return
@@ -324,7 +355,11 @@ def main():
     secret = os.environ["MKETY_LTX_LAUNCHER_SECRET"]
     require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret), "Invalid secret")
     approved = json_file(Path("/config/approved.json"), 8000)
-    require(set(approved) == {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "controllerSha256"}, "Invalid approval")
+    fields = {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "controllerSha256"}
+    require(set(approved) in (fields, fields | {"resolutions"}), "Invalid approval")
+    if "resolutions" in approved:
+        require(isinstance(approved["resolutions"], list) and 1 <= len(approved["resolutions"]) <= 2 and
+                all(r in {"720p", "1080p"} for r in approved["resolutions"]), "Invalid resolution approval")
     require(IMAGE.fullmatch(approved["imageDigest"]) and HASH.fullmatch(approved["weightsManifestSha256"]) and
             approved["codeRevision"] == CODE_REVISION and REF.fullmatch(approved["pipelineVersion"]) and
             type(approved["maxAllocatedSeconds"]) is int and 1 <= approved["maxAllocatedSeconds"] <= 480 and

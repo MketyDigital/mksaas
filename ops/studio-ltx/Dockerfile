@@ -13,7 +13,7 @@ COPY runner.py aca_job_entry.py /opt/mkety-ltx/
 ENV PYTHONPATH=/opt/ltx-core:/opt/ltx-pipelines \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
     PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
-RUN python -m py_compile /opt/mkety-ltx/runner.py && ffprobe -version >/dev/null
+RUN python -m py_compile /opt/mkety-ltx/runner.py && ffprobe -version >/dev/null && ffmpeg -version >/dev/null
 USER 10001:10001
 FROM runtime AS aca-job
 ENTRYPOINT ["python", "/opt/mkety-ltx/aca_job_entry.py"]

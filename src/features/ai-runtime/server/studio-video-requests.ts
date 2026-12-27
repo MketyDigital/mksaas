@@ -9,6 +9,7 @@ import { externalIdentities, privateArtifactRevisions, productContracts, product
 import { createPostgresJobDelivery } from '@/shared/infrastructure/postgres-job-delivery';
 import { videoRequestSchema } from '@/shared/media/contracts';
 
+import { supportedStudioVideoDuration } from './studio-video-duration';
 import { createStudioVideoApprovals } from './studio-video-approvals';
 import { prepareStudioVideoPlan, studioVideoPolicy, studioVideoPricing } from './studio-video-plan';
 import { persistStudioVideoPlan } from './studio-video-plan-store';
@@ -44,6 +45,7 @@ export function createStudioVideoRequests(database:Database){
     async estimate(raw:unknown,userId:string,now=new Date()){
       const input=z.strictObject({contractId:id,projectId:id,mode:z.enum(['text','image','audio','video']),resolution:z.enum(['720p','1080p']).optional(),durationMs:z.number().int().min(1000).max(30000)}).parse(raw);
       const {contract,engagement,terms}=await eligible(database,input.contractId,userId,now);
+      if(!supportedStudioVideoDuration(input.durationMs))return null;
       if(!terms.studioProjectIds?.includes(input.projectId)||(terms.studioTrial&&(!terms.studioTrial.modes.includes(input.mode)||input.durationMs>terms.studioTrial.maxDurationMs)))throw unavailable();
       const [project]=await database.select({id:projects.id}).from(projects).where(and(eq(projects.id,input.projectId),eq(projects.tenantId,engagement.tenantId)));
       if(!project)throw unavailable();
@@ -65,6 +67,7 @@ export function createStudioVideoRequests(database:Database){
     },
     async submit(raw:unknown,userId:string,now=new Date()){
       const input=videoSubmission.parse(raw);
+      if(!supportedStudioVideoDuration(input.durationMs))throw unavailable();
       return database.transaction(async tx=>{
         // Serialize all requests for this agreement, not all tenants.
         const [locked]=await tx.select({id:productContracts.id}).from(productContracts).where(eq(productContracts.id,input.contractId)).for('update');
@@ -134,6 +137,7 @@ export function createStudioVideoRequests(database:Database){
           contractId:contract.id,termsSha256:contract.termsSha256,requestedBy:row.requestedBy,operationKey:row.operationKey,
           reviewEvidenceRef:input.evidenceRef,request:row.request,policy:approval.policy},now);
         if(!studioEconomicQuoteEligible({currency:terms.currency,trial:Boolean(terms.studioTrial),paymentPercent:terms.studioPromotionPercent??100,capability:'video-generation',quote:prepared.pricing,requireFullCost:process.env.MKETY_STUDIO_FULL_COST_REQUIRED==='true'}))throw unavailable();
+        if(!supportedStudioVideoDuration(prepared.plan.request.mode==='video'?prepared.plan.request.sourceDurationMs:prepared.plan.request.durationMs))throw unavailable();
         await createStudioVideoApprovals(tx).authorize(prepared.plan,signal,now);
         signal.throwIfAborted();
         const job=await persistStudioVideoPlan(tx,prepared,createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600000,retryDelayMs:30000}));

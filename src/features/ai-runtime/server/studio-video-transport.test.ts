@@ -68,3 +68,29 @@ it('refuses a shared service or secret for independent review',()=>{
   expect(()=>createStudioVideoTransport({launcher,reviewer:launcher,readSource:jest.fn()})).toThrow();
   expect(()=>createStudioVideoTransport({launcher,reviewer:{...reviewer,secret:launcher.secret},readSource:jest.fn()})).toThrow();
 });
+
+it('requests cancellation only for the exact submitted attempt after worker abort',async()=>{
+  const {transport,fetcher,plan}=await fixture();
+  const original=fetcher.getMockImplementation()!;
+  const abort=new AbortController();
+  let digest='';
+  fetcher.mockImplementation(async(input,init)=>{
+    if(String(input)===launcher.origin+'/v1/attempts'){
+      digest=new Headers(init?.headers).get('x-mkety-request-sha256')!;
+      const ack=await original(input,init);
+      abort.abort();
+      return ack;
+    }
+    if(String(input).endsWith('/cancel')){
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('x-mkety-request-sha256')).toBe(digest);
+      expect(init?.signal?.aborted).toBe(false);
+      return json({status:'cancellation-requested'},202);
+    }
+    throw new Error('Unexpected provider operation.');
+  });
+  await expect(transport.generate(plan,undefined,key,abort.signal)).rejects.toThrow();
+  expect(fetcher.mock.calls.map(([url])=>String(url))).toEqual([
+    launcher.origin+'/v1/attempts',launcher.origin+'/v1/attempts/'+encodeURIComponent(key)+'/cancel',
+  ]);
+});

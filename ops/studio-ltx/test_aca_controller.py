@@ -124,6 +124,26 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(ValueError):run(work,control,config,arm,measured)
             self.assertFalse(any(c[1].endswith("/stop") for c in arm.calls))
 
+    def test_cancellation_before_dispatch_and_during_execution(self):
+        with tempfile.TemporaryDirectory() as root:
+            work,control,config,arm,measured,_=fixture(root)
+            (control/"cancel.json").write_text(json.dumps({"attemptKey":ATTEMPT}))
+            with self.assertRaises(ValueError):run(work,control,config,arm,measured)
+            self.assertFalse(any(c[0]=="POST" for c in arm.calls))
+        with tempfile.TemporaryDirectory() as root:
+            work,control,config,arm,measured,_=fixture(root)
+            arm.status="Running"
+            call=arm.call
+            def cancel_on_start(method,path,body=None):
+                response=call(method,path,body)
+                if path==JOB+"/start":
+                    (control/"cancel.json").write_text(json.dumps({"attemptKey":ATTEMPT}))
+                return response
+            arm.call=cancel_on_start
+            with self.assertRaises(ValueError):run(work,control,config,arm,measured)
+            self.assertIn(("POST",EXECUTION+"/stop",None),arm.calls)
+            self.assertFalse((control/"controller-receipt.json").exists())
+
     def test_exact_execution_stop_on_deadline(self):
         with tempfile.TemporaryDirectory() as root:
             work,control,config,arm,measured,_=fixture(root)

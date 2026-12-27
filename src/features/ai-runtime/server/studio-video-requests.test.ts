@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { eq } from 'drizzle-orm';
-import { billingCheckouts, externalIdentities, productContractFunding, productContractUsage, productContracts, productEngagements, projects, sharedGpuSlots, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
+import { billingCheckouts, externalIdentities, productContractFunding, productContracts, productContractUsage, productEngagements, projects, sharedGpuSlots, sharedJobs, studioVideoApprovals, studioVideoPlans, studioVideoRequests } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { createProductContractService } from '@/features/product-contracts/server/service';

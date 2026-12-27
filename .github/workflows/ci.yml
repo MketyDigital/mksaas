@@ -57,6 +57,10 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=5120
         run: pnpm test
 
+      - name: Verify LTX launcher, runner, controller and reviewer contracts offline
+        working-directory: ops/studio-ltx
+        run: python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py
+
       - name: Run Studio CPU media fixture
         run: |
           sudo apt-get update

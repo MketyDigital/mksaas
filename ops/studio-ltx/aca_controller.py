@@ -121,6 +121,14 @@ def discover(arm, job_id, config, attempt, prior, started, limit, sleep, clock):
     raise ValueError("Asynchronous start unresolved")
 
 
+def assert_not_cancelled(control, attempt):
+    marker = control / "cancel.json"
+    if marker.exists():
+        value = json_file(marker, 1000)
+        require(value == {"attemptKey": attempt}, "Invalid cancellation identity")
+        raise ValueError("Cancellation requested")
+
+
 def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monotonic):
     work, control = Path(work).absolute(), Path(control).resolve()
     require(work.name == control.name and work.parent != control.parent and not control.is_relative_to(work.parent) and not work.is_relative_to(control.parent), "Separate trusted control directory required")
@@ -136,6 +144,7 @@ def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monot
     job_id = config["jobId"]
     require(JOB.fullmatch(job_id), "Invalid job ID")
     require(not (control / "dispatch.json").exists(), "Existing dispatch must be reconciled")
+    assert_not_cancelled(control, attempt)
     code, job = arm.call("GET", job_id)
     require(code == 200, "Job unavailable")
     template = approved_template(job, config, attempt)
@@ -143,6 +152,7 @@ def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monot
     # persistent launcher journal. RBAC must restrict all starts to this launcher.
     require(job["properties"]["configuration"]["replicaTimeout"] <= limit, "Provider replica timeout exceeds this agreement")
     prior = idle(arm, job_id)
+    assert_not_cancelled(control, attempt)
     atomic_json(control / "dispatch.json", {"attemptKey": attempt, "jobId": job_id, "status": "dispatching"})
     started = clock()
     code, response = arm.call("POST", job_id + "/start", template)
@@ -159,6 +169,7 @@ def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monot
     atomic_json(control / "execution.json", {"attemptKey": attempt, "executionId": execution_path})
     try:
         while clock() - started < limit:
+            assert_not_cancelled(control, attempt)
             code, execution = arm.call("GET", execution_path)
             require(code == 200 and exact_execution(job_id, execution) == name and match_attempt(execution, config, attempt), "Execution status unavailable")
             status = execution.get("properties", {}).get("status")
