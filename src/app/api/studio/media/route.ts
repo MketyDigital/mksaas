@@ -12,6 +12,7 @@ const command = z.strictObject({ tenantId: z.uuid(), projectId: z.uuid(), engage
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const unavailable = () => Response.json({ error: 'Studio media unavailable.' }, { status: 404, headers });
 
+export const maxDuration = 120;
 export async function POST(request: NextRequest) {
   if (process.env.MKETY_STUDIO_MEDIA_DELIVERY_ENABLED !== 'true' || process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true' ||
     request.nextUrl.origin !== studioOrigin || request.headers.get('origin') !== studioOrigin ||
@@ -42,12 +43,13 @@ export async function POST(request: NextRequest) {
       const check = createStudioWorkAuthorizer({ database, request });
       const authorize = () => check({ contract, contractId, scope, capability: 'media-delivery',
         rateVersion: entitlement.rateVersion, artifactIds: [artifactId] });
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(24_000)]);
-      const { bytes, contentType } = await deliverStudioMedia({ scope, artifactId, signal, authorize,
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(process.env.MKETY_STUDIO_LARGE_TRANSFERS_ENABLED === 'true' ? 110_000 : 24_000)]);
+      const result = await deliverStudioMedia({ scope, artifactId, signal, authorize,
         content: createStudioPrivateMedia(database).content });
+      const { contentType } = result;
       const extension = contentType === 'image/png' ? 'png' : contentType === 'audio/wav' ? 'wav' : contentType === 'video/mp4' ? 'mp4' : 'mp3';
-      return new Response(bytes, { headers: { ...headers, 'Content-Type': contentType,
-        'Content-Length': String(bytes.byteLength), 'Content-Disposition': 'attachment; filename="studio-media.' + extension + '"' } });
+      return new Response(result.stream ?? result.bytes, { headers: { ...headers, 'Content-Type': contentType,
+        'Content-Length': String(result.byteLength ?? result.bytes?.byteLength), 'Content-Disposition': 'attachment; filename="studio-media.' + extension + '"' } });
     });
   } catch { return unavailable(); }
 }

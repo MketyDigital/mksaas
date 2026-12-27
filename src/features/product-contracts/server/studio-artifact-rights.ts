@@ -40,7 +40,7 @@ export type StudioDerivedReuse = { sourceId: string; jobId: string; profile: Med
 function validGrant(artifact: typeof privateArtifactRevisions.$inferSelect, grant: typeof studioArtifactRights.$inferSelect,
   input: RightsUse, now: Date) {
   const allowed = capabilities.safeParse(grant.capabilities);
-  return allowed.success && allowed.data.includes(input.capability) && grant.revisionId === artifact.revisionId &&
+  return (artifact.byteLength <= 24_000_000 || input.capability === 'media-delivery') && allowed.success && allowed.data.includes(input.capability) && grant.revisionId === artifact.revisionId &&
     grant.sha256 === artifact.sha256 && grant.termsSha256 === input.termsSha256 && !grant.revokedAt &&
     grant.approvedAt <= now && grant.rightsUntil > now && grant.retainUntil > now;
 }
@@ -73,6 +73,9 @@ export function createStudioArtifactRightsService(database: Database) {
           .where(artifactScope(scope, input.artifactId)).for('update');
         if (!artifact || artifact.revisionId !== input.revisionId || artifact.sha256 !== input.sha256) {
           throw new Error('Studio artifact revision unavailable.');
+        }
+        if (artifact.byteLength > 24_000_000 && input.capabilities.some(capability => capability !== 'media-delivery')) {
+          throw new Error('Large media currently supports delivery only.');
         }
         if (artifact.idempotencyKey.startsWith('client-upload:studio-') && !artifact.idempotencyKey.startsWith(studioUploadPrefix(row.contract.id))) {
           throw new Error('Uploaded artifact agreement unavailable.');

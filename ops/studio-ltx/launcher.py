@@ -20,6 +20,7 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
+from independent_evidence import allocation_receipt, terminal_receipt
 from runner import CODE_REVISION, MAX_BYTES, SOURCE_TYPES, digest, frame_count, json_file, require, validate_request
 
 ATTEMPT = re.compile(r"capability:[a-f0-9]{64}\Z")
@@ -120,6 +121,9 @@ class Journal:
                 CREATE TABLE IF NOT EXISTS undispatched(
                   key TEXT PRIMARY KEY, digest TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS terminated(
+                  key TEXT PRIMARY KEY, digest TEXT NOT NULL, evidence TEXT NOT NULL
+                );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON attempts((1))
                   WHERE status IN ('accepted','running','unknown');
             """)
@@ -137,11 +141,12 @@ class Journal:
         require(ATTEMPT.fullmatch(key), "Invalid attempt key")
         with closing(self.connect()) as db:
             row = db.execute("SELECT digest,status,evidence FROM attempts WHERE key=? UNION ALL "
-                             "SELECT digest,'not-dispatched',NULL FROM undispatched WHERE key=?", (key,key)).fetchone()
+                             "SELECT digest,'not-dispatched',NULL FROM undispatched WHERE key=? UNION ALL "
+                             "SELECT digest,'terminated',evidence FROM terminated WHERE key=?", (key,key,key)).fetchone()
         if row is None:
             return None
         result = {"attemptKey": key, "requestSha256": row[0], "status": row[1]}
-        if row[1] == "completed":
+        if row[1] in ("completed","terminated"):
             result["evidence"] = json.loads(row[2])
         return result
 
@@ -153,7 +158,7 @@ class Journal:
         control = self.control_root / key.split(":")[1]
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            require(not db.execute("SELECT 1 FROM undispatched WHERE key=?", (key,)).fetchone(), "Cancelled attempt cannot be replayed")
+            require(not db.execute("SELECT 1 FROM undispatched WHERE key=? UNION ALL SELECT 1 FROM terminated WHERE key=?", (key,key)).fetchone(), "Terminal attempt cannot be replayed")
             prior = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
             if prior:
                 db.execute("COMMIT")
@@ -186,9 +191,19 @@ class Journal:
         require(request["attemptKey"] == key and allocation["attemptKey"] == key, "Control identity mismatch")
         # The controller writes actual allocation and termination evidence.
         # It is separately trusted and must not be the GPU runner itself.
-        measured = json_file(control / "controller-receipt.json", 8000)
         result = json.loads(read_work_file(work, "result.json", 8000))
         output_hash = sha(read_work_output(work))
+        if (control / "controller-receipt.json").exists():
+            measured = json_file(control / "controller-receipt.json", 8000)
+        else:
+            # Late provider evidence can arrive after the controller's bounded
+            # polling window. Only a signed exact allocation receipt qualifies.
+            require("allocationEvidenceKeySha256" in self.approved, "Allocation evidence missing")
+            execution = json_file(control / "execution.json", 4000)
+            require(execution["attemptKey"] == key, "Execution identity mismatch")
+            measured = allocation_receipt("/evidence/allocation", "/config/allocation-public.pem",
+                self.approved["allocationEvidenceKeySha256"], execution["executionId"], key,
+                output_hash, allocation["imageDigest"])
         require(result["attemptKey"] == key and result["codeRevision"] == request["codeRevision"] and
                 result["weightsManifestSha256"] == request["weightsManifestSha256"] and result["outputSha256"] == output_hash, "Runner identity mismatch")
         require(type(result["durationMs"]) is int and abs(result["durationMs"] - request["durationMs"]) <= 50, "Output duration mismatch")
@@ -264,6 +279,30 @@ class Journal:
             db.execute("COMMIT")
         return True
 
+    def recover_terminated(self, key):
+        """No GPU call. Accept only independent signed allocation/stop evidence
+        bound to the exact persisted execution and original request digest.
+        A completed journal row is never replaced; an unknown without proof
+        keeps the global launcher slot blocked."""
+        if "terminalEvidenceKeySha256" not in self.approved:
+            return False
+        require(ATTEMPT.fullmatch(key), "Invalid attempt")
+        control = self.control_root / key.split(":")[1]
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
+            if row is None or row[1] != "unknown":
+                return False
+            execution = json_file(control / "execution.json", 4000)
+            allocation = json_file(control / "allocation.json", 4000)
+            require(execution["attemptKey"] == key and allocation["attemptKey"] == key, "Execution identity mismatch")
+            proof = terminal_receipt("/evidence/terminal", "/config/terminal-public.pem", self.approved["terminalEvidenceKeySha256"],
+                                     key, row[0], execution["executionId"], allocation["imageDigest"])
+            db.execute("INSERT INTO terminated(key,digest,evidence) VALUES(?,?,?)", (key,row[0],json.dumps(proof)))
+            require(db.execute("DELETE FROM attempts WHERE key=? AND status='unknown'", (key,)).rowcount == 1, "Terminal fence changed")
+            db.execute("COMMIT")
+            return True
+
     def recover_recorded(self):
         with closing(self.connect()) as db:
             keys = [row[0] for row in db.execute("SELECT key FROM attempts WHERE status='unknown'")]
@@ -272,6 +311,10 @@ class Journal:
                 self.recover_completed(key)
             except Exception:
                 # No proof of terminal allocation: keep the hold.
+                pass
+            try:
+                self.recover_terminated(key)
+            except Exception:
                 pass
 
     def output(self, key):
@@ -357,6 +400,16 @@ def handler(journal, secret):
                 if match.group(2):
                     self.send(200, journal.output(key), "video/mp4")
                 else:
+                    # Late independent proof can resolve an unknown without
+                    # restarting the service or dispatching another GPU.
+                    try:
+                        journal.recover_completed(key)
+                    except Exception:
+                        pass
+                    try:
+                        journal.recover_terminated(key)
+                    except Exception:
+                        pass
                     result = journal.status(key)
                     require(result is not None, "Missing attempt")
                     self.send(200, result)
@@ -372,7 +425,10 @@ def main():
     require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret), "Invalid secret")
     approved = json_file(Path("/config/approved.json"), 8000)
     fields = {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "controllerSha256"}
-    require(set(approved) in (fields, fields | {"resolutions"}), "Invalid approval")
+    require(fields.issubset(approved) and set(approved).issubset(fields | {"resolutions","terminalEvidenceKeySha256","allocationEvidenceKeySha256"}), "Invalid approval")
+    for key in ("terminalEvidenceKeySha256","allocationEvidenceKeySha256"):
+        if key in approved:
+            require(HASH.fullmatch(approved[key]), "Invalid evidence signer")
     if "resolutions" in approved:
         require(isinstance(approved["resolutions"], list) and 1 <= len(approved["resolutions"]) <= 2 and
                 all(r in {"720p", "1080p"} for r in approved["resolutions"]), "Invalid resolution approval")

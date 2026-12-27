@@ -5,6 +5,7 @@ import {
   privateArtifactKey,
   verifyArtifactBytes,
 } from './private-artifacts';
+import { STUDIO_LARGE_UPLOAD_BYTES } from './studio-upload-limits';
 
 export const CLIENT_UPLOAD_KEY_PREFIX = 'client-upload:';
 
@@ -14,6 +15,7 @@ export interface PrivateObjectContent {
   readonly provider: PrivateArtifact['storage'];
   read(key: string, maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer>;
   verify?(key: string, expected: Pick<PrivateArtifact, 'byteLength' | 'sha256'>, signal: AbortSignal): Promise<void>;
+  openVerifiedStream?(key: string, expected: Pick<PrivateArtifact, 'byteLength' | 'sha256'>, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
   /** Atomically create the object or report that the key already exists. */
   putIfAbsent(
     key: string,
@@ -82,6 +84,11 @@ export function createPrivateArtifactContent(input: {
   async function verify(artifact: PrivateArtifact, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     const store = storeFor(artifact);
+    if (artifact.byteLength > MAX_PRIVATE_MEDIA_BYTES && (artifact.revision.product !== 'studio' ||
+        artifact.storage !== 'azure-blob' || artifact.contentType !== 'video/mp4' ||
+        artifact.byteLength > STUDIO_LARGE_UPLOAD_BYTES || process.env.MKETY_STUDIO_LARGE_TRANSFERS_ENABLED !== 'true')) {
+      throw new Error('Private artifact exceeds verification limit.');
+    }
     if (store.verify) await store.verify(privateArtifactKey(artifact.revision), artifact, signal);
     else await read(artifact, MAX_PRIVATE_MEDIA_BYTES, signal);
     signal.throwIfAborted();
@@ -99,6 +106,14 @@ export function createPrivateArtifactContent(input: {
     read,
 
     verify,
+    async openLargeStudioStream(artifact: PrivateArtifact, signal: AbortSignal) {
+      if (process.env.MKETY_STUDIO_LARGE_TRANSFERS_ENABLED !== 'true' || artifact.revision.product !== 'studio' ||
+          artifact.storage !== 'azure-blob' || artifact.contentType !== 'video/mp4' ||
+          artifact.byteLength <= MAX_PRIVATE_MEDIA_BYTES || artifact.byteLength > STUDIO_LARGE_UPLOAD_BYTES) throw new Error('Large Studio transfer unavailable.');
+      const store = storeFor(artifact);
+      if (!store.openVerifiedStream) throw new Error('Large Studio transfer unavailable.');
+      return store.openVerifiedStream(privateArtifactKey(artifact.revision), artifact, signal);
+    },
     async store(
       scope: WriteScope,
       output: { bytes: Uint8Array; mimeType: string },

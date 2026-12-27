@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify LTX launcher, runner, controller and reviewer contracts offline
         working-directory: ops/studio-ltx
-        run: python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py
+        run: python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py test_independent_evidence.py
 
       - name: Verify permanent provisioning inventory syntax and supplier cost reporting
         run: |

@@ -23,5 +23,9 @@ export function workspaceSandboxNativeSettings(env: NodeJS.ProcessEnv) {
   const origins = { previewDomain: env.MKETY_WORKSPACE_PREVIEW_DOMAIN ?? '',
     platformOrigin: env.MKETY_WORKSPACE_PREVIEW_PLATFORM_ORIGIN ?? '' };
   assertWorkspacePreviewOrigins(origins);
-  return { subscriptionId, resourceGroup, group, region, diskImage, imageDigest, groupSha256, origins };
+  const allowPackageRegistries = env.MKETY_WORKSPACE_PACKAGE_REGISTRIES_ENABLED === 'true';
+  if (allowPackageRegistries && !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(env.MKETY_WORKSPACE_PACKAGE_ACCEPTANCE_REF ?? '')) {
+    throw new Error('Registry-only sandbox acceptance unavailable.');
+  }
+  return { subscriptionId, resourceGroup, group, region, diskImage, imageDigest, groupSha256, origins, allowPackageRegistries };
 }

@@ -113,6 +113,19 @@ export function normalizeCapabilityPrice(value: unknown) {
   return { price, reserved, providerReserved };
 }
 
+/** A stopped failed video has no delivered customer unit, but the platform
+ * still incurred the independently measured GPU time. Preserve overruns
+ * instead of clipping to the reserved seconds. */
+export function measuredFailedVideoProviderCost(value: unknown, allocatedSeconds: number) {
+  const { price }=normalizeCapabilityPrice(value);
+  const gpu=price.meters.find(item=>item.meter==='allocated-gpu-seconds');
+  if(price.provider!=='ltx-self-hosted'||!gpu?.providerUsdMicrosPerUnit||
+     !Number.isSafeInteger(allocatedSeconds)||allocatedSeconds<1||allocatedSeconds>86400)throw new Error('Video terminal meter unavailable.');
+  const cost=charge(BigInt(allocatedSeconds)*scale*decimalAtoms(gpu.providerUsdMicrosPerUnit));
+  if(cost<1n||cost>9_223_372_036_854_775_807n)throw new Error('Video terminal cost unavailable.');
+  return cost;
+}
+
 export function normalizeCapabilityReceipt(value: unknown) {
   const receipt = capabilityReceiptSnapshot.parse(value);
   if (receipt.usage.status === 'reported') {

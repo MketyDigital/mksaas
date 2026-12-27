@@ -2,7 +2,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle
 import { createHash } from 'node:crypto';
 
 import type { Database } from '@/shared/db';
-import { studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
+import { studioResumableUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import {
   externalIdentities, privateArtifactRevisions, productContracts, productContractUsage, productEngagements, projects, sharedJobs,
   studioArtifactRights, studioJobLinks, tenantMemberships, tenants,
@@ -83,11 +83,12 @@ export async function readStudioPortal(database: Database, userId: string, contr
     status: productContractUsage.status }).from(productContractUsage)
     .where(eq(productContractUsage.contractId, row.contract.id)).orderBy(desc(productContractUsage.id)).limit(100);
   const uploadAllowance = row.terms.studioUploads && row.terms.capabilities.includes('media-upload') ? {
-    ...row.terms.studioUploads, maxFileBytes: Math.min(row.terms.studioUploads.maxFileBytes, studioUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
+    ...row.terms.studioUploads, maxFileBytes: Math.min(row.terms.studioUploads.maxFileBytes, studioResumableUploadByteLimit()), used: await readStudioUploadUsage(database, row.tenantId, row.contract.id),
   } : null;
   return { agreement, jobs, uploadAllowance, uploadResumeScope: uploadAllowance ? createHash('sha256').update(JSON.stringify([userId,row.contract.id])).digest('hex') : undefined, projects: allowedProjects, media: media.map(({ capabilities, ...item }) => ({
     ...item, canDownload: row.terms.capabilities.includes('media-delivery') &&
       Array.isArray(capabilities) && capabilities.includes('media-delivery') &&
-      (['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType) || (item.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true')),
+      (['image/png', 'audio/wav', 'audio/mpeg'].includes(item.contentType) || (item.contentType === 'video/mp4' && process.env.MKETY_STUDIO_VIDEO_MEDIA_ENABLED === 'true' &&
+        (item.byteLength <= 24_000_000 || process.env.MKETY_STUDIO_LARGE_TRANSFERS_ENABLED === 'true'))),
   })), activity, tenantId: row.tenantId, capabilities: row.terms.capabilities };
 }

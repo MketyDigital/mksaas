@@ -14,6 +14,7 @@ import time
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from launcher import atomic_json, read_work_file, read_work_output, sha
+from independent_evidence import allocation_receipt
 from runner import CODE_REVISION, digest, json_file, require
 
 API = "2026-07-01"
@@ -210,8 +211,9 @@ def run(work, control, config, arm, measured, sleep=time.sleep, clock=time.monot
 def main():
     require(len(sys.argv) == 3, "Attempt and separate control directories required")
     config = json_file(Path("/config/aca-approved.json"), 12000)
-    require(set(config) == {"jobId", "environmentId", "workloadProfileName", "jobSpecSha256", "containerName", "image", "imageDigest",
-                           "pipelineVersion", "weightsManifestSha256", "maxAllocatedSeconds", "identityClientId", "meterReaderSha256"}, "Incomplete controller approval")
+    fields = {"jobId", "environmentId", "workloadProfileName", "jobSpecSha256", "containerName", "image", "imageDigest",
+              "pipelineVersion", "weightsManifestSha256", "maxAllocatedSeconds", "identityClientId"}
+    require(set(config) in (fields | {"meterReaderSha256"}, fields | {"allocationEvidenceKeySha256"}), "Incomplete controller approval")
     require(JOB.fullmatch(config["jobId"]) and re.fullmatch(r"sha256:[a-f0-9]{64}", config["imageDigest"]) and
             HASH.fullmatch(config["jobSpecSha256"]) and HASH.fullmatch(config["weightsManifestSha256"]) and
             type(config["maxAllocatedSeconds"]) is int and 1 <= config["maxAllocatedSeconds"] <= 480 and
@@ -224,6 +226,12 @@ def main():
     from azure.identity import ManagedIdentityCredential
     credential = ManagedIdentityCredential(client_id=config["identityClientId"])
     arm = Arm(lambda: credential.get_token("https://management.azure.com/.default").token)
+    if "allocationEvidenceKeySha256" in config:
+        require(HASH.fullmatch(config["allocationEvidenceKeySha256"]), "Invalid allocation signer")
+        run(work, control, config, arm, lambda execution, attempt, output_hash:
+            allocation_receipt("/evidence/allocation", "/config/allocation-public.pem", config["allocationEvidenceKeySha256"],
+                               execution, attempt, output_hash, config["imageDigest"]))
+        return
     meter = Path("/config/approved-meter-reader")
     require(meter.is_file() and not meter.is_symlink() and digest(meter) == config["meterReaderSha256"], "Meter reader unavailable")
     def measured(execution_id, attempt, output_hash):

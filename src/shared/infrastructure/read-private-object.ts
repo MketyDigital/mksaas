@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import { MAX_PRIVATE_MEDIA_BYTES } from './private-artifact-content';
+import { STUDIO_LARGE_UPLOAD_BYTES } from './studio-upload-limits';
 
 async function consumePrivateObject(
   stream: ReadableStream<Uint8Array>,
@@ -8,6 +9,7 @@ async function consumePrivateObject(
   maxBytes: number,
   signal: AbortSignal,
   consume: (value: Uint8Array, offset: number) => void,
+  ceiling = MAX_PRIVATE_MEDIA_BYTES,
 ): Promise<number> {
   const reader = stream.getReader();
   const abort = () => {
@@ -19,7 +21,7 @@ async function consumePrivateObject(
     if (
       !Number.isSafeInteger(maxBytes) ||
       maxBytes < 1 ||
-      maxBytes > MAX_PRIVATE_MEDIA_BYTES ||
+      maxBytes > ceiling ||
       (contentLength !== undefined && (!Number.isSafeInteger(contentLength) || contentLength < 0 || contentLength > maxBytes))
     ) {
       throw new Error('Private object exceeds the read limit.');
@@ -60,11 +62,12 @@ export async function verifyPrivateObjectStream(
   contentLength: number | undefined,
   expected: { byteLength: number; sha256: string },
   signal: AbortSignal,
+  allowLargeStudioTransfer = false,
 ): Promise<void> {
   const hash = createHash('sha256');
   const length = await consumePrivateObject(stream, contentLength, expected.byteLength, signal, (value) => {
     hash.update(value);
-  });
+  }, allowLargeStudioTransfer ? STUDIO_LARGE_UPLOAD_BYTES : MAX_PRIVATE_MEDIA_BYTES);
   if (length !== expected.byteLength) throw new Error('Artifact size mismatch.');
   const digest = hash.digest();
   if (!/^[a-f0-9]{64}$/.test(expected.sha256) || !timingSafeEqual(digest, Buffer.from(expected.sha256, 'hex'))) {

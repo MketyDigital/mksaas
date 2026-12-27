@@ -11,7 +11,7 @@ export const productTerms = z.strictObject({
   memberSubjects: z.array(z.string().min(1).max(255)).max(250).optional(),
   studioProjectIds: z.array(z.uuid()).min(1).max(100).optional(),
   studioUploads: z.strictObject({ totalBytes: minor.refine((value) => value !== '0'), maxFiles: z.number().int().min(1).max(1000000),
-    maxFileBytes: z.number().int().min(1).max(24000000) }).optional(),
+    maxFileBytes: z.number().int().min(1).max(96000000) }).optional(),
   studioPromotionPercent: z.union([z.literal(60), z.literal(70), z.literal(80)]).optional(),
   studioTrial: z.strictObject({ maxAttempts: z.number().int().min(1).max(3), maxDurationMs: z.number().int().min(1000).max(15000), modes: z.array(z.enum(['text', 'image', 'audio', 'video'])).min(1).max(4) }).optional(),
   startsAt: z.iso.datetime(),

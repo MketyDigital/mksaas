@@ -28,7 +28,7 @@ export async function readSharedCapabilityCostOverview(database: Pick<Database, 
   const actualStudio = productContractUsage.actualProviderCostUsdMicros;
   const studioHeld = sql`case when ${productContractUsage.status} = 'held' and ${reservedStudio} > 0
     and (${actualStudio} is null or ${actualStudio} >= 0) then greatest(${reservedStudio}, ${actualStudio}) end`;
-  const studioSettled = sql`case when ${productContractUsage.status} = 'settled' and ${reservedStudio} > 0
+  const studioSettled = sql`case when (${productContractUsage.status} = 'settled' OR (${productContractUsage.status} = 'released' AND ${actualStudio} > 0)) and ${reservedStudio} > 0
     and ${actualStudio} >= 0 then ${actualStudio} end`;
   const [studio] = await database.select({
     settledUsdMicros: sql<string>`coalesce(sum(${studioSettled}), 0)::text`,
@@ -71,7 +71,7 @@ export async function readScopedCostAlerts(database: Pick<Database, 'select'>, p
   const studioHeld = sql`case when ${productContractUsage.status} = 'held' and ${productContractUsage.reservedProviderCostUsdMicros} > 0
     and (${productContractUsage.actualProviderCostUsdMicros} is null or ${productContractUsage.actualProviderCostUsdMicros} >= 0)
     then greatest(${productContractUsage.reservedProviderCostUsdMicros}, ${productContractUsage.actualProviderCostUsdMicros}) end`;
-  const studioSettled = sql`case when ${productContractUsage.status} = 'settled' and ${productContractUsage.reservedProviderCostUsdMicros} > 0
+  const studioSettled = sql`case when (${productContractUsage.status} = 'settled' OR (${productContractUsage.status} = 'released' AND ${productContractUsage.actualProviderCostUsdMicros} > 0)) and ${productContractUsage.reservedProviderCostUsdMicros} > 0
     and ${productContractUsage.actualProviderCostUsdMicros} >= 0 then ${productContractUsage.actualProviderCostUsdMicros} end`;
   const [workspace, studio] = await Promise.all([
     workspaceIds.length ? database.select({

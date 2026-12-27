@@ -37,7 +37,7 @@ export interface AzureWorkspaceSandboxTransport {
   inspectIsolation(nativeId: string, signal: AbortSignal): Promise<{
     nativeId: string; cpuMillicores: number; memoryMiB: number;
     idleSeconds: number; deadlineAt: number; approvedImage: boolean;
-    denyAllEgress: boolean; noGuestIdentity: boolean; noGuestSecrets: boolean;
+    denyAllEgress: boolean; packageRegistryEgress?: boolean; noGuestIdentity: boolean; noGuestSecrets: boolean;
     noSharedMounts: boolean; noPublicIngress: boolean;
   }>;
   /** Replace the workspace completely in a trusted preinstalled runner. No
@@ -69,6 +69,7 @@ export function createAzureWorkspaceSandboxAdapter(options: {
   allocation: AzureWorkspaceAllocationStore;
   transport: AzureWorkspaceSandboxTransport;
   now?: () => number;
+  allowPackageRegistries?: boolean;
 }): CpuSandboxAdapter & WorkspaceSandboxRecoveryProvider {
   const { allocation, transport } = options;
   const now = options.now ?? Date.now;
@@ -138,7 +139,7 @@ export function createAzureWorkspaceSandboxAdapter(options: {
       const isolation = await transport.inspectIsolation(created.nativeId, signal);
       signal.throwIfAborted();
       if (isolation.nativeId !== created.nativeId || isolation.approvedImage !== true ||
-          isolation.denyAllEgress !== true || isolation.noGuestIdentity !== true ||
+          (options.allowPackageRegistries ? isolation.packageRegistryEgress !== true || isolation.denyAllEgress !== false : isolation.denyAllEgress !== true) || isolation.noGuestIdentity !== true ||
           isolation.noGuestSecrets !== true || isolation.noSharedMounts !== true ||
           isolation.noPublicIngress !== true ||
           isolation.cpuMillicores !== pinned.limits.cpuMillicores ||

@@ -5,6 +5,7 @@ import { join, resolve, sep } from 'node:path';
 
 import { DEFAULT_SANDBOX_LIMITS, MAX_WORKSPACE_BUILDER_ARCHIVE_BYTES, WORKSPACE_PRIVATE_PREVIEW_PORT } from './contracts';
 import { parseWorkspaceSourceArchive } from './workspace-archive';
+import { assertLockedPythonRequirements, assertRegistryPackageLock } from './workspace-package-lock';
 
 const manifestName = 'restored-files.json';
 const mime: Record<string, string> = {
@@ -80,12 +81,12 @@ async function projectScripts(root: string, paths: string[]) {
   return raw.scripts as Record<string, unknown>;
 }
 
-async function runProcess(command: string, args: string[], root: string, timeoutMs: number): Promise<void> {
+async function runProcess(command: string, args: string[], root: string, timeoutMs: number, install = false): Promise<void> {
   const env: NodeJS.ProcessEnv = {
-    PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/workspace', LANG: 'C.UTF-8',
+    PATH: '/workspace/.venv/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/workspace', LANG: 'C.UTF-8',
     TMPDIR: '/tmp', PORT: String(WORKSPACE_PRIVATE_PREVIEW_PORT), HOST: '127.0.0.1',
     NODE_ENV: 'production',
-    npm_config_offline: 'true', npm_config_ignore_scripts: 'true',
+    npm_config_offline: install ? 'false' : 'true', npm_config_ignore_scripts: 'true',
     npm_config_audit: 'false', npm_config_fund: 'false',
   };
   return new Promise<void>((resolvePromise, reject) => {
@@ -149,6 +150,28 @@ export async function runWorkspaceGuestTask(task: string, root = '/workspace') {
   if (task === 'restore') {
     const count = await restoreWorkspaceGuest(root);
     console.log('Restored ' + count + ' verified source files.');
+    return;
+  }
+  if (task === 'install-locked') {
+    const paths = await readManifest(root);
+    if (paths.includes('package.json')) {
+      const raw = JSON.parse(await readFile(await verifiedFile(root, 'package.json'), 'utf8'));
+      if (raw.dependencies || raw.devDependencies || raw.optionalDependencies) {
+        if (!paths.includes('package-lock.json')) throw new Error('A pinned package lock is required.');
+        const lock = JSON.parse(await readFile(await verifiedFile(root, 'package-lock.json'), 'utf8'));
+        assertRegistryPackageLock(lock);
+        await runProcess('/usr/local/bin/npm', ['ci','--ignore-scripts','--no-audit','--no-fund','--include=dev',
+          '--registry=https://registry.npmjs.org/','--fetch-retries=0','--fetch-timeout=30000'], root, 120_000, true);
+      }
+    }
+    if (paths.includes('requirements.txt')) {
+      const requirements = await readFile(await verifiedFile(root, 'requirements.txt'), 'utf8');
+      assertLockedPythonRequirements(requirements);
+      await runProcess('/usr/bin/python3',['-m','venv','/workspace/.venv'],root,20_000,true);
+      await runProcess('/workspace/.venv/bin/python',['-m','pip','--isolated','install','--require-hashes','--only-binary=:all:',
+        '--no-deps','--disable-pip-version-check','--retries','0','--timeout','15','--index-url','https://pypi.org/simple/',
+        '-r','requirements.txt'],root,90_000,true);
+    }
     return;
   }
   if (!['run', 'build', 'test', 'preview'].includes(task)) throw new Error('Unknown guest task.');

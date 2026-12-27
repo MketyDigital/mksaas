@@ -11,7 +11,7 @@ import { validSandboxIdentity, workspaceSandboxNativeSettings } from '@/shared/s
 export function configuredWorkspaceSandboxRuntime(database: Database) {
   if (process.env.MKETY_WORKSPACE_SANDBOX_NATIVE_RUNTIME_ENABLED !== 'true') return undefined;
   const env = process.env;
-  const { subscriptionId, resourceGroup, group, region, diskImage, imageDigest, groupSha256, origins } =
+  const { subscriptionId, resourceGroup, group, region, diskImage, imageDigest, groupSha256, origins, allowPackageRegistries } =
     workspaceSandboxNativeSettings(env);
   const executionId = env.MKETY_WORKSPACE_SANDBOX_EXECUTION_CLIENT_ID ?? '';
   const cleanupId = env.MKETY_WORKSPACE_SANDBOX_CLEANUP_CLIENT_ID ?? '';
@@ -27,12 +27,12 @@ export function configuredWorkspaceSandboxRuntime(database: Database) {
   const cleanupClient = new SandboxGroupClient(cleanup, endpoint, subscriptionId, resourceGroup, group,
     { retryOptions: { maxRetries: 0 } });
   const control = createAzureSandboxNativeControl({
-    reader: cleanupClient, subscriptionId, resourceGroup, group, region, groupSha256, diskImage, imageDigest,
+    reader: cleanupClient, subscriptionId, resourceGroup, group, region, groupSha256, diskImage, imageDigest, allowPackageRegistries,
     async getManagementToken(signal) {
       const token = await cleanup.getToken('https://management.azure.com/.default', { abortSignal: signal });
       if (!token?.token) throw new Error('Native sandbox management identity unavailable.');
       return token.token;
     },
   });
-  return composeAzureWorkspaceSandboxSdkRuntime(database, { client, cleanupClient, control, diskImage }, origins);
+  return composeAzureWorkspaceSandboxSdkRuntime(database, { client, cleanupClient, control, diskImage, allowPackageRegistries }, origins);
 }

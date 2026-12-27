@@ -11,7 +11,7 @@ import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
 import { studioUploadBlockLength, studioUploadManifest } from '@/shared/infrastructure/studio-upload-manifest';
 import { getSessionByToken } from '@/shared/lib/auth/repository';
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const unavailable = () => Response.json({ error: 'Studio resumable upload unavailable.' }, { status: 422, headers });
 
@@ -25,8 +25,8 @@ export async function POST(request: NextRequest) {
   const token = request.cookies.get(studioCookie)?.value;
   const raw = request.headers.get('x-studio-upload-manifest');
   const step = request.headers.get('x-studio-upload-step');
-  if (!token || !raw || raw.length > 1200 || (step !== 'commit' && !/^(?:[0-9]|1[01])$/.test(step ?? ''))) return unavailable();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(24_000)]);
+  if (!token || !raw || raw.length > 3800 || (step !== 'commit' && !/^(?:[0-9]|[1-3][0-9]|4[0-7])$/.test(step ?? ''))) return unavailable();
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(step === 'commit' ? 55_000 : 24_000)]);
   try {
     const manifest = studioUploadManifest.parse(JSON.parse(raw));
     const contentType = request.headers.get('x-studio-content-type');

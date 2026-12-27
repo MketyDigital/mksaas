@@ -6,7 +6,7 @@ import type { Database } from '@/shared/db';
 import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, tenantMemberships } from '@/shared/db/schema';
 import { CLIENT_UPLOAD_KEY_PREFIX } from '@/shared/infrastructure/private-artifact-content';
 import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
-import { STUDIO_EXTENDED_UPLOAD_BYTES, studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
+import { STUDIO_EXTENDED_UPLOAD_BYTES, STUDIO_LARGE_UPLOAD_BYTES, studioResumableUploadByteLimit, studioUploadByteLimit } from '@/shared/infrastructure/studio-upload-limits';
 import { studioUploadManifest } from '@/shared/infrastructure/studio-upload-manifest';
 
 import { productTerms, studioContractRole } from './terms';
@@ -14,9 +14,9 @@ import { productTerms, studioContractRole } from './terms';
 const id = z.uuid();
 const uploadInput = z.strictObject({
   contractId: id, engagementId: id, projectId: id, operationKey: id,
-  byteLength: z.number().int().min(1).max(STUDIO_EXTENDED_UPLOAD_BYTES), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  byteLength: z.number().int().min(1).max(STUDIO_LARGE_UPLOAD_BYTES), sha256: z.string().regex(/^[a-f0-9]{64}$/),
   contentType: z.enum(['image/png', 'audio/wav', 'audio/mpeg', 'audio/flac', 'video/mp4']),
-  chunkSha256: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(12).optional(),
+  chunkSha256: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(48).optional(),
 });
 export const studioUploadPrefix = (contractId: string) => CLIENT_UPLOAD_KEY_PREFIX + 'studio-' + id.parse(contractId) + '-';
 
@@ -37,7 +37,8 @@ export async function readStudioUploadUsage(database: DbRead, tenantId: string, 
 export function reserveStudioUpload(database: Database, userId: string, raw: unknown, signal: AbortSignal, now = new Date()) {
   const input = uploadInput.parse(raw);
   signal.throwIfAborted();
-  if (input.byteLength > studioUploadByteLimit()) throw new Error('Upload unavailable.');
+  if (input.byteLength > (input.chunkSha256 ? studioResumableUploadByteLimit() : studioUploadByteLimit()) ||
+      (input.byteLength > STUDIO_EXTENDED_UPLOAD_BYTES && input.contentType !== 'video/mp4')) throw new Error('Upload unavailable.');
   const manifest = input.chunkSha256 === undefined ? undefined : studioUploadManifest.parse({
     byteLength: input.byteLength, sha256: input.sha256, chunkSha256: input.chunkSha256,
   });

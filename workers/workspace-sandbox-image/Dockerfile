@@ -2,6 +2,8 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 USER root
+# Reviewed image build only; guests never run apt or inherit registry credentials.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv && rm -rf /var/lib/apt/lists/*
 RUN test "$(node --version | cut -d. -f1)" = "v22" && test -x /usr/local/bin/npm && id node \
     && mkdir -p /workspace /opt/mkety-sandbox \
     && chown node:node /workspace && chmod 0700 /workspace

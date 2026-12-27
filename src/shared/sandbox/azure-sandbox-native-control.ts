@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readPrivateObject } from '../infrastructure/read-private-object';
 import type { AzureSandboxControlEvidence } from './azure-sandbox-sdk-transport';
 import { WORKSPACE_PRIVATE_PREVIEW_PORT } from './contracts';
+import { matchesWorkspacePackageHostRules } from './workspace-package-egress';
 
 const unavailable = () => new Error('Native sandbox control evidence unavailable.');
 const noEntries = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
@@ -46,6 +47,7 @@ export function createAzureSandboxNativeControl(options: {
   imageDigest: string;
   getManagementToken(signal: AbortSignal): Promise<string>;
   fetcher?: typeof fetch;
+  allowPackageRegistries?: boolean;
   now?: () => number;
 }): AzureSandboxControlEvidence {
   const { reader, subscriptionId, resourceGroup, group, region, groupSha256, diskImage, imageDigest } = options;
@@ -114,7 +116,7 @@ export function createAzureSandboxNativeControl(options: {
         !Number.isSafeInteger(createdAt) || createdAt > now() || createdAt + duration * 1000 <= now() ||
         policy?.enforcementMode !== 'Enforced' || policy.trafficInspection !== 'Full' ||
         policy.http?.defaultAction !== 'Deny' || policy.http.trafficInspection !== 'Full' || policy.http.defaultForward ||
-        !noEntries(policy.http.hostRules) || !noEntries(policy.http.rules) ||
+        !matchesWorkspacePackageHostRules(policy.http.hostRules, options.allowPackageRegistries === true) || !noEntries(policy.http.rules) ||
         (policy.defaultAction !== undefined && policy.defaultAction !== 'Deny') ||
         !noEntries(policy.hostRules) || !noEntries(policy.rules) ||
         policy.transportRules?.defaultAction !== 'Deny' || !noEntries(policy.transportRules.rules) ||
@@ -123,7 +125,8 @@ export function createAzureSandboxNativeControl(options: {
         !noEntries(model.volumes) || !noEntries(model.contentPackageDownloads) || model.customerVnetConnectionName ||
         !noEntries(model.ports) || model.appUrl) throw unavailable();
     return { nativeId: model.id, cpuMillicores, memoryMiB, idleSeconds: idle,
-      deadlineAt: createdAt + duration * 1000, approvedImage: true, denyAllEgress: true,
+      deadlineAt: createdAt + duration * 1000, approvedImage: true, denyAllEgress: options.allowPackageRegistries !== true,
+      ...(options.allowPackageRegistries ? { packageRegistryEgress: true } : {}),
       noGuestIdentity: true, noGuestSecrets: true, noSharedMounts: true, noPublicIngress: true };
   }
 

@@ -5,12 +5,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from independent_evidence import review_verdict
 from runner import CODE_REVISION, MAX_BYTES, SOURCE_TYPES, checked_source, digest, duration_ms, json_file, output_dimensions, probe, require, validate_request
 
 HASH = re.compile(r"[a-f0-9]{64}\Z")
@@ -100,6 +102,30 @@ def review(payload, output, source, expected, approved, evaluate, check=structur
         return {**verdict, **({"resolution": packet["resolution"]} if "resolution" in packet else {})}
 
 
+def stage_signed_review(work, root):
+    """Private bounded inbox; no public review/download API or auto verdict."""
+    root = Path(root)
+    require(root.is_dir() and not root.is_symlink(), "Independent review inbox unavailable")
+    request_hash = digest(work / "review.json")
+    require(HASH.fullmatch(request_hash), "Invalid review request")
+    target = root / request_hash
+    if target.exists():
+        require(target.is_dir() and not target.is_symlink() and digest(target/"review.json")==request_hash and
+                digest(target/"output.mp4")==digest(work/"output.mp4"), "Review inbox conflict")
+        return target
+    require(sum(1 for _ in root.iterdir()) < 4, "Review inbox full")
+    with tempfile.TemporaryDirectory(prefix=".pending-",dir=root) as pending:
+        candidate = Path(pending)/"review"
+        candidate.mkdir(mode=0o700)
+        for item in work.iterdir():
+            require(item.name=="review.json" or item.name=="output.mp4" or item.name.startswith("source."), "Unexpected review input")
+            require(item.is_file() and not item.is_symlink() and item.stat().st_size<=MAX_BYTES, "Review input unavailable")
+            shutil.copyfile(item,candidate/item.name)
+            os.chmod(candidate/item.name,0o600)
+        candidate.rename(target)
+    return target
+
+
 def multipart(content_type, body):
     require(len(content_type) <= 200 and content_type.startswith("multipart/form-data;") and "\r" not in content_type and "\n" not in content_type, "Invalid multipart")
     message = BytesParser(policy=policy.default).parsebytes(("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode() + body)
@@ -157,8 +183,9 @@ def main():
     secret = os.environ["MKETY_LTX_REVIEWER_SECRET"]
     require(re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret), "Invalid secret")
     approved = json_file(Path("/config/review-approved.json"), 8000)
-    fields = {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds", "evaluatorSha256"}
-    require(set(approved) in (fields, fields | {"resolutions"}), "Invalid review approval")
+    fields = {"imageDigest", "weightsManifestSha256", "codeRevision", "pipelineVersion", "modes", "maxAllocatedSeconds"}
+    require(set(approved) in (fields | {"evaluatorSha256"}, fields | {"evaluatorSha256","resolutions"},
+                              fields | {"reviewEvidenceKeySha256"}, fields | {"reviewEvidenceKeySha256","resolutions"}), "Invalid review approval")
     if "resolutions" in approved:
         require(isinstance(approved["resolutions"], list) and 1 <= len(approved["resolutions"]) <= 2 and
                 all(r in {"720p", "1080p"} for r in approved["resolutions"]), "Invalid resolution approval")
@@ -167,6 +194,17 @@ def main():
             1 <= len(approved["pipelineVersion"]) <= 160 and isinstance(approved["modes"], list) and
             0 < len(approved["modes"]) <= 4 and all(mode in {"text", "image", "audio", "video"} for mode in approved["modes"]) and
             type(approved["maxAllocatedSeconds"]) is int and 1 <= approved["maxAllocatedSeconds"] <= 480, "Invalid runtime review approval")
+    if "reviewEvidenceKeySha256" in approved:
+        require(HASH.fullmatch(approved["reviewEvidenceKeySha256"]), "Invalid review signer")
+        def signed_review(work):
+            request_hash = digest(work / "review.json")
+            try:
+                return review_verdict(work, "/evidence/review", "/config/review-public.pem", approved["reviewEvidenceKeySha256"])
+            except FileNotFoundError:
+                stage_signed_review(work, "/review-inbox")
+                raise
+        HTTPServer(("0.0.0.0", 8080), handler(secret, approved, signed_review)).serve_forever()
+        return
     evaluator = Path("/config/approved-evaluator")
     require(evaluator.is_file() and not evaluator.is_symlink() and digest(evaluator) == approved["evaluatorSha256"], "Evaluator unavailable")
 

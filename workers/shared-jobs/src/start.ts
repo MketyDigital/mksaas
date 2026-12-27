@@ -3,6 +3,7 @@ import { app } from '@azure/functions';
 import { ManagedIdentityCredential } from '@azure/identity';
 
 import { createSharedJobWorker } from '@/features/ai-runtime/server/shared-job-worker';
+import { configuredStudioVideoOutputRecovery } from '@/features/ai-runtime/server/studio-video-output-recovery';
 import { recoverStudioVideoJobs, recoverStudioVideoNonDispatch } from '@/features/ai-runtime/server/studio-video-recovery';
 import { configuredStudioVideoNonDispatchLookup } from '@/features/ai-runtime/server/studio-video-transport';
 import { finalizeRecoveredWorkspaceSandboxTasks, recoverWorkspaceSandboxDispatches } from '@/features/projects/workspaces/ai/workspace-sandbox-recovery-store';
@@ -87,7 +88,7 @@ export function startSharedJobFunctions(
       handler: async (_timer, context) => {
         const counts = await withRequestDatabase(async database => ({
           ...(process.env.MKETY_STUDIO_VIDEO_RECOVERY_ENABLED === 'true' ? await recoverStudioVideoJobs(database) : {}),
-          ...(lookup ? await recoverStudioVideoNonDispatch(database,lookup) : {}),
+          ...(lookup ? await recoverStudioVideoNonDispatch(database,lookup,5,configuredStudioVideoOutputRecovery(database)) : {}),
         }));
         context.log('Studio video recovery completed.', counts);
       },

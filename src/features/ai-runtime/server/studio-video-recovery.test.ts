@@ -81,5 +81,23 @@ it('finalizes exactly the receipt-bound video attempt without redispatch; unknow
     expect(released).toMatchObject({status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n,
       providerReceipt:{kind:'launcher-not-dispatched-v1',attemptKey:pendingKey,requestSha256:'a'.repeat(64)}});
     expect(await database.select().from(sharedGpuSlots)).toHaveLength(0);
+    const stopped=await prepareStudioVideoPlan({...prepared.plan,operationKey:crypto.randomUUID()},historical);
+    const stoppedToken=crypto.randomUUID();
+    const [failed]=await database.insert(sharedJobs).values({...stopped.admission.scope,operation:stopped.admission.operation,
+      idempotencyKey:stopped.admission.idempotencyKey,requestSha256:stopped.admission.requestSha256,inputs:stopped.inputs,
+      state:{status:'reconcile',attempts:1,token:stoppedToken}}).returning();
+    await database.insert(studioVideoPlans).values({jobId:failed.id,contractId:agreement.id,planSha256:stopped.planSha256,plan:stopped.plan,createdAt:historical});
+    await database.insert(sharedGpuSlots).values({accelerator:'a100',jobId:failed.id,leaseToken:stoppedToken});
+    const stoppedKey=studioCapabilityRequestKey(projectId,'video:'+failed.id+':1');
+    await database.insert(productContractUsage).values({contractId:agreement.id,requestKey:stoppedKey,capability:'video-generation',
+      reservedMinor:stopped.pricing.reserved,reservedProviderCostUsdMicros:stopped.pricing.providerReserved,pricingSnapshot:stopped.pricing.price});
+    expect(await recoverStudioVideoNonDispatch(database,async(_plan,_source,attemptKey)=>({attemptKey,requestSha256:'a'.repeat(64),
+      terminal:{providerRequestId:'/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/fixture/providers/Microsoft.App/jobs/fixture/executions/fixture-a',
+        imageDigest:stopped.plan.policy.imageDigest,allocatedSeconds:150,allocationTerminated:true,outcome:'no-delivery',
+        provenanceRef:'signed-terminal:'+'a'.repeat(64)}}))).toEqual({videoNonDispatchReleased:1});
+    const [failureCost]=await database.select().from(productContractUsage).where(eq(productContractUsage.requestKey,stoppedKey));
+    expect(failureCost).toMatchObject({status:'released',actualMinor:0n,actualProviderCostUsdMicros:150000n,
+      providerReceipt:{kind:'launcher-terminated-no-delivery-v1'}});
+    expect(await database.select().from(sharedGpuSlots)).toHaveLength(0);
   }finally{await fixture.client.close();}
 });

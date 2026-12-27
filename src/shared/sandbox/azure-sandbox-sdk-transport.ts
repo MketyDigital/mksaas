@@ -6,6 +6,7 @@ import { AZURE_WORKSPACE_SANDBOX_PROVIDER, AZURE_WORKSPACE_SANDBOX_VERSION,
 import { type AzureSandboxPortTunnel, readAzureSandboxPrivateHttp } from './azure-sandbox-private-http';
 import { type SandboxTask, type SandboxTaskResult, WORKSPACE_PRIVATE_PREVIEW_PORT } from './contracts';
 import { assertWorkspaceSourceArchive } from './workspace-archive';
+import { workspacePackageHostRules } from './workspace-package-egress';
 
 /** Structural subset of the documented @azure/containerapps-sandbox 2.x API.
  * The actual SDK package and frozen lockfile must be verified before binding.
@@ -133,6 +134,7 @@ export function createAzureSandboxSdkTransport(options: {
   cleanupClient: { sandboxes: Pick<AzureSandboxSdkClient['sandboxes'], 'delete'> };
   control: AzureSandboxControlEvidence;
   diskImage: string;
+  allowPackageRegistries?: boolean;
   now?: () => number;
 }) {
   const { client, cleanupClient, control, diskImage } = options;
@@ -200,7 +202,7 @@ export function createAzureSandboxSdkTransport(options: {
         labels: { 'mkety-job': input.jobId },
         lifecycle: { autoSuspend: { enabled: true, interval: input.idleSeconds, mode: 'None' },
           autoDelete: { enabled: true, trigger: 'AfterCreation', deleteIntervalSeconds } },
-        egressPolicy: { http: { defaultAction: 'Deny', hostRules: [], rules: [], trafficInspection: 'Full' },
+        egressPolicy: { http: { defaultAction: 'Deny', hostRules: workspacePackageHostRules(options.allowPackageRegistries === true), rules: [], trafficInspection: 'Full' },
           transportRules: { defaultAction: 'Deny', rules: [] }, enforcementMode: 'Enforced', trafficInspection: 'Full' },
         ports: [], connections: [], gatewayConnections: [], credentialRefs: [], volumes: [],
         contentPackageDownloads: [], identitySettings: [],
@@ -235,6 +237,11 @@ export function createAzureSandboxSdkTransport(options: {
       if (uploaded.success !== true) throw new Error('Native source transfer failed.');
       const restored = await run(nativeId, ['restore'], 4096, signal);
       if (restored.status !== 'succeeded') throw new Error('Native source restore failed.');
+      if (options.allowPackageRegistries) {
+        if (receipts.get(nativeId)?.packageRegistryEgress !== true) throw new Error('Registry isolation unavailable.');
+        const installed = await run(nativeId, ['install-locked'], 4096, signal);
+        if (installed.status !== 'succeeded') throw new Error('Locked dependencies unavailable.');
+      }
     },
 
     async execute(nativeId, task: SandboxTask, maxOutputBytes, signal) {

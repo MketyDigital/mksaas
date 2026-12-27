@@ -25,13 +25,14 @@ it('reports costs and unresolved evidence independently without imposing an admi
       { ...priced, requestKey: 'held' },
       { ...priced, requestKey: 'settled', status: 'settled', actualMinor: 1n, actualProviderCostUsdMicros: 30n },
       { ...priced, requestKey: 'released', status: 'released', actualMinor: 0n, actualProviderCostUsdMicros: 0n },
+      { ...priced, requestKey: 'terminated', status: 'released', actualMinor: 0n, actualProviderCostUsdMicros: 7n },
       { ...studio, requestKey: 'missing', pricingSnapshot: { fixture: true } },
       { ...studio, requestKey: 'reuse:fixture', status: 'settled', actualMinor: 1n },
     ]);
     const result = await readSharedCapabilityCostOverview(database);
     expect(result).toEqual({
       workspace: { settledUsdMicros: '20', heldUsdMicros: '60', reviewRows: '1', unresolvedRows: '2' },
-      studio: { settledUsdMicros: '30', heldUsdMicros: '60', reviewRows: '1', unresolvedRows: '2' },
+      studio: { settledUsdMicros: '37', heldUsdMicros: '60', reviewRows: '1', unresolvedRows: '2' },
     });
     expect(formatProviderUsdMicros('1234567')).toBe('$1.234567');
     expect(formatProviderUsdMicros('0')).toBe('$0.000000');
@@ -65,13 +66,14 @@ it('evaluates only configured tenant/product alerts without inventing unknown co
     await database.insert(productContractUsage).values([
       { ...usage, contractId: local.id, requestKey: 'settled', status: 'settled', actualMinor: 1n, actualProviderCostUsdMicros: 7n },
       { ...usage, contractId: local.id, requestKey: 'held' },
+      { ...usage, contractId: local.id, requestKey: 'terminated', status: 'released', actualMinor: 0n, actualProviderCostUsdMicros: 3n },
       { ...usage, contractId: remote.id, requestKey: 'remote', reservedProviderCostUsdMicros: 10000n },
     ]);
     const workspace = { tenantId, product: 'ai-workspace' as const, alertUsdMicros: 100n };
     const studio = { tenantId, product: 'studio' as const, alertUsdMicros: 18n };
     await expect(readScopedCostAlerts(database, [workspace, studio, { ...workspace, tenantId: otherId, alertUsdMicros: null }])).resolves.toEqual([
       { tenantId, product: 'ai-workspace', thresholdUsdMicros: '100', settledUsdMicros: '40', heldUsdMicros: '60', reviewRows: '1', status: 'threshold-reached' },
-      { tenantId, product: 'studio', thresholdUsdMicros: '18', settledUsdMicros: '7', heldUsdMicros: '10', reviewRows: '0', status: 'below-threshold' },
+      { tenantId, product: 'studio', thresholdUsdMicros: '18', settledUsdMicros: '10', heldUsdMicros: '10', reviewRows: '0', status: 'threshold-reached' },
     ]);
     await expect(readScopedCostAlerts(database, [{ ...workspace, alertUsdMicros: 101n }])).resolves.toMatchObject([{ status: 'review-required' }]);
   } finally {

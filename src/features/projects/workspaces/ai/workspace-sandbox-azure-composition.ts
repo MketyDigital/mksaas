@@ -19,11 +19,12 @@ export function composeAzureWorkspaceSandboxWorker(
   database: Database,
   transport: AzureWorkspaceSandboxTransport,
   expectedPreviewOrigin: string,
+  allowPackageRegistries = false,
 ) {
   const allocation = createWorkspaceSandboxNativeAllocationStore(database, {
     provider: AZURE_WORKSPACE_SANDBOX_PROVIDER, version: AZURE_WORKSPACE_SANDBOX_VERSION,
   });
-  const adapter = createAzureWorkspaceSandboxAdapter({ allocation, transport });
+  const adapter = createAzureWorkspaceSandboxAdapter({ allocation, transport, allowPackageRegistries });
   return {
     dependencies: process.env.MKETY_WORKSPACE_SANDBOX_TASK_ENABLED === 'true'
       ? createWorkspaceSandboxWorkerDependencies(database, { adapter, expectedPreviewOrigin }) : undefined,
@@ -45,6 +46,6 @@ export function composeAzureWorkspaceSandboxSdkRuntime(
   origins: WorkspacePreviewOrigins,
 ) {
   const { transport, ingress } = createAzureSandboxSdkTransport(options);
-  const worker = composeAzureWorkspaceSandboxWorker(database, transport, origins.platformOrigin);
+  const worker = composeAzureWorkspaceSandboxWorker(database, transport, origins.platformOrigin, options.allowPackageRegistries);
   return { ...worker, previewHost: composeWorkspaceSandboxPreviewHost(database, origins, ingress) };
 }

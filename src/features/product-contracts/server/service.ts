@@ -12,6 +12,7 @@ import {
   assertCapabilityReceiptIdentity,
   calculateCapabilityCharge,
   generatedArtifactEvidence,
+  measuredFailedVideoProviderCost,
   normalizeCapabilityPrice,
   normalizeCapabilityReceipt,
 } from './capability-accounting';
@@ -429,7 +430,9 @@ export function createProductContractService(database: Pick<Database, 'transacti
      * wire packet and a durable accepted-before-controller cancellation fence. */
     releaseStudioVideoNonDispatch(scope: ContractScope, contractId: string,
       input: { jobId: string; token: string; attempts: number; planSha256: string;
-        attemptKey: string; requestSha256: string; pricingSnapshot: unknown }) {
+        attemptKey: string; requestSha256: string; pricingSnapshot: unknown; terminal?: {
+          providerRequestId:string;imageDigest:string;allocatedSeconds:number;allocationTerminated:true;outcome:'no-delivery';provenanceRef:string;
+        } }) {
       return database.transaction(async tx => {
         if (scope.productKey !== 'studio' || !/^[a-f0-9]{64}$/.test(input.requestSha256) ||
             !/^[a-f0-9]{64}$/.test(input.planSha256)) return false;
@@ -452,8 +455,14 @@ export function createProductContractService(database: Pick<Database, 'transacti
         const priced = normalizeCapabilityPrice(input.pricingSnapshot);
         if (priced.reserved !== hold.reservedMinor || priced.providerReserved !== hold.reservedProviderCostUsdMicros ||
             JSON.stringify(priced.price) !== JSON.stringify(normalizeCapabilityPrice(hold.pricingSnapshot).price)) return false;
-        const [released] = await tx.update(productContractUsage).set({status:'released',actualMinor:0n,actualProviderCostUsdMicros:0n,
-          providerReceipt:{kind:'launcher-not-dispatched-v1',attemptKey:input.attemptKey,requestSha256:input.requestSha256}})
+        const terminal=input.terminal;
+        if(terminal&&(terminal.allocationTerminated!==true||terminal.outcome!=='no-delivery'||
+          terminal.imageDigest!==priced.price.deployment||!/^signed-terminal:[a-f0-9]{64}$/.test(terminal.provenanceRef)||
+          !/^\/subscriptions\/[a-fA-F0-9-]{36}\/resourceGroups\/[A-Za-z0-9_.()-]{1,90}\/providers\/Microsoft\.App\/jobs\/[a-z0-9-]{1,32}\/executions\/[a-z0-9-]{1,80}$/.test(terminal.providerRequestId)))return false;
+        const actualProviderCostUsdMicros=terminal?measuredFailedVideoProviderCost(priced.price,terminal.allocatedSeconds):0n;
+        const [released] = await tx.update(productContractUsage).set({status:'released',actualMinor:0n,actualProviderCostUsdMicros,
+          providerReceipt:{kind:terminal?'launcher-terminated-no-delivery-v1':'launcher-not-dispatched-v1',
+            attemptKey:input.attemptKey,requestSha256:input.requestSha256,...(terminal?{terminal}:{})}})
           .where(where).returning({id:productContractUsage.id});
         if (!released) return false;
         const jobs = createPostgresJobDelivery(tx,{maxAttempts:3,leaseMs:600_000,retryDelayMs:30_000});

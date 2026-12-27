@@ -42,7 +42,10 @@ export async function releaseFailedStudioVideoQueueFunding(database:Database,bat
 
 /** Bounded lookup of an exact promoted hold with no provider receipt. Never
  * starts/stops inference, and never treats a missing remote row as evidence. */
-export async function recoverStudioVideoNonDispatch(database:Database,lookup:StudioVideoNonDispatchLookup,batchSize=5){
+export type StudioVideoOutputRecovery=(prepared:Awaited<ReturnType<typeof prepareStudioVideoPlan>>,source:PrivateArtifact|undefined,
+  key:string,job:{id:string;state:{status:'reconcile';attempts:number;token?:string}},signal:AbortSignal)=>Promise<boolean>;
+export async function recoverStudioVideoNonDispatch(database:Database,lookup:StudioVideoNonDispatchLookup,batchSize=5,
+  recoverOutput?:StudioVideoOutputRecovery){
   if(!Number.isInteger(batchSize)||batchSize<1||batchSize>20)throw new Error('Invalid Studio lookup batch.');
   const attemptKey=sql<string>`'capability:' || encode(sha256(convert_to(concat('["', ${sharedJobs.projectId}, '","video:', ${sharedJobs.id}, ':', ${sharedJobs.state}->>'attempts', '"]'), 'UTF8')), 'hex')`;
   const rows=await database.select({job:sharedJobs,stored:studioVideoPlans,usage:productContractUsage,
@@ -55,9 +58,9 @@ export async function recoverStudioVideoNonDispatch(database:Database,lookup:Stu
       sql`${sharedJobs.state}->>'status' = 'reconcile'`,eq(productContractUsage.capability,'video-generation'),
       eq(productContractUsage.status,'held'),isNull(productContractUsage.providerReceipt),isNotNull(productContractUsage.pricingSnapshot)))
     .orderBy(sql`${productContractUsage.recoveryAttemptedAt} NULLS FIRST`,sharedJobs.id).limit(batchSize);
-  const deadline=AbortSignal.timeout(15_000);
+  const deadline=AbortSignal.timeout(recoverOutput?65_000:15_000);
   const ledger=createProductContractService(database);
-  let videoNonDispatchReleased=0;
+  let videoNonDispatchReleased=0,videoOutputRecovered=0;
   for(const {job,stored,usage,agreement,engagement} of rows){
     if(deadline.aborted)break;
     await database.update(productContractUsage).set({recoveryAttemptedAt:new Date()}).where(eq(productContractUsage.id,usage.id));
@@ -83,12 +86,16 @@ export async function recoverStudioVideoNonDispatch(database:Database,lookup:Stu
           storage:row.storage,sha256:row.sha256,byteLength:row.byteLength,contentType:row.contentType};
       }
       const proof=await lookup(plan,source,key,deadline);
-      if(!proof||proof.attemptKey!==key||deadline.aborted)continue;
+      if(!proof){
+        if(recoverOutput&&!deadline.aborted&&await recoverOutput(prepared,source,key,{id:job.id,state:job.state},deadline))videoOutputRecovered++;
+        continue;
+      }
+      if(proof.attemptKey!==key||deadline.aborted)continue;
       if(await ledger.releaseStudioVideoNonDispatch(plan.contract,agreement.id,{jobId:job.id,token:job.state.token,
         attempts:job.state.attempts,planSha256:prepared.planSha256,...proof,pricingSnapshot:pricing.price}))videoNonDispatchReleased++;
     }catch{/* Keep unknown work and its capacity reserved. */}
   }
-  return {videoNonDispatchReleased};
+  return {videoNonDispatchReleased,...(recoverOutput?{videoOutputRecovered}:{})};
 }
 
 /** A reported, locally bound output receipt is written only after the runner

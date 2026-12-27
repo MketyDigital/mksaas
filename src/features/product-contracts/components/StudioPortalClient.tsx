@@ -98,7 +98,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
     });
   }
   async function previewVideo(item:Media){
-    if(!detail?.tenantId||!item.canDownload||item.contentType!=='video/mp4')return;
+    if(!detail?.tenantId||!item.canDownload||item.contentType!=='video/mp4'||item.byteLength>24_000_000)return;
     const agreement=detail.agreement;
     const tenantId=detail.tenantId;
     await exclusive(async()=>{
@@ -116,7 +116,8 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
     const agreement = detail.agreement;
     const selectedFile = file;
     await exclusive(async () => {
-      if (selectedFile.size < 1 || selectedFile.size > detail.uploadAllowance!.maxFileBytes) throw new Error('File size');
+      if (selectedFile.size < 1 || selectedFile.size > detail.uploadAllowance!.maxFileBytes ||
+          (selectedFile.size > 24_000_000 && (!detail.resumableUploadsEnabled || selectedFile.type !== 'video/mp4'))) throw new Error('File size');
       const prior = uploadRetry.current;
       const reusable = prior?.file === selectedFile && prior.projectId === uploadProject && prior.contractId === agreement.contractId;
       let local: Storage | undefined;
@@ -215,7 +216,7 @@ export function StudioPortalClient({ briefsEnabled, salesEmail, speechEnabled = 
             </div> : <p className="text-sm">New uploads are unavailable for this agreement.</p>}
             {detail.media.map((item) => <div key={item.artifactId} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
               <span>{detail.projects.find(({ id }) => id === item.projectId)?.name} · {item.contentType} · {item.byteLength.toLocaleString()} bytes</span>
-              {item.contentType==='video/mp4'&&item.canDownload?<button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={()=>void previewVideo(item)}>Preview</button>:null}
+              {item.contentType==='video/mp4'&&item.canDownload&&item.byteLength<=24_000_000?<button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={()=>void previewVideo(item)}>Preview</button>:null}
               <button disabled={busy || !item.canDownload} className="rounded border px-3 py-1" onClick={() => void download(item)}>Download</button>
             </div>)}
           </div>

@@ -116,3 +116,30 @@ it('only accepts an exact authenticated durable non-dispatch receipt and never s
     expect(init).toMatchObject({method:'GET',redirect:'error',headers:{Authorization:'Bearer '+launcher.secret}});
   }
 });
+
+it('accepts signed terminal evidence only under its separate recovery opt-in',async()=>{
+  const {transport,fetcher,plan}=await fixture();
+  const signal=new AbortController().signal;
+  await transport.generate(plan,undefined,key,signal);
+  const requestSha256=new Headers(fetcher.mock.calls[0][1]?.headers).get('x-mkety-request-sha256')!;
+  const evidence={providerRequestId:'/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/fixture/providers/Microsoft.App/jobs/fixture/executions/fixture-a',
+    imageDigest:plan.policy.imageDigest,allocatedSeconds:150,allocationTerminated:true,outcome:'no-delivery',
+    provenanceRef:'signed-terminal:'+'a'.repeat(64)};
+  const reply={attemptKey:key,requestSha256,status:'terminated',evidence};
+  fetcher.mockResolvedValueOnce(json(reply));
+  expect(await createStudioVideoNonDispatchLookup({launcher,fetcher})(plan,undefined,key,signal)).toBeNull();
+  fetcher.mockResolvedValueOnce(json(reply));
+  expect(await createStudioVideoNonDispatchLookup({launcher,fetcher,allowTerminal:true})(plan,undefined,key,signal)).toEqual({attemptKey:key,requestSha256,terminal:evidence});
+});
+
+it('recovers existing reviewed-output candidates with GET only and no generation replay',async()=>{
+  const {transport,fetcher,plan,evidence,bytes}=await fixture();
+  const signal=new AbortController().signal;
+  await transport.generate(plan,undefined,key,signal);
+  fetcher.mockClear();
+  expect(await transport.retrieveCompleted(plan,undefined,key,signal)).toEqual({bytes,evidence});
+  expect(fetcher.mock.calls.map(([url,init])=>[url,init?.method])).toEqual([
+    [launcher.origin+'/v1/attempts/'+encodeURIComponent(key),'GET'],
+    [launcher.origin+'/v1/attempts/'+encodeURIComponent(key)+'/output','GET'],
+  ]);
+});
