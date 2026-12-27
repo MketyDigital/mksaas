@@ -659,6 +659,13 @@
       "when": 1798050000009,
       "tag": "0093_studio_upload_grant_leases",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798050000010,
+      "tag": "0094_studio_direct_media_lifecycle",
+      "breakpoints": true
     }
   ]
 }

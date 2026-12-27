@@ -1,13 +1,13 @@
 /** @jest-environment node */
 import { eq } from 'drizzle-orm';
 
-import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects } from '@/shared/db/schema';
+import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
 import { readStudioUploadUsage, reserveStudioUpload } from './studio-upload-admission';
 
 it('enforces exact agreement upload allowance atomically, including pending reservations, without touching storage', async () => {
-  const fixture = await enterprisePostgres([externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects]);
+  const fixture = await enterprisePostgres([externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions]);
   try {
     const { database, client } = fixture;
     const tenantId = crypto.randomUUID();

@@ -4,10 +4,10 @@ import { eq } from 'drizzle-orm';
 import { externalIdentities, privateArtifactRevisions, productContracts, productEngagements, projects, studioLargeUploadSessions } from '@/shared/db/schema';
 import { enterprisePostgres } from '@/test-utils/enterprise-postgres';
 
-import { createStudioLargeUploadSession, issueStudioLargeUploadGrant, releaseStudioLargeUploadReservation } from './studio-large-upload-sessions';
-import { reserveStudioUpload } from './studio-upload-admission';
+import { createStudioLargeUploadSession, finalizeNextStudioLargeUpload, issueStudioLargeUploadGrant, releaseStudioLargeUploadReservation, sealStudioLargeUpload } from './studio-large-upload-sessions';
+import { readStudioUploadUsage, reserveStudioUpload } from './studio-upload-admission';
 
-it('reserves exact large-media quota, binds retries, and shares the legacy allowance lock', async () => {
+it('reserves exact large-media quota, binds retries, and shares one allowance and promotes verified bytes', async () => {
   const fixture = await enterprisePostgres([externalIdentities, privateArtifactRevisions, productContracts,
     productEngagements, projects, studioLargeUploadSessions]);
   const previous = process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED;
@@ -22,8 +22,7 @@ it('reserves exact large-media quota, binds retries, and shares the legacy allow
     const [engagement] = await database.insert(productEngagements).values({ tenantId, productKey: 'studio', engagementKey: 'fixture' }).returning();
     const now = new Date();
     const terms = { legalVersion: 'v1', parties: 'Fixture', signatorySubject: 'signer', studioProjectIds: [project.id],
-      studioUploads: { totalBytes: '96000000', maxFiles: 2, maxFileBytes: 96000000 },
-      studioLargeMediaUploads: { totalBytes: '5000000000', maxFiles: 2, maxFileBytes: 5000000000 },
+      studioUploads: { totalBytes: '5000000000', maxFiles: 2, maxFileBytes: 5000000000 },
       startsAt: new Date(now.getTime() - 86400000).toISOString(), endsAt: new Date(now.getTime() + 86400000).toISOString(), currency: 'USD',
       commitmentMinor: '100', minimumFundingMinor: '100', serviceFeeMinor: '0', spendingLimitMinor: '100',
       fundingMode: 'full_period', engagementType: 'fixed_project', capabilities: ['media-upload'], rateVersion: 'r1',
@@ -60,6 +59,18 @@ it('reserves exact large-media quota, binds retries, and shares the legacy allow
     await expect(releaseStudioLargeUploadReservation(database, 'owner', nextScope, signal)).rejects.toThrow();
     await expect(issueStudioLargeUploadGrant(database, 'other', nextScope, next.id,
       async (_tenant, sessionId, expiresAt) => ({ provider: 'fixture', sessionId, expiresAt, url: 'https://example.com/staging' }), signal)).rejects.toThrow();
+    const sealed = await sealStudioLargeUpload(database, 'owner', { ...nextScope, sessionId: next.id }, signal);
+    expect(sealed.status).toBe('sealed');
+    expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });
+    const [before] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, sealed.artifactId));
+    expect(before?.readyAt).toBeNull();
+    const promote = jest.fn(async ({ artifact }: { artifact: { byteLength: number } }) => { expect(artifact.byteLength).toBe(5000000000); });
+    expect(await finalizeNextStudioLargeUpload(database, promote, signal)).toBe(true);
+    expect(promote).toHaveBeenCalledTimes(1);
+    expect(await finalizeNextStudioLargeUpload(database, promote, signal)).toBe(false);
+    const [after] = await database.select().from(privateArtifactRevisions).where(eq(privateArtifactRevisions.artifactId, sealed.artifactId));
+    expect(after?.readyAt).not.toBeNull();
+    expect(await readStudioUploadUsage(database, tenantId, agreement.id)).toEqual({ bytes: '5000000000', files: '1' });
   } finally {
     if (previous === undefined) delete process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED;
     else process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED = previous;

@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { StudioDirectUploadGrant } from '@/shared/infrastructure/studio-direct-upload';
 import type { Database } from '@/shared/db';
 import { externalIdentities, productContracts, productEngagements, projects, studioLargeUploadSessions, tenantMemberships } from '@/shared/db/schema';
+import { createPostgresArtifactIndex } from '@/shared/infrastructure/postgres-artifact-index';
+import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
 import { assertStudioLargeMediaAllowance, studioLargeMediaManifest } from '@/shared/infrastructure/studio-large-media-plan';
 
 import { productTerms, studioContractRole } from './terms';
-import { readStudioUploadUsage } from './studio-upload-admission';
+import { readStudioUploadUsage, studioUploadPrefix } from './studio-upload-admission';
 
 const inputSchema = z.strictObject({
   engagementId: z.uuid(), contractId: z.uuid(), projectId: z.uuid(), operationKey: z.uuid(),
@@ -21,8 +23,7 @@ const SESSION_MS = 24 * 60 * 60 * 1000;
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Scope = z.infer<typeof scopeSchema>;
 
-// The engagement lock is also taken by legacy upload admission. Both paths
-// therefore serialize quota decisions against the same agreement.
+// Small-object and direct-media admission serialize one agreement allowance.
 async function authorize(tx: Tx, userId: string, input: Scope, now: Date) {
   const [engagement] = await tx.select().from(productEngagements).where(and(
     eq(productEngagements.id, input.engagementId), eq(productEngagements.productKey, 'studio'))).for('update');
@@ -37,7 +38,7 @@ async function authorize(tx: Tx, userId: string, input: Scope, now: Date) {
   if (!agreement || agreement.status !== 'active' || !agreement.acceptedAt || !agreement.provisionedAt ||
       agreement.startsAt > now || agreement.endsAt <= now || seats.length !== 1 || !project) throw unavailable();
   const terms = productTerms.parse(agreement.terms);
-  const allowance = terms.studioLargeMediaUploads;
+  const allowance = terms.studioUploads;
   if (!allowance || !studioContractRole(terms, seats[0]!.subject) ||
       !terms.studioProjectIds?.includes(project.id) || !terms.capabilities.includes('media-upload')) throw unavailable();
   return { tenantId: engagement.tenantId, allowance, endsAt: agreement.endsAt };
@@ -65,22 +66,15 @@ export function createStudioLargeUploadSession(
       eq(studioLargeUploadSessions.operationSha256, operationSha256)));
     if (prior) {
       if (prior.tenantId !== access.tenantId || prior.projectId !== input.projectId ||
-          prior.manifestSha256 !== manifestSha256 || prior.status !== 'reserved' || prior.expiresAt <= now) throw unavailable();
+          prior.manifestSha256 !== manifestSha256 || prior.status === 'released' || (prior.status === 'reserved' && prior.expiresAt <= now)) throw unavailable();
       signal.throwIfAborted();
-      return { id: prior.id, expiresAt: prior.expiresAt, manifestSha256 };
+      return { id: prior.id, expiresAt: prior.expiresAt, manifestSha256, status: prior.status, artifactId: prior.artifactId };
     }
-    // Count legacy revisions and outstanding reservations together. Once
-    // promotion exists, it must transfer the claim atomically to avoid double counting.
-    const legacy = await readStudioUploadUsage(tx, access.tenantId, input.contractId);
-    const [reserved] = await tx.select({
-      bytes: sql<string>`coalesce(sum(${studioLargeUploadSessions.byteLength}), 0)::text`,
-      files: sql<string>`count(*)::text`,
-    }).from(studioLargeUploadSessions).where(and(eq(studioLargeUploadSessions.contractId, input.contractId),
-      eq(studioLargeUploadSessions.tenantId, access.tenantId), eq(studioLargeUploadSessions.status, 'reserved')));
+    const usage = await readStudioUploadUsage(tx, access.tenantId, input.contractId);
     assertStudioLargeMediaAllowance(input.manifest, {
       maxFileBytes: access.allowance.maxFileBytes, totalBytes: BigInt(access.allowance.totalBytes),
       maxFiles: access.allowance.maxFiles,
-    }, { bytes: BigInt(legacy.bytes) + BigInt(reserved!.bytes), files: BigInt(legacy.files) + BigInt(reserved!.files) });
+    }, { bytes: BigInt(usage.bytes), files: BigInt(usage.files) });
     signal.throwIfAborted();
     const expiresAt = new Date(Math.min(now.getTime() + SESSION_MS, access.endsAt.getTime()));
     const [session] = await tx.insert(studioLargeUploadSessions).values({
@@ -88,7 +82,7 @@ export function createStudioLargeUploadSession(
       operationSha256, manifestSha256, manifest: input.manifest, byteLength: input.manifest.byteLength, expiresAt,
     }).returning({ id: studioLargeUploadSessions.id });
     signal.throwIfAborted();
-    return { id: session!.id, expiresAt, manifestSha256 };
+    return { id: session!.id, expiresAt, manifestSha256, status: 'reserved' as const, artifactId: null };
   });
 }
 
@@ -155,3 +149,100 @@ export async function issueStudioLargeUploadGrant(
   return grant;
 }
 
+
+const sealSchema = scopeSchema.extend({ sessionId: z.uuid() });
+
+/** Transfer one reserved allowance claim into the immutable artifact index.
+ * Sealing does not establish storage integrity or make an artifact ready. */
+export async function sealStudioLargeUpload(database: Database, userId: string, raw: unknown, signal: AbortSignal, now = new Date()) {
+  if (process.env.MKETY_STUDIO_LARGE_UPLOAD_SESSIONS_ENABLED !== 'true') throw unavailable();
+  const input = sealSchema.parse(raw);
+  const operationSha256 = operationHash(userId, input.operationKey);
+  return database.transaction(async tx => {
+    signal.throwIfAborted();
+    const access = await authorize(tx, userId, input, now);
+    const [session] = await tx.select().from(studioLargeUploadSessions).where(and(
+      eq(studioLargeUploadSessions.id, input.sessionId), eq(studioLargeUploadSessions.contractId, input.contractId),
+      eq(studioLargeUploadSessions.tenantId, access.tenantId), eq(studioLargeUploadSessions.projectId, input.projectId),
+      eq(studioLargeUploadSessions.operationSha256, operationSha256)));
+    if (!session || session.status === 'released') throw unavailable();
+    if (session.status === 'sealed' || session.status === 'promoted') {
+      if (!session.artifactId || session.sealedBy !== userId) throw unavailable();
+      return { sessionId: session.id, artifactId: session.artifactId, status: session.status };
+    }
+    if (session.status !== 'reserved' || !session.grantExpiresAt || session.expiresAt <= now) throw unavailable();
+    const manifest = studioLargeMediaManifest.parse(session.manifest);
+    if (hash(manifest) !== session.manifestSha256 || manifest.byteLength !== session.byteLength ||
+        manifest.byteLength > access.allowance.maxFileBytes) throw unavailable();
+    const scope = { product: 'studio' as const, tenantId: session.tenantId, projectId: session.projectId };
+    const artifact = await createPostgresArtifactIndex(tx).reserveOutput({
+      ...scope, idempotencyKey: studioUploadPrefix(input.contractId) + operationSha256 + '-' + session.manifestSha256 + '-direct',
+    }, { storage: 'azure-blob', contentType: manifest.contentType, byteLength: manifest.byteLength, sha256: manifest.sha256 }, signal);
+    const [changed] = await tx.update(studioLargeUploadSessions).set({
+      status: 'sealed', artifactId: artifact.revision.artifactId, sealedBy: userId,
+    }).where(and(eq(studioLargeUploadSessions.id, session.id), eq(studioLargeUploadSessions.status, 'reserved'))).returning({ id: studioLargeUploadSessions.id });
+    if (!changed) throw unavailable();
+    signal.throwIfAborted();
+    return { sessionId: session.id, artifactId: artifact.revision.artifactId, status: 'sealed' as const };
+  });
+}
+
+/** Worker composition. The injected promotion adapter must verify source
+ * and destination bytes. Retry only the same immutable storage revision. */
+export async function finalizeNextStudioLargeUpload(
+  database: Database,
+  promote: (input: { sessionId: string; artifact: PrivateArtifact; manifest: z.infer<typeof studioLargeMediaManifest> }, signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const now = new Date();
+  const [candidate] = await database.select({
+    id: studioLargeUploadSessions.id, engagementId: productContracts.engagementId,
+  }).from(studioLargeUploadSessions).innerJoin(productContracts, eq(productContracts.id, studioLargeUploadSessions.contractId))
+    .where(and(eq(studioLargeUploadSessions.status, 'sealed'),
+      or(isNull(studioLargeUploadSessions.leaseExpiresAt), lte(studioLargeUploadSessions.leaseExpiresAt, now)),
+      lte(studioLargeUploadSessions.promotionAttempts, 2)))
+    .orderBy(asc(studioLargeUploadSessions.createdAt)).limit(1);
+  if (!candidate) return false;
+  const leaseToken = crypto.randomUUID();
+  const claim = await database.transaction(async tx => {
+    const [engagement] = await tx.select().from(productEngagements).where(eq(productEngagements.id, candidate.engagementId)).for('update');
+    if (!engagement) throw unavailable();
+    const [session] = await tx.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, candidate.id));
+    if (!session || session.status !== 'sealed' || !session.artifactId || !session.sealedBy ||
+        session.promotionAttempts >= 3 || (session.leaseExpiresAt && session.leaseExpiresAt > new Date())) return null;
+    const access = await authorize(tx, session.sealedBy, {
+      engagementId: engagement.id, contractId: session.contractId, projectId: session.projectId, operationKey: session.id,
+    }, new Date());
+    if (access.tenantId !== session.tenantId) throw unavailable();
+    const manifest = studioLargeMediaManifest.parse(session.manifest);
+    if (hash(manifest) !== session.manifestSha256 || manifest.byteLength !== session.byteLength ||
+        manifest.byteLength > access.allowance.maxFileBytes) throw unavailable();
+    const scope = { product: 'studio' as const, tenantId: session.tenantId, projectId: session.projectId };
+    const artifact = await createPostgresArtifactIndex(tx).findUpload(scope, session.artifactId, signal);
+    if (!artifact || artifact.storage !== 'azure-blob' || artifact.contentType !== manifest.contentType ||
+        artifact.sha256 !== manifest.sha256 || artifact.byteLength !== manifest.byteLength) throw unavailable();
+    await tx.update(studioLargeUploadSessions).set({ leaseToken, leaseExpiresAt: new Date(Date.now() + 15 * 60_000),
+      promotionAttempts: session.promotionAttempts + 1 }).where(eq(studioLargeUploadSessions.id, session.id));
+    signal.throwIfAborted();
+    return { session, artifact, manifest };
+  });
+  if (!claim) return false;
+  const { session, artifact, manifest } = claim;
+  await promote({ sessionId: session.id, artifact, manifest }, signal);
+  signal.throwIfAborted();
+  await database.transaction(async tx => {
+    const access = await authorize(tx, session.sealedBy!, {
+      engagementId: candidate.engagementId, contractId: session.contractId, projectId: session.projectId, operationKey: session.id,
+    }, new Date());
+    if (access.tenantId !== session.tenantId || manifest.byteLength > access.allowance.maxFileBytes) throw unavailable();
+    const [current] = await tx.select().from(studioLargeUploadSessions).where(eq(studioLargeUploadSessions.id, session.id));
+    if (!current || current.status !== 'sealed' || current.leaseToken !== leaseToken ||
+        !current.leaseExpiresAt || current.leaseExpiresAt <= new Date() || current.artifactId !== artifact.revision.artifactId) throw unavailable();
+    await createPostgresArtifactIndex(tx).markReady(artifact, signal);
+    await tx.update(studioLargeUploadSessions).set({ status: 'promoted', leaseToken: null, leaseExpiresAt: null })
+      .where(and(eq(studioLargeUploadSessions.id, session.id), eq(studioLargeUploadSessions.leaseToken, leaseToken)));
+    signal.throwIfAborted();
+  });
+  return true;
+}

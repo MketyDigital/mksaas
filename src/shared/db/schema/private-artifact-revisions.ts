@@ -43,7 +43,15 @@ export const privateArtifactRevisions = appSchema.table(
     ),
     check('private_artifact_revisions_storage_check', sql`${table.storage} IN ('azure-blob', 'cloudflare-r2')`),
     check('private_artifact_revisions_digest_check', sql`${table.sha256} ~ '^[a-f0-9]{64}$'`),
-    check('private_artifact_revisions_size_check', sql`${table.byteLength} BETWEEN 1 AND 24000000 OR (${table.byteLength} BETWEEN 24000001 AND 96000000 AND ${table.product} = 'studio' AND ${table.storage} = 'azure-blob' AND ${table.contentType} = 'video/mp4' AND ${table.idempotencyKey} ~ '^client-upload:studio-[a-f0-9-]{36}-[a-f0-9]{64}-[a-f0-9]{64}$')`),
+    check('private_artifact_revisions_size_check', sql`${table.byteLength} BETWEEN 1 AND 24000000 OR (${table.byteLength} BETWEEN 24000001 AND 96000000 AND ${table.product} = 'studio' AND ${table.storage} = 'azure-blob' AND ${table.contentType} = 'video/mp4' AND ${table.idempotencyKey} ~ '^client-upload:studio-[a-f0-9-]{36}-[a-f0-9]{64}-[a-f0-9]{64}`),
+    check('private_artifact_revisions_request_check', sql`length(btrim(${table.idempotencyKey})) > 0`),
+  ],
+);
+) OR (${table.byteLength} BETWEEN 1 AND 30000000000 AND ${table.product} = 'studio' AND ${table.storage} = 'azure-blob' AND ${table.contentType} = 'video/mp4' AND ${table.idempotencyKey} ~ '^client-upload:studio-[a-f0-9-]{36}-[a-f0-9]{64}-[a-f0-9]{64}-direct`),
+    check('private_artifact_revisions_request_check', sql`length(btrim(${table.idempotencyKey})) > 0`),
+  ],
+);
+)`),
     check('private_artifact_revisions_request_check', sql`length(btrim(${table.idempotencyKey})) > 0`),
   ],
 );
