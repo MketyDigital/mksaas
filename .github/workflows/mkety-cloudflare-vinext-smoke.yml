@@ -50,7 +50,7 @@ jobs:
 
       - name: Validate independent disabled Studio package without deploying
         run: |
-          node --test ops/portable-app/prepare-studio-worker.test.mjs
+          node --test ops/portable-app/prepare-studio-worker.test.mjs ops/portable-app/verify-fresh-hyperdrive.test.mjs
           studio_config="$(node ops/portable-app/prepare-studio-worker.mjs dist bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)"
           pnpm exec wrangler deploy --config "$studio_config" --dry-run
 

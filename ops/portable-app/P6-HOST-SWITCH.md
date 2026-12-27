@@ -26,3 +26,6 @@ Keep prior immutable image/Worker version and reviewed configuration. Pause only
 
 ## Open implementation
 Full large-media streaming/resumable lifecycle beyond 24 MB, production scoped fresh reads if existing main Hyperdrive caches, actual native sandbox worker composition/deployment, non-Azure job consumer and alternate-provider acceptance, queue-time funding reservation/long video lease and full-cost metering for remaining capabilities are not completed by these instructions. P6.00 remains IN_PROGRESS.
+
+### Read-only fresh-read verification helper
+Run offline tests with `node --test ops/portable-app/verify-fresh-hyperdrive.test.mjs`. From a trusted operator shell with an account-scoped Hyperdrive Read token in CLOUDFLARE_API_TOKEN, set CLOUDFLARE_ACCOUNT_ID, MKETY_HYPERDRIVE_ID, MKETY_PRIMARY_DB_HOST, MKETY_PRIMARY_DB_NAME and optional MKETY_PRIMARY_DB_PORT from the approved OCI inventory, then run `node ops/portable-app/verify-fresh-hyperdrive.mjs`. It makes one GET and prints only booleans. Run separately for existing main and proposed Studio bindings; no cache changes, no database writes, no request-path API lookup. If cached or origin mismatches, leave affected new features disabled. This verifies configuration, not live consistency or role correctness; transactional and host acceptance remain required. Do not expose token or origin values in chat.
