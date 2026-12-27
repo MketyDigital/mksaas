@@ -279,6 +279,45 @@ class Journal:
             db.execute("COMMIT")
         return True
 
+    def recover_overrun(self, key):
+        """A late signed allocation can prove an overrun without delivering output.
+        The unknown journal state has never exposed the output endpoint. Preserve
+        the measured expense and a permanent tombstone; never start another job.
+        """
+        if "allocationEvidenceKeySha256" not in self.approved:
+            return False
+        require(ATTEMPT.fullmatch(key), "Invalid attempt")
+        control = self.control_root / key.split(":")[1]
+        work = self.root / key.split(":")[1]
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT digest,status FROM attempts WHERE key=?", (key,)).fetchone()
+            if row is None or row[1] != "unknown":
+                return False
+            execution = json_file(control / "execution.json", 4000)
+            allocation = json_file(control / "allocation.json", 4000)
+            require(execution["attemptKey"] == key and allocation["attemptKey"] == key, "Execution identity mismatch")
+            output_hash = sha(read_work_output(work))
+            measured = allocation_receipt("/evidence/allocation", "/config/allocation-public.pem",
+                self.approved["allocationEvidenceKeySha256"], execution["executionId"], key,
+                output_hash, allocation["imageDigest"])
+            require(measured["allocationTerminated"] is True and measured["attemptKey"] == key and
+                    measured["imageDigest"] == allocation["imageDigest"] and
+                    measured["providerRequestId"] == execution["executionId"] and
+                    measured["outputSha256"] == output_hash and
+                    type(measured["allocatedSeconds"]) is int and
+                    allocation["maxAllocatedSeconds"] < measured["allocatedSeconds"] <= 86400 and
+                    re.fullmatch(r"signed-allocation:[a-f0-9]{64}", measured["provenanceRef"]),
+                    "Overrun evidence unavailable")
+            proof = {field: measured[field] for field in ("providerRequestId", "imageDigest", "allocatedSeconds",
+                     "allocationTerminated", "provenanceRef")}
+            proof["outcome"] = "no-delivery"
+            db.execute("INSERT INTO terminated(key,digest,evidence) VALUES(?,?,?)", (key,row[0],json.dumps(proof)))
+            require(db.execute("DELETE FROM attempts WHERE key=? AND status='unknown'", (key,)).rowcount == 1,
+                    "Overrun fence changed")
+            db.execute("COMMIT")
+        return True
+
     def recover_terminated(self, key):
         """No GPU call. Accept only independent signed allocation/stop evidence
         bound to the exact persisted execution and original request digest.
@@ -311,6 +350,10 @@ class Journal:
                 self.recover_completed(key)
             except Exception:
                 # No proof of terminal allocation: keep the hold.
+                pass
+            try:
+                self.recover_overrun(key)
+            except Exception:
                 pass
             try:
                 self.recover_terminated(key)
@@ -404,6 +447,10 @@ def handler(journal, secret):
                     # restarting the service or dispatching another GPU.
                     try:
                         journal.recover_completed(key)
+                    except Exception:
+                        pass
+                    try:
+                        journal.recover_overrun(key)
                     except Exception:
                         pass
                     try:

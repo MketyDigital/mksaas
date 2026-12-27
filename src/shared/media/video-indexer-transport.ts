@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { MAX_PRIVATE_MEDIA_BYTES } from '@/shared/infrastructure/private-artifact-content';
 import { readPrivateObject } from '@/shared/infrastructure/read-private-object';
 
+import { studioVerifiedVideoMultipart } from './studio-verified-video-multipart';
 import type { VideoIndexScope } from './video-index-lifecycle';
 import { normalizeVideoIndexerEvidence } from './video-indexer-evidence';
 
@@ -15,7 +16,8 @@ const indexResponse = z.object({ state: z.string().min(1).max(40) });
 const locations = new Set(['australiaeast', 'centralindia', 'eastasia', 'eastus', 'eastus2', 'francecentral',
   'japaneast', 'northeurope', 'southcentralus', 'southeastasia', 'uksouth', 'westcentralus', 'westeurope', 'westus2']);
 const unavailable = () => new Error('Video Indexer transport unavailable.');
-type Media = { bytes: Uint8Array; contentType: 'video/mp4' | 'audio/wav' };
+type Media = { bytes: Uint8Array; contentType: 'video/mp4' | 'audio/wav' } |
+  { stream: ReadableStream<Uint8Array>; byteLength: number; sha256: string; contentType: 'video/mp4' };
 type Fetcher = typeof fetch;
 
 /** Direct, private-byte Video Indexer adapter. Upload is submitted once by the
@@ -59,30 +61,45 @@ export function createAzureVideoIndexerTransport(config: {
       signal.throwIfAborted();
       if ((scope.preset === 'standard-video' && media.contentType !== 'video/mp4') ||
           (scope.preset === 'standard-audio' && media.contentType !== 'audio/wav') ||
-          media.bytes.byteLength < 1 || media.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES ||
-          createHash('sha256').update(media.bytes).digest('hex') !== scope.sourceSha256) throw unavailable();
+          ('bytes' in media ? media.bytes.byteLength < 1 || media.bytes.byteLength > MAX_PRIVATE_MEDIA_BYTES ||
+            createHash('sha256').update(media.bytes).digest('hex') !== scope.sourceSha256 :
+            process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' || media.sha256 !== scope.sourceSha256 ||
+            !Number.isSafeInteger(media.byteLength) || media.byteLength <= MAX_PRIVATE_MEDIA_BYTES || media.byteLength > 96_000_000)) {
+        if ('stream' in media) await media.stream.cancel().catch(() => {});
+        throw unavailable();
+      }
 
-      const accessToken = await token('write', signal);
+      let accessToken: string;
+      try { accessToken = await token('write', signal); }
+      catch (error) { if ('stream' in media) await media.stream.cancel().catch(() => {}); throw error; }
       const url = new URL(base + '/Videos');
       url.searchParams.set('accessToken', accessToken);
       url.searchParams.set('name', 'studio-' + scope.sourceSha256.slice(0, 16));
       url.searchParams.set('privacy', 'Private');
       url.searchParams.set('externalId', key);
       url.searchParams.set('fileName', scope.preset === 'standard-audio' ? 'source.wav' : 'source.mp4');
-      const fileBytes = new ArrayBuffer(media.bytes.byteLength);
-      new Uint8Array(fileBytes).set(media.bytes);
-      const form = new FormData();
-      form.append('file', new Blob([fileBytes], { type: media.contentType }),
-        scope.preset === 'standard-audio' ? 'source.wav' : 'source.mp4');
-      const response = await fetcher(url, {
-        method: 'POST',
-        redirect: 'error',
-        credentials: 'omit',
-        cache: 'no-store',
-        signal,
-        headers: { Accept: 'application/json' },
-        body: form,
-      });
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      let body: BodyInit;
+      let duplex: 'half' | undefined;
+      if ('stream' in media) {
+        const multipart = studioVerifiedVideoMultipart(media.stream, media, signal);
+        headers['Content-Type'] = multipart.contentType;
+        headers['Content-Length'] = String(multipart.contentLength);
+        body = multipart.body as unknown as BodyInit;
+        duplex = 'half';
+      } else {
+        const fileBytes = new ArrayBuffer(media.bytes.byteLength);
+        new Uint8Array(fileBytes).set(media.bytes);
+        const form = new FormData();
+        form.append('file', new Blob([fileBytes], { type: media.contentType }),
+          scope.preset === 'standard-audio' ? 'source.wav' : 'source.mp4');
+        body = form;
+      }
+      const init: RequestInit & { duplex?: 'half' } = {
+        method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store', signal, headers, body,
+        ...(duplex ? { duplex } : {}),
+      };
+      const response = await fetcher(url, init);
       if (response.status !== 200 && response.status !== 202) {
         await response.body?.cancel().catch(() => {});
         throw unavailable();

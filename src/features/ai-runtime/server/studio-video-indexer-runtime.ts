@@ -15,10 +15,8 @@ export const studioIndexerConfigSchema = z.strictObject({
   accountName: z.string().regex(/^[A-Za-z0-9-]{3,50}$/),
   clientId: z.uuid().optional(),
 });
-type Source = {
-  bytes: Uint8Array;
-  contentType: 'video/mp4' | 'audio/wav';
-};
+type Source = { bytes: Uint8Array; contentType: 'video/mp4' | 'audio/wav' } |
+  { stream: ReadableStream<Uint8Array>; byteLength: number; sha256: string; contentType: 'video/mp4' };
 
 /** Builds the server-only Indexer transport only behind an explicit feature
  * flag. Disabled deployments need no Azure Indexer configuration and cannot

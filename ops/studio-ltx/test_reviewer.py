@@ -38,7 +38,7 @@ class ReviewTests(unittest.TestCase):
         with patch("reviewer.probe", return_value={"format":{"duration":"5.0"},"streams":[{"codec_type":"video","width":1024,"height":576}]}):
             with self.assertRaises(ValueError):
                 review(payload, OUTPUT, None, sha(payload), approved, lambda _: self.fail("Must not review wrong resolution"))
-        with patch("reviewer.probe", return_value={"format":{"duration":"5.0"},"streams":[{"codec_type":"video","width":1280,"height":720}]}):
+        with patch("reviewer.assess_media"), patch("reviewer.probe", return_value={"format":{"duration":"5.0"},"streams":[{"codec_type":"video","width":1280,"height":720}]}):
             self.assertEqual(review(payload, OUTPUT, None, sha(payload), approved, lambda _:expected), {**expected, "resolution":"720p"})
 
     def test_requires_independent_positive_verdict_and_verified_bytes(self):

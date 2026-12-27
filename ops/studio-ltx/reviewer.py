@@ -13,6 +13,7 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from independent_evidence import review_verdict
+from content_preflight import assess_media
 from runner import CODE_REVISION, MAX_BYTES, SOURCE_TYPES, checked_source, digest, duration_ms, json_file, output_dimensions, probe, require, validate_request
 
 HASH = re.compile(r"[a-f0-9]{64}\Z")
@@ -65,7 +66,8 @@ def structural_check(work, packet, request):
     width, height = output_dimensions(packet)
     require(1 <= len(streams) <= 8 and len(video) == 1 and video[0]["width"] == width and video[0]["height"] == height, "Output dimensions mismatch")
     require(abs(duration_ms(info) - packet["evidence"]["durationMs"]) <= 50, "Output duration mismatch")
-    checked_source(request, work)
+    source = checked_source(request, work)
+    assess_media(output, source, packet, probe, duration_ms)
 
 
 def review(payload, output, source, expected, approved, evaluate, check=structural_check):

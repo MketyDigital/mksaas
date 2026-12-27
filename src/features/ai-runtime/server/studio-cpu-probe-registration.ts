@@ -46,6 +46,7 @@ export function createStudioCpuProbeWorkerRegistration(database: Database, fetch
         resolved.contentType !== source.contentType) throw new Error('Approved CPU probe source unavailable.');
     },
     readSource: async (_source, artifact, _scope, signal) => new Uint8Array(await media.content.read(artifact, 24_000_000, signal)),
+    openLargeSource: async (_source, artifact, _scope, signal) => media.content.openLargeStudioStream(artifact, signal),
     persist: ({ jobId, leaseToken, requestSha256, scope, source, inspection }) => persistStudioCpuProbeResult(database, {
       jobId, leaseToken, requestSha256, planSha256: scope.planSha256, source, inspection,
     }),

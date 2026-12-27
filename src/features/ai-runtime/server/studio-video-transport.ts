@@ -17,7 +17,7 @@ export const studioVideoExecutionEvidence=z.strictObject({imageDigest:z.string()
   outputSha256:digest,provenanceRef:z.string().min(1).max(200)});
 const terminalEvidence=z.strictObject({providerRequestId:z.string().regex(/^\/subscriptions\/[a-fA-F0-9-]{36}\/resourceGroups\/[A-Za-z0-9_.()-]{1,90}\/providers\/Microsoft\.App\/jobs\/[a-z0-9-]{1,32}\/executions\/[a-z0-9-]{1,80}$/),
   imageDigest:z.string().regex(/^sha256:[a-f0-9]{64}$/),allocatedSeconds:z.number().int().min(1).max(86400),
-  allocationTerminated:z.literal(true),outcome:z.literal('no-delivery'),provenanceRef:z.string().regex(/^signed-terminal:[a-f0-9]{64}$/)});
+  allocationTerminated:z.literal(true),outcome:z.literal('no-delivery'),provenanceRef:z.string().regex(/^signed-(?:terminal|allocation):[a-f0-9]{64}$/)});
 export type StudioVideoTerminalEvidence=z.infer<typeof terminalEvidence>;
 const status=z.discriminatedUnion('status',[
   z.strictObject({attemptKey:attempt,requestSha256:digest,status:z.enum(['accepted','running','failed','unknown','not-dispatched'])}),

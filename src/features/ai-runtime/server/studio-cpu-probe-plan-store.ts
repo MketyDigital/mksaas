@@ -11,7 +11,7 @@ const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const sourceSchema = z.strictObject({
   artifactId: uuid, revisionId: uuid, rightsDecisionId: uuid, termsSha256: digest,
-  sha256: digest, byteLength: z.number().int().positive().max(24_000_000),
+  sha256: digest, byteLength: z.number().int().positive().max(96_000_000),
   contentType: z.enum(['video/mp4', 'audio/wav']),
 });
 const planSchema = z.strictObject({

@@ -162,6 +162,7 @@ export async function runWorkspaceGuestTask(task: string, root = '/workspace') {
         assertRegistryPackageLock(lock);
         await runProcess('/usr/local/bin/npm', ['ci','--ignore-scripts','--no-audit','--no-fund','--include=dev',
           '--registry=https://registry.npmjs.org/','--fetch-retries=0','--fetch-timeout=30000'], root, 120_000, true);
+        await runProcess('/usr/local/bin/npm', ['ls','--offline','--ignore-scripts','--all','--json'], root, 30_000);
       }
     }
     if (paths.includes('requirements.txt')) {
@@ -171,6 +172,7 @@ export async function runWorkspaceGuestTask(task: string, root = '/workspace') {
       await runProcess('/workspace/.venv/bin/python',['-m','pip','--isolated','install','--require-hashes','--only-binary=:all:',
         '--no-deps','--disable-pip-version-check','--retries','0','--timeout','15','--index-url','https://pypi.org/simple/',
         '-r','requirements.txt'],root,90_000,true);
+      await runProcess('/workspace/.venv/bin/python',['-m','pip','--isolated','check'],root,30_000);
     }
     return;
   }

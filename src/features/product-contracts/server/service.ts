@@ -457,7 +457,8 @@ export function createProductContractService(database: Pick<Database, 'transacti
             JSON.stringify(priced.price) !== JSON.stringify(normalizeCapabilityPrice(hold.pricingSnapshot).price)) return false;
         const terminal=input.terminal;
         if(terminal&&(terminal.allocationTerminated!==true||terminal.outcome!=='no-delivery'||
-          terminal.imageDigest!==priced.price.deployment||!/^signed-terminal:[a-f0-9]{64}$/.test(terminal.provenanceRef)||
+          terminal.imageDigest!==priced.price.deployment||!( /^signed-terminal:[a-f0-9]{64}$/.test(terminal.provenanceRef) ||
+          (/^signed-allocation:[a-f0-9]{64}$/.test(terminal.provenanceRef) && terminal.allocatedSeconds > Number(priced.price.meters.find(m=>m.meter==='allocated-gpu-seconds')?.maxQuantity ?? Infinity)))||
           !/^\/subscriptions\/[a-fA-F0-9-]{36}\/resourceGroups\/[A-Za-z0-9_.()-]{1,90}\/providers\/Microsoft\.App\/jobs\/[a-z0-9-]{1,32}\/executions\/[a-z0-9-]{1,80}$/.test(terminal.providerRequestId)))return false;
         const actualProviderCostUsdMicros=terminal?measuredFailedVideoProviderCost(priced.price,terminal.allocatedSeconds):0n;
         const [released] = await tx.update(productContractUsage).set({status:'released',actualMinor:0n,actualProviderCostUsdMicros,

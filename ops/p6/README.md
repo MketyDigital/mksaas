@@ -21,3 +21,30 @@ Actual allocation meter and independent video content evaluator are not supplied
 Large transfers: after 0090 migration acceptance, MKETY_STUDIO_LARGE_TRANSFERS_ENABLED with existing extended+resumable flags and a separately accepted maxFileBytes agreement allows up to 96 MB MP4 library delivery. Verify length/digest/ETag conditional read, memory, timing, revocation, cancellation and rights before activation. Do not use for inference/analysis/render until those consumers support the size. Registry-only sandbox: verify accepted group/disk and exact three-host policy, immutable Python-enabled image, npm/pip fixtures and egress isolation. Video: choose actual independent allocation telemetry source and review producer; signed evidence adapters are now implemented but require real reviewed evidence (see ops/studio-ltx/README.md). Terminal proof recovery requires MKETY_STUDIO_VIDEO_NON_DISPATCH_RECOVERY_ENABLED and MKETY_STUDIO_VIDEO_TERMINAL_RECOVERY_ENABLED with accepted private launcher version and independent key. No fabricated evidence, no GPU job started by CI, no general internet access. P6.00 cannot be marked complete from offline checks alone.
 
 Late output recovery: with accepted independent evidence producers, enable MKETY_STUDIO_VIDEO_OUTPUT_RECOVERY_ENABLED together with the existing video recovery and non-dispatch lookup gates on the worker only. Recovery reads existing output, repeats independent review and stores a receipt, then normal reconciliation settles it on the next pass. Cancellation, expired rights or unknown execution identity still require explicit reconciliation. No inference replay. Test the private review inbox, evidence volume isolation and cleanup before enabling.
+
+
+## Consolidated correction candidate
+
+The TypeScript artifact constraint now matches migration 0090. The 96 MB
+Studio transfer remains in place. Large MP4 analysis is separately gated by
+`MKETY_STUDIO_LARGE_ANALYSIS_ENABLED` and still requires the accepted transfer,
+storage identity, private worker and Indexer configuration. The probe spools a
+bounded verified stream and Indexer receives a verified multipart stream.
+
+The independent reviewer now decodes bounded samples and checks stream and
+timing constraints before requiring the existing independently signed content
+verdict. Sample decoding cannot establish semantic safety or factual fidelity.
+The locked-install guest additionally checks the installed dependency tree.
+These checks need verification in the provisioned sandbox.
+
+`ops/p6/collect_aca_execution.py` collects read-only ARM execution and Azure
+Monitor observations for an exact execution and bounded time window. Requested
+resources and execution counts are not billable GPU seconds. An accepted
+independent allocation receipt remains necessary. Late signed allocation
+receipts exceeding the pinned limit terminate without delivery and preserve
+supplier-cost accounting. Validate completed-output recovery, termination and
+overruns with real provider evidence before enabling production routes.
+
+No resources were provisioned or deployed by this change. P6 acceptance remains
+open until CI and the separately authorized Azure and sandbox acceptance checks
+have passed. Do not infer a signed allocation receipt from the observation file.

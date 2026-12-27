@@ -86,6 +86,11 @@ export async function probeCpuMedia(rawBytes: Uint8Array, options: {
   try {
     signal.throwIfAborted();
     await writeFile(join(dir, inputName), new Uint8Array(rawBytes), { flag: 'wx', mode: 0o600 });
+    return await inspectCpuFile(dir, inputName, options, signal, audioOnly);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+async function inspectCpuFile(dir: string, inputName: string, options: { ffprobe: string }, signal: AbortSignal, audioOnly: boolean) {
     const output = await run(options.ffprobe, [
       '-v', 'error', '-protocol_whitelist', 'file', '-f', audioOnly ? 'wav' : 'mov',
       '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height',
@@ -112,7 +117,51 @@ export async function probeCpuMedia(rawBytes: Uint8Array, options: {
       throw new Error('Video probe validation failed.');
     }
     return { durationMs: Math.round(duration), preset: 'standard-video' as const, version: 'cpu-probe-v1' };
-  } finally { await rm(dir, { recursive: true, force: true }); }
+
+}
+
+/** Large Studio video inspection uses a private bounded spool, never a
+ * full-size in-memory buffer. The caller must authorize the exact revision
+ * before opening its verified stream and again before persisting the result.
+ */
+export async function probeStudioVideoStream(stream: ReadableStream<Uint8Array>, expected: { byteLength: number; sha256: string },
+  options: { ffprobe: string; signal: AbortSignal }) {
+  if (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' ||
+      !Number.isSafeInteger(expected.byteLength) || expected.byteLength <= 24_000_000 ||
+      expected.byteLength > 96_000_000 || !/^[a-f0-9]{64}$/.test(expected.sha256)) {
+    await stream.cancel().catch(() => {});
+    throw new Error('Large Studio probe unavailable.');
+  }
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(120_000)]);
+  const dir = await mkdtemp(join(tmpdir(), 'mkety-large-probe-'));
+  const reader = stream.getReader();
+  const stop = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    const { open } = await import('node:fs/promises');
+    const file = await open(join(dir, 'source.mp4'), 'wx', 0o600);
+    const digest = createHash('sha256');
+    let length = 0;
+    try {
+      while (true) {
+        signal.throwIfAborted();
+        const part = await reader.read();
+        if (part.done) break;
+        length += part.value.byteLength;
+        if (length > expected.byteLength) throw new Error('Large Studio probe exceeds reservation.');
+        digest.update(part.value);
+        await file.writeFile(part.value);
+      }
+    } finally { await file.close(); }
+    signal.throwIfAborted();
+    if (length !== expected.byteLength || digest.digest('hex') !== expected.sha256) throw new Error('Large Studio probe integrity mismatch.');
+    return await inspectCpuFile(dir, 'source.mp4', options, signal, false);
+  } finally {
+    signal.removeEventListener('abort', stop);
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /** Isolated CPU worker only. Deployment must enforce OS-level network,

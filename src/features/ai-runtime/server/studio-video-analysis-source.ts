@@ -11,7 +11,7 @@ const sourceSchema = z.strictObject({
   rightsDecisionId: id,
   termsSha256: digest,
   sha256: digest,
-  byteLength: z.number().int().positive().max(24_000_000),
+  byteLength: z.number().int().positive().max(96_000_000),
   contentType: z.enum(['video/mp4', 'audio/wav']),
 });
 const inspectionSchema = z.strictObject({

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from launcher import Journal, decode_packet, read_work_file, read_work_output, sha
 from runner import CODE_REVISION
@@ -135,6 +136,41 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(restarted.status(key)["status"], "completed")
             self.assertEqual(restarted.output(key), b"0000ftypmock")
             self.assertFalse(restarted.recover_completed(key))
+
+    def test_late_signed_overrun_is_accounted_without_delivery_or_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = "capability:" + "a"*64
+            data = packet(key)
+            approved = {**APPROVED, "allocationEvidenceKeySha256": "b"*64}
+            execution_id = "/subscriptions/" + "a"*36 + "/resourceGroups/fixture/providers/Microsoft.App/jobs/job/executions/run"
+            def controller(work, control, _seconds):
+                output = b"0000ftypmock"
+                (work / "output.mp4").write_bytes(output)
+                (control / "execution.json").write_text(json.dumps({"attemptKey": key, "executionId": execution_id}))
+                raise ValueError("Receipt is late")
+            journal = Journal(Path(directory)/"work", approved, controller)
+            journal.submit(data, None, sha(data))
+            journal.run(key)
+            self.assertEqual(journal.status(key)["status"], "unknown")
+            proof = {"attemptKey": key, "imageDigest": APPROVED["imageDigest"],
+                     "providerRequestId": execution_id, "allocatedSeconds": 135,
+                     "allocationTerminated": True, "provenanceRef": "signed-allocation:" + "c"*64,
+                     "outputSha256": sha(b"0000ftypmock")}
+            with patch("launcher.allocation_receipt", return_value={**proof, "allocatedSeconds": 120}):
+                with self.assertRaises(ValueError):
+                    journal.recover_overrun(key)
+            with patch("launcher.allocation_receipt", return_value=proof):
+                self.assertTrue(journal.recover_overrun(key))
+                self.assertFalse(journal.recover_overrun(key))
+            result = journal.status(key)
+            self.assertEqual(result["status"], "terminated")
+            self.assertEqual(result["evidence"]["allocatedSeconds"], 135)
+            self.assertEqual(result["evidence"]["outcome"], "no-delivery")
+            self.assertEqual(result["requestSha256"], sha(data))
+            with self.assertRaises(ValueError):
+                journal.output(key)
+            with self.assertRaises(ValueError):
+                journal.submit(data, None, sha(data))
 
     def test_gpu_work_reads_reject_links_special_and_oversize_files(self):
         with tempfile.TemporaryDirectory() as directory:

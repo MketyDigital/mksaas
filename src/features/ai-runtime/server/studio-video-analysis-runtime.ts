@@ -70,6 +70,15 @@ export function createStudioVideoAnalysisRuntime(input: {
         scope.artifactId, signal);
       if (artifact.revision.revisionId !== scope.revisionId || artifact.sha256 !== scope.sourceSha256 ||
           (artifact.contentType !== 'video/mp4' && artifact.contentType !== 'audio/wav')) throw new Error('Studio index source unavailable.');
+      if (artifact.byteLength > 24_000_000) {
+        if (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' || artifact.contentType !== 'video/mp4') {
+          throw new Error('Large Studio analysis unavailable.');
+        }
+        const stream = await media.content.openLargeStudioStream(artifact, signal);
+        try { await authorize(scope, signal); }
+        catch (error) { await stream.cancel().catch(() => {}); throw error; }
+        return { stream, byteLength: artifact.byteLength, sha256: artifact.sha256, contentType: 'video/mp4' as const };
+      }
       const bytes = new Uint8Array(await media.content.read(artifact, 24_000_000, signal));
       await authorize(scope, signal);
       return { bytes, contentType: artifact.contentType };

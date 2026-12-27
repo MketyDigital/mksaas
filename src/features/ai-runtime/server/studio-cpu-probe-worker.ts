@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import type { JobHandler, JobHandlerRegistration } from '@/shared/infrastructure/job-consumer';
 import type { PrivateArtifact } from '@/shared/infrastructure/private-artifacts';
-import { probeCpuMedia } from '@/shared/media/cpu-executor';
+import { probeCpuMedia, probeStudioVideoStream } from '@/shared/media/cpu-executor';
 import type { VideoIndexScope } from '@/shared/media/video-index-lifecycle';
 
 const id = z.uuid();
@@ -18,7 +18,7 @@ const requestSchema = z.strictObject({
     rightsDecisionId: id,
     termsSha256: digest,
     sha256: digest,
-    byteLength: z.number().int().positive().max(24_000_000),
+    byteLength: z.number().int().positive().max(96_000_000),
     contentType: z.enum(['video/mp4', 'audio/wav']),
   }),
 });
@@ -39,6 +39,7 @@ export function createStudioCpuProbeWorker(config: {
   currentLease(jobId: string, token: string): Promise<boolean>;
   authorizeSource(source: Source, scope: ProbeScope, signal: AbortSignal): Promise<void>;
   readSource(source: Source, artifact: PrivateArtifact, scope: ProbeScope, signal: AbortSignal): Promise<Uint8Array>;
+  openLargeSource?(source: Source, artifact: PrivateArtifact, scope: ProbeScope, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
   ffprobe: string;
   persist(input: {
     jobId: string;
@@ -82,17 +83,28 @@ export function createStudioCpuProbeWorker(config: {
       signal.throwIfAborted();
       if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
       await config.authorizeSource(prepared.source, scope, signal);
-      const bytes = await config.readSource(prepared.source, artifact, scope, signal);
-      if (bytes.byteLength !== prepared.source.byteLength ||
-        createHash('sha256').update(bytes).digest('hex') !== prepared.source.sha256) return 'not-dispatched';
-      if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
-      signal.throwIfAborted();
-      probeStarted = true;
-      const inspection = await (config.probe ?? probeCpuMedia)(bytes, {
-        ffprobe: config.ffprobe,
-        contentType: prepared.source.contentType,
-        signal,
-      });
+      let inspection: Inspection;
+      if (prepared.source.byteLength > 24_000_000) {
+        if (process.env.MKETY_STUDIO_LARGE_ANALYSIS_ENABLED !== 'true' ||
+            prepared.source.contentType !== 'video/mp4' || !config.openLargeSource) return 'not-dispatched';
+        const stream = await config.openLargeSource(prepared.source, artifact, scope, signal);
+        if (!await config.currentLease(job.id, job.state.token)) {
+          await stream.cancel().catch(() => {});
+          return 'not-dispatched';
+        }
+        probeStarted = true;
+        inspection = await probeStudioVideoStream(stream, prepared.source, { ffprobe: config.ffprobe, signal });
+      } else {
+        const bytes = await config.readSource(prepared.source, artifact, scope, signal);
+        if (bytes.byteLength !== prepared.source.byteLength ||
+          createHash('sha256').update(bytes).digest('hex') !== prepared.source.sha256) return 'not-dispatched';
+        if (!await config.currentLease(job.id, job.state.token)) return 'not-dispatched';
+        signal.throwIfAborted();
+        probeStarted = true;
+        inspection = await (config.probe ?? probeCpuMedia)(bytes, {
+          ffprobe: config.ffprobe, contentType: prepared.source.contentType, signal,
+        });
+      }
       if (!await config.currentLease(job.id, job.state.token)) return 'unknown';
       await config.authorizeSource(prepared.source, scope, signal);
       if (!await config.currentLease(job.id, job.state.token)) return 'unknown';

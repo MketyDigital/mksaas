@@ -26,3 +26,30 @@ One branch update after reviewing the latest upload revision. Add permanent laun
 
 ## Coordinated five-blocker candidate
 One candidate includes additive 0090 schema and snapshot permitting only immutable Azure Studio client-upload MP4s up to 96 MB, separate opt-in and contract maximum, 48 × 2 MB verified blocks, streaming digest, strong ETag conditional second download and fresh authorization before delivery. Other products and buffered consumers remain 24 MB; large media rights are delivery-only until processing adapters are independently expanded. Native sandbox has an opt-in exact npm/PyPI registry allowlist and fixed lockfile/wheel installer; no general internet/metadata/credential access or arbitrary install scripts. New independent signed allocation, review and terminal proof verifiers are wired into the existing controller/reviewer/launcher approval schemas, with no positive fallback. The terminal receipt path preserves actual metered provider costs including overruns while releasing failed customer allowance and exact local slot; requires a separately signed no-delivery stop proof and both runtime recovery gates. Existing external automatic meter/evaluator adapters remain supported. New signed-evidence implementation is operator-assisted, not proof of actual Azure measurements or automatic content assessment; those require real accepted producers. Unknown starts without a persisted execution ID and completed-but-not-locally-recorded output recovery still require review. CI fixtures validate signature/digest rejection and boundaries, not live provider telemetry. No production activation, migration, cloud call or resource provisioning.
+
+
+## Consolidated correction candidate
+
+The TypeScript artifact constraint now matches migration 0090. The 96 MB
+Studio transfer remains in place. Large MP4 analysis is separately gated by
+`MKETY_STUDIO_LARGE_ANALYSIS_ENABLED` and still requires the accepted transfer,
+storage identity, private worker and Indexer configuration. The probe spools a
+bounded verified stream and Indexer receives a verified multipart stream.
+
+The independent reviewer now decodes bounded samples and checks stream and
+timing constraints before requiring the existing independently signed content
+verdict. Sample decoding cannot establish semantic safety or factual fidelity.
+The locked-install guest additionally checks the installed dependency tree.
+These checks need verification in the provisioned sandbox.
+
+`ops/p6/collect_aca_execution.py` collects read-only ARM execution and Azure
+Monitor observations for an exact execution and bounded time window. Requested
+resources and execution counts are not billable GPU seconds. An accepted
+independent allocation receipt remains necessary. Late signed allocation
+receipts exceeding the pinned limit terminate without delivery and preserve
+supplier-cost accounting. Validate completed-output recovery, termination and
+overruns with real provider evidence before enabling production routes.
+
+No resources were provisioned or deployed by this change. P6 acceptance remains
+open until CI and the separately authorized Azure and sandbox acceptance checks
+have passed. Do not infer a signed allocation receipt from the observation file.
