@@ -1,3 +1,4 @@
+import { REMINDER_CLAIM_SQL, REMINDER_RECOVER_SQL, REMINDER_DELIVERED_SQL, REMINDER_UNKNOWN_SQL, REMINDER_REJECTED_SQL, REMINDER_PREFLIGHT_FAILED_SQL, isDefiniteReminderRejection } from "./queues/reminder-delivery";
 import { handleGrowthCampaignStart } from "./growth/bot-first";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
 import { beginGrowthVipApplication, handleGrowthVipEvidence, processGrowthVipReviews } from "./growth/vip";
@@ -1096,7 +1097,7 @@ export async function handleRuntimeApi(
 
   if (url.pathname === "/api/reminders" && request.method === "GET") {
     const rows = await env.DB.prepare(
-      `SELECT r.id,r.assistant_id,a.name AS assistant_name,r.conversation_id,r.due_at,r.payload_json,r.status,r.created_at,r.delivered_at
+      `SELECT r.id,r.assistant_id,a.name AS assistant_name,r.conversation_id,r.due_at,r.payload_json,r.status,r.created_at,r.delivered_at,r.last_error
        FROM reminders r JOIN assistants a ON a.id=r.assistant_id
        WHERE r.customer_id=? ORDER BY r.due_at ASC LIMIT 200`,
     ).bind(customer.customerId).all();
@@ -2308,8 +2309,13 @@ export async function processDueGrowthJoins(env: AssistEnv): Promise<void> {
   await recoverGrowthJoins(env.DB, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") });
 }
 
-export async function processDueReminders(env: AssistEnv): Promise<void> {
+export async function processDueReminders(env: AssistEnv, scheduledAtMs = Date.now()): Promise<void> {
   const now = unix();
+  // Recovery is bounded, indexed and not part of normal send latency.
+  // Twenty minutes exceeds the scheduled invocation's maximum lifetime.
+  if (Math.floor(scheduledAtMs / 60000) % 5 === 0) {
+    await env.DB.prepare(REMINDER_RECOVER_SQL).bind(now - 1200).run();
+  }
   const rows = await env.DB.prepare(
     `SELECT r.id,r.customer_id,r.assistant_id,r.conversation_id,r.due_at,r.payload_json,r.attempts,r.max_attempts,
             c.external_conversation_id,c.business_connection_id,c.reminders_opt_out,
@@ -2323,23 +2329,35 @@ export async function processDueReminders(env: AssistEnv): Promise<void> {
   ).bind(now).all<any>();
 
   for (const reminder of rows.results ?? []) {
+    const identity = [reminder.id, reminder.customer_id, reminder.assistant_id] as const;
+    const currentAttempt = Number(reminder.attempts || 0);
+    let claimedAt: number | null = null;
+    const notifyFailure = async (unknown = false) => {
+      await notifyLinkedOwners(env, reminder.customer_id, reminder.assistant_id, "reminder_failure",
+        unknown ? "A Mkety Assist reminder has an uncertain delivery outcome. Check Reminders before creating a replacement; it may already have been sent."
+          : "A Mkety Assist reminder could not be delivered after all retry attempts. Check Reminders in the portal.").catch(() => undefined);
+    };
+    const recordFailure = async (reason: string, retryAfter = 0) => {
+      const attempts = currentAttempt + 1;
+      const terminal = attempts >= Math.max(1, Number(reminder.max_attempts || 3));
+      const retryAt = unix() + Math.max(retryAfter, Math.min(3600, Math.max(60, 60 * (2 ** Math.min(attempts - 1, 5)))));
+      const common = [attempts, reason, terminal ? "failed" : "scheduled", terminal ? reminder.due_at : retryAt, ...identity] as const;
+      const result = claimedAt === null
+        ? await env.DB.prepare(REMINDER_PREFLIGHT_FAILED_SQL).bind(...common, reminder.due_at, currentAttempt).run()
+        : await env.DB.prepare(REMINDER_REJECTED_SQL).bind(...common, claimedAt).run();
+      if (terminal && result.meta.changes) await notifyFailure();
+    };
     try {
-      if (Number(reminder.reminders_opt_out || 0)) {
+      if (Number(reminder.reminders_opt_out || 0) || !Number(reminder.policy_enabled ?? 1)) {
         await env.DB.prepare(
-          "UPDATE reminders SET status='cancelled',cancelled_at=?,last_error='recipient_opted_out' WHERE id=? AND customer_id=? AND status='scheduled'",
-        ).bind(now, reminder.id, reminder.customer_id).run();
-        continue;
-      }
-      if (!Number(reminder.policy_enabled ?? 1)) {
-        await env.DB.prepare(
-          "UPDATE reminders SET status='cancelled',cancelled_at=?,last_error='reminder_policy_disabled' WHERE id=? AND customer_id=? AND status='scheduled'",
-        ).bind(now, reminder.id, reminder.customer_id).run();
+          "UPDATE reminders SET status='cancelled',cancelled_at=?,last_error=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled' AND due_at=? AND attempts=?",
+        ).bind(now, Number(reminder.reminders_opt_out || 0) ? "recipient_opted_out" : "reminder_policy_disabled", ...identity, reminder.due_at, currentAttempt).run();
         continue;
       }
       if (isQuietHour(now, String(reminder.policy_timezone || "UTC"), reminder.quiet_start_hour, reminder.quiet_end_hour)) {
         await env.DB.prepare(
-          "UPDATE reminders SET due_at=?,last_error='quiet_hours' WHERE id=? AND customer_id=? AND status='scheduled'",
-        ).bind(now + 3600, reminder.id, reminder.customer_id).run();
+          "UPDATE reminders SET due_at=?,last_error='quiet_hours' WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled' AND due_at=? AND attempts=?",
+        ).bind(now + 3600, ...identity, reminder.due_at, currentAttempt).run();
         continue;
       }
       const payload = JSON.parse(reminder.payload_json || "{}");
@@ -2348,40 +2366,42 @@ export async function processDueReminders(env: AssistEnv): Promise<void> {
       const automation = await resolveAutomationState(env.DB, reminder.customer_id, reminder.assistant_id, reminder.conversation_id);
       if (automation.paused) {
         await env.DB.prepare(
-          "UPDATE reminders SET due_at=?,last_error=? WHERE id=? AND customer_id=? AND status='scheduled'",
-        ).bind(now + 300, "automation_paused:" + String(automation.reason || "unknown"), reminder.id, reminder.customer_id).run();
+          "UPDATE reminders SET due_at=?,last_error=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='scheduled' AND due_at=? AND attempts=?",
+        ).bind(now + 300, "automation_paused:" + String(automation.reason || "unknown"), ...identity, reminder.due_at, currentAttempt).run();
         continue;
       }
       const token = await getAssistantSecret(env, reminder.assistant_id, "telegram_bot_token");
       if (!token) throw new Error("assistant_telegram_token_unavailable");
-      const sent = await telegramSend(token, String(chatId), String(payload.text || "Reminder"), reminder.business_connection_id ? String(reminder.business_connection_id) : null);
-      if (!sent.ok) throw new Error(sent.description || "telegram_send_failed");
-      await env.DB.prepare(
-        "UPDATE reminders SET status='delivered',delivered_at=?,last_error=NULL WHERE id=? AND customer_id=? AND status='scheduled'",
-      ).bind(now, reminder.id, reminder.customer_id).run();
+      const message = String(payload.text || "Reminder");
+      const chunks = splitTelegram(message).length;
+      const dispatchAt = unix();
+      // Claim immediately before the external side effect and recheck tenant,
+      // destination, cancellation and opt-out. Never resend on an unknown claim.
+      const claim = await env.DB.prepare(REMINDER_CLAIM_SQL)
+        .bind(dispatchAt, ...identity, reminder.due_at, currentAttempt, dispatchAt, String(chatId), reminder.business_connection_id ?? null).first<{id:string}>();
+      if (!claim) continue;
+      claimedAt = dispatchAt;
+      const sent = await telegramSend(token, String(chatId), message, reminder.business_connection_id ? String(reminder.business_connection_id) : null);
+      if (sent?.ok === true) {
+        await env.DB.prepare(REMINDER_DELIVERED_SQL).bind(unix(), ...identity, claimedAt).run();
+        continue;
+      }
+      if (isDefiniteReminderRejection(sent, chunks)) {
+        const retryAfter = Number(sent?.parameters?.retry_after || 0);
+        await recordFailure("telegram_rejected:" + String(sent.error_code), Number.isFinite(retryAfter) ? Math.max(0, Math.min(86400, retryAfter)) : 0);
+        continue;
+      }
+      throw new Error("reminder_delivery_outcome_unknown");
     } catch (error) {
-      const attempts = Number(reminder.attempts || 0) + 1;
-      const maxAttempts = Math.max(1, Number(reminder.max_attempts || 3));
-      const terminal = attempts >= maxAttempts;
-      const retryAt = now + Math.min(3600, Math.max(60, 60 * (2 ** Math.min(attempts - 1, 5))));
-      await env.DB.prepare(
-        "UPDATE reminders SET attempts=?,last_error=?,status=?,due_at=? WHERE id=? AND customer_id=? AND status='scheduled'",
-      ).bind(
-        attempts,
-        String(error instanceof Error ? error.message : error).slice(0, 500),
-        terminal ? "failed" : "scheduled",
-        terminal ? reminder.due_at : retryAt,
-        reminder.id,
-        reminder.customer_id,
-      ).run();
-      if (terminal) {
-        await notifyLinkedOwners(
-          env,
-          reminder.customer_id,
-          reminder.assistant_id,
-          "reminder_failure",
-          "A Mkety Assist reminder could not be delivered after all retry attempts. Check Reminders in the portal.",
-        ).catch(() => undefined);
+      if (claimedAt !== null) {
+        // A transport timeout, partial multi-part send or failed status commit
+        // may have delivered already. Fail closed instead of sending twice.
+        const result = await env.DB.prepare(REMINDER_UNKNOWN_SQL).bind(...identity, claimedAt).run();
+        if (result.meta.changes) await notifyFailure(true);
+      } else {
+        const reason = error instanceof Error && ["reminder_has_no_conversation_destination", "assistant_telegram_token_unavailable"].includes(error.message)
+          ? error.message : "reminder_preflight_failed";
+        await recordFailure(reason);
       }
     }
   }
