@@ -70,6 +70,7 @@ type AssistEnv = {
   PORTAL_CNAME_TARGET: string;
   REPLY_QUEUE: {
     send(body: unknown, options?: { delaySeconds?: number }): Promise<void>;
+    sendBatch?(messages: Array<{ body: unknown }>, options?: { delaySeconds?: number }): Promise<unknown>;
   };
   INBOUND_QUEUE: { send(body: unknown): Promise<void> };
   SETTLEMENT_JOURNAL: DurableObjectNamespace<import("./billing/settlement-journal").SettlementJournal>;
@@ -1955,7 +1956,9 @@ async function processReplyJob(env: AssistEnv, jobId: string): Promise<{ retry: 
   if (!job) return { retry: false, delaySeconds: 0 };
   const isHumanReply = String(job.delivery_role || "assistant") === "human";
   if (["delivered","failed","superseded","cancelled"].includes(String(job.status))) {
-    return { retry: false, delaySeconds: 0, delivered: String(job.status) === "delivered" };
+    // A duplicate queue message must not dispatch a second scoped analysis.
+    // The scheduled due-candidate sweep still recovers interrupted analysis.
+    return { retry: false, delaySeconds: 0 };
   }
 
   if (Number(job.due_at || 0) > now) return { retry: true, delaySeconds: Math.max(1, Number(job.due_at) - now) };
