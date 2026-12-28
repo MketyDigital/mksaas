@@ -87,3 +87,30 @@ test("expired prompt cleanup is oldest-first, bounded, and never deletes live ca
  assert.ok(sqlite.prepare("EXPLAIN QUERY PLAN SELECT cache_key FROM prompt_cache WHERE expires_at<=? ORDER BY expires_at,cache_key LIMIT 250").all(now).some(r=>r.detail.includes("idx_prompt_cache_expiry")));
  sqlite.close();
 });
+
+
+test("recovery publishes due jobs in a single batch when supported",async()=>{
+ const {db,sqlite}=makeDb(),now=1800000000;
+ const insert=sqlite.prepare("INSERT INTO reply_jobs VALUES (?,'c','a','pending',?,NULL,NULL,1,NULL)");
+ for(let i=0;i<105;i++)insert.run('job-'+String(i).padStart(3,'0'),now-1);
+ const batches=[];
+ const queue={async send(){assert.fail('must not use individual enqueue');},async sendBatch(messages,options){batches.push(messages);assert.equal(options.delaySeconds,0);}};
+ assert.deepEqual(await recoverDueReplyJobs(db,queue,now,60_000),{claimed:100,enqueued:100,failed:0});
+ assert.equal(batches.length,1);assert.equal(batches[0].length,100);
+ assert.equal(new Set(batches[0].map(x=>x.body.jobId)).size,100);
+ assert.deepEqual(await recoverDueReplyJobs(db,queue,now,60_000),{claimed:5,enqueued:5,failed:0});
+ assert.equal(batches.length,2);assert.equal(batches[1].length,5);
+ assert.deepEqual(await recoverDueReplyJobs(db,queue,now,60_000),{claimed:0,enqueued:0,failed:0});
+ sqlite.close();
+});
+test("ambiguous batch enqueue does not send individual duplicates or overwrite delivered jobs",async()=>{
+ const {db,sqlite}=makeDb(),now=1800000000;
+ sqlite.exec(`INSERT INTO reply_jobs VALUES ('a','c','a','pending',${now-1},NULL,NULL,1,NULL),('b','c','a','pending',${now-1},NULL,NULL,1,NULL)`);
+ const queue={async send(){assert.fail('ambiguous batch must not fall back to individual sends');},async sendBatch(){sqlite.exec("UPDATE reply_jobs SET status='delivered' WHERE id='a'");throw Error('uncertain transport');}};
+ assert.deepEqual(await recoverDueReplyJobs(db,queue,now,60_000),{claimed:2,enqueued:0,failed:2});
+ assert.equal(sqlite.prepare("SELECT status FROM reply_jobs WHERE id='a'").get().status,'delivered');
+ assert.equal(sqlite.prepare("SELECT last_error FROM reply_jobs WHERE id='a'").get().last_error,null);
+ assert.match(sqlite.prepare("SELECT last_error FROM reply_jobs WHERE id='b'").get().last_error,/requeue_failed/);
+ assert.deepEqual(await recoverDueReplyJobs(db,queue,now+60,60_000),{claimed:0,enqueued:0,failed:0});
+ sqlite.close();
+});
