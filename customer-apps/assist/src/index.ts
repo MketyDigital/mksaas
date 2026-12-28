@@ -68,6 +68,7 @@ interface Env {
   MKETY_ASSIST_OPENAI_MODEL?: string;
   REPLY_QUEUE: {
     send(body: unknown, options?: { delaySeconds?: number }): Promise<void>;
+    sendBatch?(messages: Array<{ body: unknown }>, options?: { delaySeconds?: number }): Promise<unknown>;
   };
   INBOUND_QUEUE: { send(body: unknown): Promise<void> };
 }
@@ -174,7 +175,7 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     await Promise.all([
       processFollowUpCandidates(env).catch(() => { console.error("conversation follow-up analysis failed"); }),
-      processDueReminders(env),
+      processDueReminders(env, _controller.scheduledTime),
       processActiveGrowthCron(env).catch(() => { console.error("growth scheduler gate failed"); }),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processDueGrowthStudio(env).catch(()=>{console.error("growth studio reconciliation failed");})]:[]),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthEvidenceRetention(env.DB,env.MEDIA).catch(()=>{console.error("growth evidence retention failed");})]:[]),

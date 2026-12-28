@@ -37,3 +37,14 @@ test("follow-up analysis shows safe failure reasons and retries only transient f
   for (const value of ["Okay, I paid","Thanks, how much?","No","Yes","Stop contacting me","👍 I registered"]) assert.equal(pattern.test(value),false,value);
   assert.match(fn,/activeOpportunityId && !pendingCandidate && !failedCandidate && input.role === "user"/);
 });
+
+
+test("terminal reply replay does not restart scoped follow-up analysis",()=>{
+ const start=runtime.indexOf('async function processReplyJob(');
+ const end=runtime.indexOf('if (Number(job.due_at',start);
+ assert.ok(start>=0&&end>start);
+ const terminalPath=runtime.slice(start,end);
+ assert.match(terminalPath,/\["delivered","failed","superseded","cancelled"\]/);
+ assert.doesNotMatch(terminalPath,/delivered:\s*(?:true|String\(job.status\))/);
+ assert.ok(entrypoint.includes("processFollowUpCandidates(env)"));
+});
