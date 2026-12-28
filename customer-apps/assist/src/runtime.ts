@@ -1097,7 +1097,8 @@ export async function handleRuntimeApi(
 
   if (url.pathname === "/api/reminders" && request.method === "GET") {
     const rows = await env.DB.prepare(
-      `SELECT r.id,r.assistant_id,a.name AS assistant_name,r.conversation_id,r.due_at,r.payload_json,r.status,r.created_at,r.delivered_at,r.last_error
+      `SELECT r.id,r.assistant_id,a.name AS assistant_name,r.conversation_id,r.due_at,r.payload_json,r.status,r.created_at,r.delivered_at,
+              CASE WHEN r.last_error='delivery_outcome_unknown' THEN 'delivery_outcome_unknown' ELSE NULL END AS last_error
        FROM reminders r JOIN assistants a ON a.id=r.assistant_id
        WHERE r.customer_id=? ORDER BY r.due_at ASC LIMIT 200`,
     ).bind(customer.customerId).all();
