@@ -68,6 +68,7 @@ interface Env {
   MKETY_ASSIST_OPENAI_MODEL?: string;
   REPLY_QUEUE: {
     send(body: unknown, options?: { delaySeconds?: number }): Promise<void>;
+    sendBatch?(messages: Array<{ body: unknown }>, options?: { delaySeconds?: number }): Promise<unknown>;
   };
   INBOUND_QUEUE: { send(body: unknown): Promise<void> };
 }
