@@ -62,7 +62,17 @@ export function vipMessageOverrides(row:any){
  try{return normalizeVipMessages(JSON.parse(row.customer_messages_json||"{}"))}catch{return {}}
 }
 export function vipMessage(row:any,key:VipMessageKey):string{
- const value=vipMessageOverrides(row)[key]??defaultVipMessages(row)[key];
+ const override=vipMessageOverrides(row)[key];
+ // Preserve the legacy limit and personalization of method instructions for
+ // installations that have not saved any customer-facing copy override.
+ if(key==="instructions"&&override===undefined){
+  const raw=String(row.instructions??"");
+  const intro=personalizeGrowthContent({kind:"text",text:raw.slice(0,3000)},row.first_name??null).text.slice(0,3000).replace(/[\uD800-\uDBFF]$/,"");
+  const defaults=defaultVipMessages(row).instructions;
+  const footer=defaults.slice(raw.slice(0,3000).replace(/[\uD800-\uDBFF]$/,"").length);
+  return intro+footer;
+ }
+ const value=override??defaultVipMessages(row)[key];
  const max=VIP_MESSAGE_FIELDS.find(f=>f[0]===key)![2];
  if(key==="proofButton"||key==="inviteButton")return value;
  return personalizeGrowthContent({kind:"text",text:value},row.first_name??null).text.slice(0,max).replace(/[\uD800-\uDBFF]$/,"");
