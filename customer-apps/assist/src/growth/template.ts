@@ -17,7 +17,7 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
  if(!question)return json({error:"growth_template_vip_question_required"},400);
  if(!welcome&&!body.welcomeContentId)return json({error:"growth_template_welcome_content_or_text_required"},400);
  const scope=[session.customerId,String(row.assistant_id),String(row.id)],at=Math.floor(Date.now()/1000);
- const existing=await db.prepare("SELECT 1 FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key LIKE 'tplvip_%' LIMIT 1").bind(...scope).first();
+ const existing=await db.prepare("SELECT 1 FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND (action_key GLOB 'tplvip_*' OR action_key GLOB 'tplinfo_*' OR action_key GLOB 'tplreviews_*' OR action_key GLOB 'tplyes_*' OR action_key GLOB 'tplno_*') LIMIT 1").bind(...scope).first();
  if(existing)return json({error:"growth_template_already_applied_edit_actions"},409);
  const suffix=crypto.randomUUID().replaceAll("-","");
  const keys=["tplvip_","tplinfo_","tplreviews_","tplyes_","tplno_"].map(k=>k+suffix);
