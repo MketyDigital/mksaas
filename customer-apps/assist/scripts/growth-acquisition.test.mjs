@@ -714,3 +714,30 @@ test("ambiguous content send and concurrent clicks do not replay the same revisi
  assert.equal(db.prepare("SELECT status FROM growth_action_events WHERE telegram_update_id='51'").get().status,"unknown");
  db.close();
 });
+
+test("current inline campaign menu follows delivered content and its repeat reference",async()=>{
+ const {db,adapter}=await fixture(),calls=[],at=Math.floor(Date.now()/1000)-10;
+ const keys=["tplvip_","tplinfo_","tplreviews_"].map(x=>x+"c".repeat(32));
+ db.exec("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1)");
+ const insert=db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,?,?,1)");
+ insert.run("info",keys[1],"Learn","content",JSON.stringify({contentId:"content",resourceLink:{url:"https://example.test/learn",label:"Read more"}}));
+ insert.run("reviews",keys[2],"Reviews","content",JSON.stringify({openResourceDirectly:true,resourceLink:{url:"https://example.test/reviews",label:"Reviews"}}));
+ insert.run("vip",keys[0],"Join VIP","menu",JSON.stringify({message:"Choose",actionKeys:[keys[1]],hideForVipMembers:true}));
+ db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify(keys));
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at,text:"/start g_"+keys[1]};
+ const deps={token:"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="getChatMember"?{status:"member"}:m==="getMyCommands"?[]:m==="sendMessage"?{message_id:42}:true}}};
+ await handleGrowthPrivateAction(adapter,"c","a",msg,"51",deps);
+ await handleGrowthPrivateAction(adapter,"c","a",msg,"52",deps);
+ const messages=calls.filter(([m])=>m==="sendMessage");
+ assert.equal(messages.length,2);
+ assert.equal(messages[0][1].text,"Welcome");
+ assert.equal(messages[1][1].reply_parameters.message_id,42);
+ for(const [,b] of messages){
+  const buttons=b.reply_markup.inline_keyboard.flat();
+  assert.deepEqual(buttons.map(x=>x.text),["Read more","Learn","Reviews"]);
+  assert.equal(buttons[2].url,"https://example.test/reviews");
+  assert.ok(!buttons.some(x=>x.text==="Join VIP"));
+ }
+ db.close();
+});

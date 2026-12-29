@@ -167,7 +167,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
  const call=deps.call??growthTelegramCall;
  try{
   const templateAction=String(row.action_key).startsWith("tpl")&&isVipTemplateWelcome(row);
-  const membership=templateAction?await growthVipMenuMembership(db,row,userId,deps.token,call):null;
+  const membership=(templateAction||row.kind==="content"&&isVipTemplateWelcome(row))?await growthVipMenuMembership(db,row,userId,deps.token,call):null;
   if(templateAction&&/^tpl(?:vip|yes|no)_/.test(row.action_key)&&membership!==null&&membership!=="left"){
    const markup=await actionMarkup(db,row,false,membership);
    if(markup?.inline_keyboard&&row.welcome_mode==="reply")await call(deps.token,"sendMessage",{chat_id:chatId,text:"Your menu has been updated.",reply_markup:{remove_keyboard:true}});
@@ -220,6 +220,17 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content){const unavailable=await call(deps.token,"sendMessage",{chat_id:chatId,text:"This content is no longer available."});await finish(db,row,claimed,growthTelegramOutcome(unavailable)==="sent"?"sent":"failed");return true}
    const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
+   // Carry the current inline welcome menu on the content itself. A reply keyboard
+   // is already persistent; retain the existing resource/Main Menu fallback for it.
+   let follow:any;
+   try{
+    const current=await actionMarkup(db,row,false,membership);
+    if(current?.inline_keyboard){
+     const buttons=current.inline_keyboard;
+     const resourceButton=resource&&!buttons.some((r:any[])=>r.some(b=>b.url===resource.url))?[[{text:resource.label,url:resource.url}]]:[];
+     follow=growthWelcomeChannelMarkup(row,{inline_keyboard:[...resourceButton,...buttons]});
+    }
+   }catch{/* An invalid or removed welcome action must not block the requested content. */}
    if(config.repeatBehavior!=="resend"){
     const revision=await claimContentRevision(db,row,claimed,chatId,content,resource);
     if(!revision.claimed){
@@ -228,13 +239,13 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
      await finish(db,row,claimed,"handled");
      const previous=Number(revision.previous?.telegram_message_id);
      if(revision.previous?.status==="sent"&&Number.isSafeInteger(previous)&&previous>0)
-      await call(deps.token,"sendMessage",{chat_id:chatId,text:"Already sent — tap the quoted message above to view it.",disable_notification:true,reply_parameters:{message_id:previous,allow_sending_without_reply:false}});
+      await call(deps.token,"sendMessage",{chat_id:chatId,text:"Already sent — tap the quoted message above to view it.",disable_notification:true,reply_parameters:{message_id:previous,allow_sending_without_reply:false},...(follow?{reply_markup:follow}:{})});
      return true;
     }
    }
    await sendMenuPrompt();
    const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
-   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
+   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},follow??growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
    payload=growthTelegramPayload(chatId,{kind:"text",text:"Use the link below to open the team’s Telegram conversation."},{inline_keyboard:[[{text:row.label,url}]]});
