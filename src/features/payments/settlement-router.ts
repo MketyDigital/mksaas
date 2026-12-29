@@ -10,6 +10,7 @@ import {
 import { createDrizzleBillingRepository } from '@/features/billing/server/drizzle-repository';
 import { applyVerifiedSettlement } from '@/features/billing/server/settlement-service';
 import { enterpriseOrderRepository } from '@/features/enterprise-checkout/server/repository';
+import { allocateVerifiedContractPayment } from '@/features/product-contracts/server/payment';
 import { grantCurrentPeriodAllowance } from '@/features/usage-credits/server/period-grants';
 import { db } from '@/shared/db';
 
@@ -115,7 +116,11 @@ async function applySaasSettlement(input: {
   const repository = createDrizzleBillingRepository(db);
   const result = await applyVerifiedSettlement(repository, settlement, input.occurredAt);
   await markBillingCheckoutCompleted(input.checkoutId, input.occurredAt);
-  await grantCurrentPeriodAllowance(context.tenantId);
+  if (context.purpose === 'product_contract_funding') {
+    await allocateVerifiedContractPayment(db, input.checkoutId, result.settlementId, input.occurredAt);
+  } else {
+    await grantCurrentPeriodAllowance(context.tenantId);
+  }
   return { settled: true, status: result.status };
 }
 

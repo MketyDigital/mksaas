@@ -81,9 +81,9 @@ export async function consumeLoginTransaction(state: string, database: Database 
   return transaction ?? null;
 }
 
-export async function createSession(userId: string, expiresAt: Date, database: Database = db) {
+export async function createSession(userId: string, expiresAt: Date, database: Database = db, scope?: 'studio') {
   const token = generateOpaqueToken();
-  const tokenHash = await hashToken(token);
+  const tokenHash = await hashToken(scope ? `studio:${token}` : token);
   const [session] = await database
     .insert(authSessions)
     .values({ userId, tokenHash, expiresAt })
@@ -92,8 +92,8 @@ export async function createSession(userId: string, expiresAt: Date, database: D
   return { token, expiresAt: session.expiresAt };
 }
 
-export async function getSessionByToken(token: string, database: Database = db): Promise<MketySession | null> {
-  const tokenHash = await hashToken(token);
+export async function getSessionByToken(token: string, database: Database = db, scope?: 'studio'): Promise<MketySession | null> {
+  const tokenHash = await hashToken(scope ? `studio:${token}` : token);
   const now = new Date();
   const session = await database.query.authSessions.findFirst({
     where: and(eq(authSessions.tokenHash, tokenHash), isNull(authSessions.revokedAt), gt(authSessions.expiresAt, now)),

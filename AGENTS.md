@@ -4114,3 +4114,14 @@ This is the newest operational authority and supersedes older dated deployment s
 - `mkety.app` zone audit #2 found existing Assist, Media/customer, and Pages siblings, no apex record, and no general wildcard Worker Route. Do not add a broad wildcard or alter those siblings. The router Worker is absent, dispatch namespace read returned HTTP 403, and the platform lookup-secret binding is missing; domain routing is not live.
 - Assist production remains separate. Do not edit or deploy Assist as part of the above work.
 - Treat the lower dated continuation sections as historical evidence unless reverified against fresh main and production workflow results.
+
+# 2026-12-16 Shared Systems Product Authority
+
+- The [ordered runbook](docs/superpowers/specs/2026-12-15-shared-systems-implementation-runbook.md) governs the AI Workspace, Studio, and future Factsport TV implementation. Phase 0 records offline build readiness. Live integration belongs to P6.00 and independent release approval belongs to P7.
+- AI Workspace owns general chat, research, file and GitHub tools, and application building. Enterprise AI owns Agent Builder and managed customer agents. Preserve existing project-scoped agent definitions, IDs, versions, runs, knowledge links and authorization during the transition. Migration 0050 records ownership. Legacy routes and actions remain compatibility entry points until a replacement access path is accepted.
+- Studio is an independent contract-based product. New commercial identities are scoped by tenant, product and engagement. Reuse existing billing plan/version and settlement infrastructure. Preserve existing Enterprise AI plan keys and subscriptions. Product engagement records do not grant entitlement or settle payment.
+- Factsport TV integration starts in MKSaaS with shared Studio APIs and storage. Factsport owns its sports data, editorial workflow and publication. Separate authorization governs any Factsport repo work.
+
+# 2026-12-17 Owner-approved cost monitoring override
+
+For new shared Workspace/Studio/Factsport capabilities, monitor and reconcile provider cost without a mandatory global spending stop or environment-configured monetary ceiling. Keep scoped customer funding, approved pricing, existing contract cost protection, durable per-operation holds, resource capacity and security controls. Ops alert thresholds and deliberate scoped emergency pause policies belong in audited database-backed Admin/Ops controls. This supersedes earlier mandatory shared account budget language; bounded authorized live smoke approvals and existing unrelated product policies remain intact. See [binding commercial policy](docs/superpowers/specs/2026-12-17-commercial-metering-and-visibility-policy.md).

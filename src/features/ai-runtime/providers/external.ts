@@ -1,5 +1,10 @@
 import { assertPublicHttpsUrl } from '@/shared/security/outbound-url';
-import { extractGeminiText, extractOpenAIChatText, extractOpenAIResponseText, readCentralProviderJson } from './external-http';
+import {
+  extractGeminiText,
+  extractOpenAIChatText,
+  extractOpenAIResponseText,
+  readCentralProviderJson,
+} from './external-http';
 import type { CentralAiProviderAdapter, CentralAiProviderId } from './external-types';
 
 export type CentralAiProviderCredentials =
@@ -92,9 +97,17 @@ function extractBedrockText(payload: Record<string, unknown>) {
 
 export function createCentralExternalProvider(credentials: CentralAiProviderCredentials): CentralAiProviderAdapter {
   switch (credentials.provider) {
-    case 'openai':
+    case 'openai': {
       return {
         id: 'openai',
+        async *streamStep(request) {
+          const [{ createOpenAI }, { streamCentralSdkStep }] = await Promise.all([
+            import('@ai-sdk/openai'),
+            import('./sdk-stream'),
+          ]);
+          const sdk = createOpenAI({ apiKey: credentials.apiKey });
+          yield* streamCentralSdkStep(sdk.responses(request.model), request, sdk.tools.webSearch());
+        },
         async generate(request) {
           const response = await fetch('https://api.openai.com/v1/responses', {
             method: 'POST',
@@ -112,23 +125,35 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
           return {
             text: extractOpenAIResponseText(payload),
             providerRequestId: response.headers.get('x-request-id') ?? undefined,
-            usage: typeof payload.usage === 'object' && payload.usage
-              ? {
-                  inputTokens: Number((payload.usage as { input_tokens?: unknown }).input_tokens) || undefined,
-                  outputTokens: Number((payload.usage as { output_tokens?: unknown }).output_tokens) || undefined,
-                  totalTokens: Number((payload.usage as { total_tokens?: unknown }).total_tokens) || undefined,
-                }
-              : undefined,
+            usage:
+              typeof payload.usage === 'object' && payload.usage
+                ? {
+                    inputTokens: Number((payload.usage as { input_tokens?: unknown }).input_tokens) || undefined,
+                    outputTokens: Number((payload.usage as { output_tokens?: unknown }).output_tokens) || undefined,
+                    totalTokens: Number((payload.usage as { total_tokens?: unknown }).total_tokens) || undefined,
+                  }
+                : undefined,
           };
         },
       };
+    }
     case 'azure-openai': {
       const base = assertPublicHttpsUrl(credentials.endpoint, {
         label: 'Azure OpenAI endpoint',
         allowedSuffixes: ['.openai.azure.com', '.services.ai.azure.com'],
-      }).toString().replace(/\/+$/, '');
+      })
+        .toString()
+        .replace(/\/+$/, '');
       return {
         id: 'azure-openai',
+        async *streamStep(request) {
+          const [{ createAzure }, { streamCentralSdkStep }] = await Promise.all([
+            import('@ai-sdk/azure'),
+            import('./sdk-stream'),
+          ]);
+          const sdk = createAzure({ apiKey: credentials.apiKey, baseURL: `${base}/openai/v1` });
+          yield* streamCentralSdkStep(sdk.responses(credentials.deployment), request, sdk.tools.webSearch());
+        },
         async generate(request) {
           const response = await fetch(`${base}/openai/v1/responses`, {
             method: 'POST',
@@ -142,7 +167,10 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
             signal: request.signal,
           });
           const payload = await readCentralProviderJson(response);
-          return { text: extractOpenAIResponseText(payload), providerRequestId: response.headers.get('x-ms-request-id') ?? undefined };
+          return {
+            text: extractOpenAIResponseText(payload),
+            providerRequestId: response.headers.get('x-ms-request-id') ?? undefined,
+          };
         },
       };
     }
@@ -159,7 +187,10 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
                 systemInstruction: { parts: [{ text: request.system }] },
                 contents: request.messages
                   .filter((message) => message.role !== 'system')
-                  .map((message) => ({ role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text: message.content }] })),
+                  .map((message) => ({
+                    role: message.role === 'assistant' ? 'model' : 'user',
+                    parts: [{ text: message.content }],
+                  })),
                 generationConfig: {
                   maxOutputTokens: request.maxOutputTokens ?? 900,
                   ...(typeof request.temperature === 'number' ? { temperature: request.temperature } : {}),
@@ -169,14 +200,18 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
             },
           );
           const payload = await readCentralProviderJson(response);
-          const usage = payload.usageMetadata as { promptTokenCount?: unknown; candidatesTokenCount?: unknown; totalTokenCount?: unknown } | undefined;
+          const usage = payload.usageMetadata as
+            | { promptTokenCount?: unknown; candidatesTokenCount?: unknown; totalTokenCount?: unknown }
+            | undefined;
           return {
             text: extractGeminiText(payload),
-            usage: usage ? {
-              inputTokens: Number(usage.promptTokenCount) || undefined,
-              outputTokens: Number(usage.candidatesTokenCount) || undefined,
-              totalTokens: Number(usage.totalTokenCount) || undefined,
-            } : undefined,
+            usage: usage
+              ? {
+                  inputTokens: Number(usage.promptTokenCount) || undefined,
+                  outputTokens: Number(usage.candidatesTokenCount) || undefined,
+                  totalTokens: Number(usage.totalTokenCount) || undefined,
+                }
+              : undefined,
           };
         },
       };
@@ -184,7 +219,10 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
       return {
         id: 'vertex',
         async generate(request) {
-          const host = credentials.location === 'global' ? 'aiplatform.googleapis.com' : `${credentials.location}-aiplatform.googleapis.com`;
+          const host =
+            credentials.location === 'global'
+              ? 'aiplatform.googleapis.com'
+              : `${credentials.location}-aiplatform.googleapis.com`;
           const url = `https://${host}/v1/projects/${encodeURIComponent(credentials.projectId)}/locations/${encodeURIComponent(credentials.location)}/publishers/google/models/${encodeURIComponent(request.model)}:generateContent`;
           const response = await fetch(url, {
             method: 'POST',
@@ -193,13 +231,19 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
               systemInstruction: { parts: [{ text: request.system }] },
               contents: request.messages
                 .filter((message) => message.role !== 'system')
-                .map((message) => ({ role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text: message.content }] })),
+                .map((message) => ({
+                  role: message.role === 'assistant' ? 'model' : 'user',
+                  parts: [{ text: message.content }],
+                })),
               generationConfig: { maxOutputTokens: request.maxOutputTokens ?? 900 },
             }),
             signal: request.signal,
           });
           const payload = await readCentralProviderJson(response);
-          return { text: extractGeminiText(payload), providerRequestId: response.headers.get('x-request-id') ?? undefined };
+          return {
+            text: extractGeminiText(payload),
+            providerRequestId: response.headers.get('x-request-id') ?? undefined,
+          };
         },
       };
     case 'cloudflare-ai':
@@ -220,18 +264,21 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
           );
           const payload = await readCentralProviderJson(response);
           const result = payload.result;
-          const text = typeof result === 'string'
-            ? result.trim()
-            : result && typeof result === 'object' && typeof (result as { response?: unknown }).response === 'string'
-              ? String((result as { response: string }).response).trim()
-              : '';
+          const text =
+            typeof result === 'string'
+              ? result.trim()
+              : result && typeof result === 'object' && typeof (result as { response?: unknown }).response === 'string'
+                ? String((result as { response: string }).response).trim()
+                : '';
           return { text };
         },
       };
     case 'openai-compatible': {
       const base = assertPublicHttpsUrl(credentials.endpoint, {
         label: 'OpenAI-compatible endpoint',
-      }).toString().replace(/\/+$/, '');
+      })
+        .toString()
+        .replace(/\/+$/, '');
       return {
         id: 'openai-compatible',
         async generate(request) {
@@ -250,15 +297,19 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
             signal: request.signal,
           });
           const payload = await readCentralProviderJson(response);
-          const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown } | undefined;
+          const usage = payload.usage as
+            | { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown }
+            | undefined;
           return {
             text: extractOpenAIChatText(payload),
             providerRequestId: response.headers.get('x-request-id') ?? undefined,
-            usage: usage ? {
-              inputTokens: Number(usage.prompt_tokens) || undefined,
-              outputTokens: Number(usage.completion_tokens) || undefined,
-              totalTokens: Number(usage.total_tokens) || undefined,
-            } : undefined,
+            usage: usage
+              ? {
+                  inputTokens: Number(usage.prompt_tokens) || undefined,
+                  outputTokens: Number(usage.completion_tokens) || undefined,
+                  totalTokens: Number(usage.total_tokens) || undefined,
+                }
+              : undefined,
           };
         },
       };
@@ -273,7 +324,10 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
             system: [{ text: request.system }],
             messages: request.messages
               .filter((message) => message.role !== 'system')
-              .map((message) => ({ role: message.role === 'assistant' ? 'assistant' : 'user', content: [{ text: message.content }] })),
+              .map((message) => ({
+                role: message.role === 'assistant' ? 'assistant' : 'user',
+                content: [{ text: message.content }],
+              })),
             inferenceConfig: { maxTokens: request.maxOutputTokens ?? 900 },
           });
           const headers = await buildBedrockHeaders({
@@ -285,16 +339,25 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
             secretAccessKey: credentials.secretAccessKey,
             sessionToken: credentials.sessionToken,
           });
-          const response = await fetch(`https://${host}${path}`, { method: 'POST', headers, body, signal: request.signal });
+          const response = await fetch(`https://${host}${path}`, {
+            method: 'POST',
+            headers,
+            body,
+            signal: request.signal,
+          });
           const payload = await readCentralProviderJson(response);
-          const usage = payload.usage as { inputTokens?: unknown; outputTokens?: unknown; totalTokens?: unknown } | undefined;
+          const usage = payload.usage as
+            | { inputTokens?: unknown; outputTokens?: unknown; totalTokens?: unknown }
+            | undefined;
           return {
             text: extractBedrockText(payload),
-            usage: usage ? {
-              inputTokens: Number(usage.inputTokens) || undefined,
-              outputTokens: Number(usage.outputTokens) || undefined,
-              totalTokens: Number(usage.totalTokens) || undefined,
-            } : undefined,
+            usage: usage
+              ? {
+                  inputTokens: Number(usage.inputTokens) || undefined,
+                  outputTokens: Number(usage.outputTokens) || undefined,
+                  totalTokens: Number(usage.totalTokens) || undefined,
+                }
+              : undefined,
           };
         },
       };
@@ -302,5 +365,7 @@ export function createCentralExternalProvider(credentials: CentralAiProviderCred
 }
 
 export function isCentralAiProviderId(value: string): value is CentralAiProviderId {
-  return ['openai', 'azure-openai', 'gemini', 'vertex', 'cloudflare-ai', 'bedrock', 'openai-compatible'].includes(value);
+  return ['openai', 'azure-openai', 'gemini', 'vertex', 'cloudflare-ai', 'bedrock', 'openai-compatible'].includes(
+    value,
+  );
 }

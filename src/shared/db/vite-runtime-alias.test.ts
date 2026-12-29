@@ -182,6 +182,50 @@ describe('Cloudflare Worker database build wiring', () => {
     );
   });
 
+  it('resolves shared Worker bindings to real bindings in the Worker build', async () => {
+    const script = `
+      import { resolveConfig } from 'vite';
+      (async () => {
+        const config = await resolveConfig(
+          { configFile: ${JSON.stringify(VITE_CONFIG_PATH)}, logLevel: 'silent' },
+          'build',
+        );
+        const plugin = config.plugins.find(
+          (candidate) => candidate.name === 'mkety-runtime-connection-alias-precedence',
+        );
+        const handler = plugin?.resolveId;
+        const hook = typeof handler === 'function' ? handler : handler?.handler;
+        const resolved = await hook.call({}, '@/shared/runtime/worker-bindings', undefined, {});
+        process.stdout.write(typeof resolved === 'string' ? resolved : resolved?.id ?? '');
+      })().catch((error) => {
+        console.error(error);
+        process.exit(1);
+      });
+    `;
+    const { stdout } = await execFileAsync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: process.cwd(),
+      env: process.env,
+      maxBuffer: 1024 * 1024,
+    });
+    expect(stdout.trim()).toContain('worker-bindings.cloudflare.ts');
+  });
+
+  it('leaves the native Next database resolver unaliased', async () => {
+    const script = `
+      import { pathToFileURL } from 'node:url';
+      const { default: config } = await import(pathToFileURL(${JSON.stringify(NEXT_CONFIG_PATH)}).href);
+      const initial = { context: process.cwd(), resolve: { alias: {} } };
+      const resolved = config.webpack(initial, { dev: false, isServer: true, nextRuntime: 'nodejs' });
+      process.stdout.write(String(resolved?.resolve?.alias?.["@/shared/db/runtime-connection"] ?? ''));
+    `;
+    const { stdout } = await execFileAsync('node', ['--input-type=module', '--eval', script], {
+      cwd: process.cwd(),
+      env: { ...process.env, MKETY_BUILD_TARGET: 'node' },
+      maxBuffer: 1024 * 1024,
+    });
+    expect(stdout.trim()).toBe('');
+  });
+
   it('routes Worker database gateways directly through the Cloudflare adapter', async () => {
     const [dbIndex, cloudflareDatabase, requestDatabase, publicAIRequestDatabase, nodeDatabase] =
       await Promise.all([

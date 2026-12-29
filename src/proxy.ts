@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 
 import { resolveEnterpriseAiHostname } from '@/features/ai-runtime/server/enterprise-hostnames';
+import { studioDeploymentAllowsRequest } from '@/features/product-contracts/server/studio-deployment-boundary';
 import { getCanonicalMketyPublicUrl } from '@/features/platform-content/public-host-routing';
 import { db } from '@/shared/db/cloudflare';
 import { customDomains, tenants } from '@/shared/db/schema';
@@ -89,6 +90,27 @@ export default async function proxy(request: Request & { nextUrl?: URL }) {
   const nextUrl = request.nextUrl ?? new URL(request.url);
   const { pathname, hostname } = nextUrl;
   const requestUrl = new URL(request.url);
+  if (!studioDeploymentAllowsRequest(requestUrl, process.env.MKETY_DEPLOYMENT_ROLE)) {
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (process.env.MKETY_DEPLOYMENT_ROLE === 'studio' && pathname !== '/api/health' &&
+      (process.env.MKETY_STUDIO_PORTAL_ENABLED !== 'true' || process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true')) {
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+  // Studio is a separate host/session boundary. Do not route it through
+  // the normal app or Enterprise customer-host resolver.
+  if (hostname.toLowerCase() === 'studio.mkety.com' && process.env.MKETY_STUDIO_PORTAL_ENABLED === 'true') {
+    if (requestUrl.origin !== 'https://studio.mkety.com' || process.env.MKETY_STUDIO_AUTH_ENABLED !== 'true') {
+      return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (pathname.startsWith('/api/studio/') || pathname === '/studio') return NextResponse.next();
+    if (pathname === '/') {
+      const url = new URL(request.url);
+      url.pathname = '/studio';
+      return NextResponse.rewrite(url);
+    }
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
   const legacyResponse = legacyPublicResponse(requestUrl);
   if (legacyResponse) return legacyResponse;
 

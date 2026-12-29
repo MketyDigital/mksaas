@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:workers';
+import { env } from '@/shared/runtime/worker-bindings';
 
 import { type WorkersAiBinding, WorkersAiProviderAdapter } from './workers-ai';
 

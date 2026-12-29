@@ -13,7 +13,7 @@ import { auth } from '@/shared/lib/auth';
  * Extract tenant slug from returnUrl path (e.g., /t/demo/admin/... -> demo)
  */
 function extractTenantFromReturnUrl(returnUrl: string): string | null {
-  const match = returnUrl.match(/^\/t\/([^/]+)/);
+  const match = returnUrl.match(/^\/(?:t|app)\/([^/]+)/);
   return match ? match[1] : null;
 }
 

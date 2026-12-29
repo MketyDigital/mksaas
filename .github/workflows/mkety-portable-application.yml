@@ -1,0 +1,101 @@
+name: Mkety Portable Application
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      arm64:
+        description: 'Run native ARM64 portable application acceptance (no cloud resources)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mkety-portable-application-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  node-oci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native OCI image without production secrets
+        run: docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:smoke .
+      - uses: actions/checkout@v4
+        with:
+          ref: 97bbbf27cafaf3482efbc64f18d435a43067b8b0
+          path: rollback-baseline
+          persist-credentials: false
+      - name: Build previous portable revision
+        run: docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:previous rollback-baseline
+      - name: Verify disposable application and database
+        run: sh ops/portable-app/smoke.sh mkety-portable-app:smoke mkety-portable-app:previous
+      - name: Record local image identity
+        run: docker image inspect mkety-portable-app:smoke --format '{{.Id}} {{.Config.User}}'
+  isolated-shared-job-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build and load disabled independent worker
+        run: |
+          node scripts/build-shared-job-functions.mjs
+          MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false node dist/shared-job-functions/index.js
+          test -f dist/shared-job-functions/host.json
+          test -f dist/shared-job-functions/package.json
+      - name: Record package digest
+        run: sha256sum dist/shared-job-functions/index.js dist/shared-job-functions/host.json dist/shared-job-functions/package.json
+  isolated-workspace-pdf-parser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node ops/workspace-pdf/extract.test.mjs
+      - name: Build isolated PDF image without production secrets
+        run: docker build -f ops/workspace-pdf/Dockerfile -t mkety-workspace-pdf:smoke .
+  isolated-studio-ltx-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run CPU-only runner contract fixtures (no model dependencies or weights)
+        run: |
+          cd ops/studio-ltx
+          python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py test_independent_evidence.py test_content_preflight.py test_visual_assessment.py
+          cd ../p6
+          PYTHONPATH=../studio-ltx python3 -m unittest -v test_collect_aca_execution.py test_supplier_cost_report.py test_reconcile_exact_gpu_meter.py
+          sh -n ../studio-ltx/build.sh
+
+  node-oci-arm64:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64 }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify native ARM64 application
+        run: |
+          docker build -f ops/portable-app/Dockerfile -t mkety-portable-app:arm64 .
+          test "$(docker image inspect mkety-portable-app:arm64 --format '{{.Architecture}}')" = arm64
+          sh ops/portable-app/smoke.sh mkety-portable-app:arm64

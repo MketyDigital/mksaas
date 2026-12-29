@@ -61,14 +61,18 @@ export type AdmitAiCommercialRequestInput = {
   now?: Date;
 };
 
+type ExistingCommercialAdmission = Pick<AiCommercialAdmission, 'tenantId' | 'idempotencyKey'> & {
+  creditReservation: Pick<AiCommercialAdmission['creditReservation'], 'id'>;
+};
+
 export type ReleaseAiCommercialRequestInput = {
-  admission: AiCommercialAdmission;
+  admission: ExistingCommercialAdmission;
   reason: string;
   releasedAt?: Date;
 };
 
 export type SettleAiCommercialRequestInput = {
-  admission: AiCommercialAdmission;
+  admission: ExistingCommercialAdmission;
   actualCredits: bigint;
   settledAt?: Date;
 };

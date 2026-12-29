@@ -2,6 +2,7 @@ import { and, eq, isNull, lte, or } from 'drizzle-orm';
 
 import type { Database } from '@/shared/db';
 import {
+  billingCheckouts,
   billingLedgerEntries,
   billingPeriods,
   billingSettlements,
@@ -129,6 +130,12 @@ function createSettlementTransaction(tx: DrizzleBillingTransaction): BillingSett
     },
 
     async advanceSubscriptionThroughPeriod(input, context) {
+      const productCheckout = await tx.query.billingCheckouts.findFirst({
+        columns: { id: true },
+        where: and(eq(billingCheckouts.billingPeriodId, context.billingPeriodId),
+          eq(billingCheckouts.purpose, 'product_contract_funding')),
+      });
+      if (productCheckout) return;
       await tx
         .update(billingSubscriptions)
         .set({

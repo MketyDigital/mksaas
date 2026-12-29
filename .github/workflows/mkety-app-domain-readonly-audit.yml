@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          node <<'NODE' | tee -a "$GITHUB_STEP_SUMMARY"
           const api='https://api.cloudflare.com/client/v4';
           const headers={Authorization:`Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,'Content-Type':'application/json'};
           async function get(path, optional=false) {

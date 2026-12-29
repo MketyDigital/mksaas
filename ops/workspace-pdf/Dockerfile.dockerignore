@@ -1,0 +1,9 @@
+**
+!package.json
+!pnpm-lock.yaml
+!ops/
+!ops/vendor/
+!ops/vendor/braces/**
+!ops/workspace-pdf/
+!ops/workspace-pdf/extract.mjs
+!ops/workspace-pdf/server.mjs

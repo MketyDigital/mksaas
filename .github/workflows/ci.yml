@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      sandbox_offline_probe:
+        description: 'Also verify a local guest image and pinned sandbox SDK candidate (no Azure calls)'
+        type: boolean
+        default: true
   pull_request:
     branches:
       - main
@@ -21,7 +26,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -39,11 +44,55 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify migration metadata
+        run: |
+          pnpm db:check:migrations
+          pnpm exec drizzle-kit check
+
       - name: Run braces nesting-depth regression
         run: pnpm test:braces-depth
 
       - name: Run tests
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
         run: pnpm test
+
+      - name: Verify LTX launcher, runner, controller and reviewer contracts offline
+        working-directory: ops/studio-ltx
+        run: python3 -m unittest -v test_runner.py test_launcher.py test_reviewer.py test_aca_controller.py test_independent_evidence.py test_content_preflight.py
+
+      - name: Verify permanent provisioning inventory syntax and supplier cost reporting
+        run: |
+          bash -n ops/p6/azure-inventory.sh
+          cd ops/p6
+          python3 -m unittest -v test_supplier_cost_report.py test_collect_aca_execution.py
+
+      - name: Run Studio CPU media fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          node --import tsx scripts/studio-cpu-smoke.ts
+
+      - name: Verify isolated Workspace preview and guest runner
+        run: |
+          pnpm exec tsx scripts/smoke-workspace-preview.mjs
+          pnpm exec tsx scripts/smoke-workspace-allocation.ts
+          node scripts/build-workspace-sandbox-runner.mjs
+          pnpm exec tsx scripts/smoke-workspace-guest.ts
+
+      - name: Build and load isolated Azure shared-job Functions
+        run: |
+          node scripts/build-shared-job-functions.mjs
+          MKETY_SHARED_JOB_FUNCTIONS_ENABLED=false node dist/shared-job-functions/index.js
+
+      - name: Build dedicated disabled Workspace preview host
+        run: |
+          node scripts/build-workspace-preview-host.mjs
+          MKETY_WORKSPACE_PREVIEW_HOST_ENABLED=false PORT=18080 node dist/workspace-preview/index.cjs &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/healthz | grep -F '"enabled":false'
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/)" = 404
 
   type-check:
     name: Type-check
@@ -149,7 +198,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/mkety_enterprise_test
           PGPASSWORD: postgres
-        run: pnpm test --runTestsByPath src/features/ai-runtime/server/enterprise-commercial-postgres.test.ts src/features/platform-content/server/editorial-drafts-concurrency.test.ts
+        run: pnpm test --runTestsByPath src/features/ai-runtime/server/enterprise-commercial-postgres.test.ts src/features/platform-content/server/editorial-drafts-concurrency.test.ts src/features/product-contracts/server/service.test.ts src/features/ai-runtime/server/workspace-capability-admission.test.ts src/shared/infrastructure/shared-runtime-controls.test.ts src/shared/infrastructure/shared-runtime-alert-reviews.test.ts src/shared/infrastructure/shared-job-telemetry.test.ts src/shared/infrastructure/shared-capability-cost-overview.test.ts src/features/projects/server/workspace-conversation-store.test.ts src/features/product-contracts/server/studio-portal.test.ts src/features/product-contracts/server/studio-upload-admission.test.ts src/features/product-contracts/server/studio-briefs.test.ts src/features/projects/server/workspace-github-publish.test.ts src/features/projects/server/workspace-research-quota.test.ts src/features/ai-runtime/server/studio-video-recovery.test.ts src/features/ai-runtime/server/studio-video-approvals.test.ts src/features/projects/server/workspace-research-library.test.ts src/features/ai-runtime/server/studio-video-requests.test.ts src/features/projects/server/workspace-original-files.test.ts src/features/ai-runtime/server/studio-video-registration.test.ts
       - name: Build audited operations images
         run: |
           docker build -f ops/pgbouncer-v2/Dockerfile -t mkety-pgbouncer-test .
@@ -190,3 +239,126 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify isolated component preview
         run: pnpm build-storybook --test
+
+  workspace-guest-image:
+    name: Workspace guest image (offline)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sandbox_offline_probe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Bundle guest runner and resolve immutable test base
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-workspace-sandbox-runner.mjs
+          docker pull node:22-bookworm-slim
+          base="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-bookworm-slim)"
+          [[ "$base" =~ ^(docker.io/library/)?node@sha256:[a-f0-9]{64}$ ]]
+          printf 'Local candidate base: %s\n' "$base"
+          docker build --network none --build-arg "BASE_IMAGE=$base" -t mkety-workspace-guest-ci workers/workspace-sandbox-image
+          docker image inspect --format 'Local image ID: {{.Id}}; user: {{.Config.User}}' mkety-workspace-guest-ci
+      - name: Run synthetic restore build test and HTTP entry inside the guest image
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$(mktemp)"
+          trap 'rm -f "$zip"' EXIT
+          pnpm exec tsx scripts/fixture-workspace-guest-image.ts "$zip"
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 64 mkety-workspace-guest-ci /bin/sh -ec '
+            test "$(id -u)" -ne 0
+            test ! -w /opt/mkety-sandbox/runner.mjs
+            umask 077
+            cat > /workspace/source.zip
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs restore
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs build
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs test
+            /usr/local/bin/node /opt/mkety-sandbox/runner.mjs run
+            cmp /workspace/source/index.html /workspace/build/index.html
+            if /usr/local/bin/node /opt/mkety-sandbox/runner.mjs restore; then
+              echo "Unexpected repeat restore" >&2
+              exit 1
+            fi
+          ' < "$zip"
+
+  workspace-sdk-candidate:
+    name: Workspace pinned sandbox SDK (offline)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sandbox_offline_probe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Confirm frozen baseline
+        run: pnpm install --frozen-lockfile
+      - name: Verify pinned SDK manifest and installed lockfile without invoking the SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mkety-sandbox-sdk-evidence
+          git rev-parse HEAD > /tmp/mkety-sandbox-sdk-evidence/base-sha.txt
+          npm view @azure/containerapps-sandbox@2.0.0-beta.2 version dist.integrity engines license --json > /tmp/mkety-sandbox-sdk-evidence/package-metadata.json
+          node -e 'if (require("./package.json").dependencies["@azure/containerapps-sandbox"] !== "2.0.0-beta.2") process.exit(1)'
+          git diff --exit-code -- package.json pnpm-lock.yaml
+          cp package.json pnpm-lock.yaml /tmp/mkety-sandbox-sdk-evidence/
+      - name: Preserve exact installed SDK declarations for review
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=/tmp/mkety-sandbox-sdk-evidence
+          mkdir -p "$evidence/declarations"
+          cd "$(realpath node_modules/@azure/containerapps-sandbox)"
+          cp package.json "$evidence/sdk-package.json"
+          find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -exec cp --parents {} "$evidence/declarations/" \;
+          test -n "$(find "$evidence/declarations" -type f -print -quit)"
+      - name: Check installed SDK declarations against the transport boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -f src/shared/sandbox/sdk-candidate-probe.ts' EXIT
+          cat > src/shared/sandbox/sdk-candidate-probe.ts <<'TS'
+          import type { SandboxGroupClient } from '@azure/containerapps-sandbox';
+          import type { AzureSandboxSdkClient } from './azure-sandbox-sdk-transport';
+
+          // Real package declarations, no casts, no instantiation, no Azure credentials.
+          // Check every member independently so a create mismatch cannot hide
+          // errors in write/exec/tunnel/delete declarations.
+          export function verifySdkShape(client: SandboxGroupClient): AzureSandboxSdkClient {
+            const create: AzureSandboxSdkClient['sandboxes']['create'] = client.sandboxes.create;
+            const get: AzureSandboxSdkClient['sandboxes']['get'] = client.sandboxes.get;
+            const writeFile: AzureSandboxSdkClient['sandboxes']['writeFile'] = client.sandboxes.writeFile;
+            const startExecSession: AzureSandboxSdkClient['sandboxes']['startExecSession'] = client.sandboxes.startExecSession;
+            const startPortForward: AzureSandboxSdkClient['sandboxes']['startPortForward'] = client.sandboxes.startPortForward;
+            const remove: AzureSandboxSdkClient['sandboxes']['delete'] = client.sandboxes.delete;
+            return { sandboxes: { create, get, writeFile, startExecSession, startPortForward, delete: remove } };
+          }
+          TS
+          pnpm type-check --pretty false --noErrorTruncation 2>&1 | tee /tmp/mkety-sandbox-sdk-evidence/type-check.txt
+      - name: Audit candidate dependency graph
+        if: ${{ always() && hashFiles('pnpm-lock.yaml') != '' }}
+        run: pnpm audit --audit-level low
+      - name: Upload reviewable candidate evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-sandbox-sdk-candidate-${{ github.sha }}
+          path: /tmp/mkety-sandbox-sdk-evidence/
+          if-no-files-found: error
+          retention-days: 7

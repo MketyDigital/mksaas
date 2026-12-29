@@ -1,0 +1,3 @@
+ALTER TABLE "saas_template"."studio_large_upload_sessions" ADD COLUMN "terminal_release" jsonb;
+--> statement-breakpoint
+ALTER TABLE "saas_template"."studio_large_upload_sessions" ADD CONSTRAINT "studio_large_upload_terminal_release_check" CHECK ("saas_template"."studio_large_upload_sessions"."terminal_release" IS NULL OR ("saas_template"."studio_large_upload_sessions"."status" = 'released' AND "saas_template"."studio_large_upload_sessions"."staging_cleaned_at" IS NOT NULL AND "saas_template"."studio_large_upload_sessions"."released_at" IS NOT NULL AND "saas_template"."studio_large_upload_sessions"."promotion_attempts" = 3));

@@ -11,7 +11,7 @@ import * as schema from '@/shared/db/schema';
 // Parent foreign keys are omitted so these focused fixtures need no unrelated
 // identity/project data. Columns, defaults, primary keys and unique indexes use
 // the production table definitions; migration consistency has a separate gate.
-export async function enterprisePostgres() {
+export async function enterprisePostgres(additionalTables: PgTable[] = []) {
   const databaseUrl = process.env.TEST_DATABASE_URL;
   if (databaseUrl) {
     const target = new URL(databaseUrl);
@@ -42,6 +42,7 @@ export async function enterprisePostgres() {
     schema.tenantCreditAccounts,
     schema.creditLedgerEntries,
     schema.usageEvents,
+    ...additionalTables,
   ];
   await client.exec(
     'DROP SCHEMA IF EXISTS saas_template CASCADE; CREATE SCHEMA saas_template; SET search_path = saas_template, public',

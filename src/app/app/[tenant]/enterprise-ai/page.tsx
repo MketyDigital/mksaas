@@ -153,21 +153,36 @@ async function renderEnterpriseAiConsolePage({
         </section>
       ) : null}
 
-      <section className="rounded-3xl border bg-primary/[0.04] p-6 sm:p-8">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
-          <Sparkles className="h-6 w-6" />
+      <section aria-labelledby="enterprise-ai-title" className="grid gap-6 rounded-3xl border border-primary/20 bg-card p-6 sm:p-8 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div>
+          <p className="text-sm font-semibold text-primary">{displayBrand.brandName}</p>
+          <h1 id="enterprise-ai-title" className="mt-2 text-3xl font-bold tracking-tight sm:text-5xl">
+            {displayBrand.productName}
+          </h1>
+          <p className="mt-3 max-w-xl text-base text-muted-foreground">
+            Set up solutions, connect customer channels, and review usage for your business.
+          </p>
+          <div className="mt-5 flex flex-wrap gap-3">
+            <Link href={`/app/${tenantSlug}/enterprise-ai/setup`} className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground">
+              Manage setup
+            </Link>
+            <Link href={`/app/${tenantSlug}/enterprise-ai/runs`} className="rounded-lg border bg-background px-4 py-2 text-sm font-semibold hover:bg-muted">
+              View runs
+            </Link>
+          </div>
         </div>
-        <p className="mt-5 text-sm font-semibold uppercase tracking-[0.18em] text-primary">{displayBrand.productName} for {displayBrand.brandName}</p>
-        <h1 className="mt-2 max-w-4xl text-3xl font-bold tracking-tight sm:text-5xl">What do you want AI to help your business do?</h1>
-        <p className="mt-4 max-w-3xl text-base text-muted-foreground sm:text-lg">
-          Start with the result you want. Model choice, routing, permissions, budgets and technical setup stay behind simple business controls.
-        </p>
-        <div className="mt-6 flex flex-wrap gap-3 text-sm">
-          <span className="rounded-full border bg-background px-4 py-2">Private to your workspace</span>
-          <span className="rounded-full border bg-background px-4 py-2">Prepaid usage protection</span>
-          <span className="rounded-full border bg-background px-4 py-2">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span>
-          <span className="rounded-full border bg-background px-4 py-2">{balance ? `${balance.availableCredits.toString()} credits available` : 'Credits not provisioned'}</span>
-        </div>
+        <dl className="grid gap-3 self-center sm:grid-cols-2 lg:grid-cols-1">
+          <div className="rounded-2xl bg-muted/60 p-4">
+            <dt className="text-sm text-muted-foreground">Projects</dt>
+            <dd className="mt-1 text-2xl font-semibold tabular-nums">{projects.length}</dd>
+          </div>
+          <div className="rounded-2xl bg-primary/5 p-4">
+            <dt className="text-sm text-muted-foreground">Available credits</dt>
+            <dd className="mt-1 text-lg font-semibold tabular-nums">
+              {balance ? balance.availableCredits.toString() : 'Not provisioned'}
+            </dd>
+          </div>
+        </dl>
       </section>
 
       {contractState.contract?.commercialPolicy.fundingMode === 'prepaid_partial' ? (

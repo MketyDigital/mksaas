@@ -13,6 +13,7 @@ jest.mock('@/shared/db/cloudflare', () => ({
   },
 }));
 
+import { hashToken } from '../crypto';
 import {
   consumeLoginTransaction,
   createExternalIdentity,
@@ -95,6 +96,15 @@ describe('Mkety Auth repository', () => {
     mockDb.query.authSessions.findFirst.mockResolvedValue(null);
 
     await expect(getSessionByToken('expired-token')).resolves.toBeNull();
+  });
+
+  it('derives Studio session hashes in a separate namespace', async () => {
+    const expiresAt = new Date('2026-10-01T00:00:00Z');
+    const values = jest.fn().mockReturnValue({ returning: jest.fn().mockResolvedValue([{ id: 'studio', expiresAt }]) });
+    mockDb.insert.mockReturnValue({ values });
+    const { token } = await createSession('user-1', expiresAt, db, 'studio');
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ tokenHash: await hashToken(`studio:${token}`) }));
+    expect(values).not.toHaveBeenCalledWith(expect.objectContaining({ tokenHash: await hashToken(token) }));
   });
 
   it('revokes a session by updating its server-side record', async () => {

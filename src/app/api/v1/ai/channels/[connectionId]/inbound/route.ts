@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { waitUntil } from 'cloudflare:workers';
+import { waitUntil } from '@/shared/runtime/worker-bindings';
 
 import { revealChannelCredentials } from '@/features/ai-runtime/channels/credentials';
 import {

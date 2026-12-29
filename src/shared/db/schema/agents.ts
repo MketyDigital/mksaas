@@ -1,4 +1,5 @@
-import { index, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { check, index, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import { projects } from './projects';
 import { appSchema } from './schema';
@@ -14,6 +15,7 @@ export const agents = appSchema.table(
     projectId: uuid('project_id')
       .notNull()
       .references(() => projects.id, { onDelete: 'cascade' }),
+    ownerProduct: varchar('owner_product', { length: 32 }).notNull().default('enterprise-ai'),
     name: varchar('name', { length: 160 }).notNull(),
     slug: varchar('slug', { length: 100 }).notNull(),
     instructions: text('instructions'),
@@ -25,6 +27,7 @@ export const agents = appSchema.table(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    check('agents_owner_product_check', sql`${table.ownerProduct} = 'enterprise-ai'`),
     uniqueIndex('agents_project_slug_idx').on(table.projectId, table.slug),
     index('agents_tenant_idx').on(table.tenantId),
     index('agents_project_idx').on(table.projectId),

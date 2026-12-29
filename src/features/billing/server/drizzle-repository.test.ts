@@ -42,6 +42,7 @@ function makeDatabase(options?: { duplicate?: boolean }) {
 
   const tx = {
     query: {
+      billingCheckouts: { findFirst: jest.fn().mockResolvedValue(null) },
       billingPeriods: {
         findFirst: jest.fn(async () => {
           calls.push('load-context');

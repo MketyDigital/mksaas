@@ -40,6 +40,12 @@ describe('APP-07 customer candidate invocation boundary', () => {
     for (const workflowPath of [CANDIDATE_WORKFLOW, PRODUCTION_WORKFLOW]) {
       const workflow = await readFile(workflowPath, 'utf8');
       expect(workflow).toContain('put_secret MKETY_DEPLOY_CLOUDFLARE_API_TOKEN "$CLOUDFLARE_API_TOKEN"');
+      expect(workflow).toContain(
+        'put_secret MKETY_DEPLOY_CLOUDFLARE_PAGES_API_TOKEN "${CLOUDFLARE_PAGES_API_TOKEN:-}"',
+      );
+      expect(workflow).toContain(
+        'CLOUDFLARE_PAGES_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN_2 }}',
+      );
       expect(workflow).toContain('put_secret MKETY_DEPLOY_CLOUDFLARE_ACCOUNT_ID "$CLOUDFLARE_ACCOUNT_ID"');
     }
   });
