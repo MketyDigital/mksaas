@@ -20,7 +20,7 @@ async function fixture(){
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,conversation_id TEXT,requested_by TEXT,kind TEXT,evidence_message_ids_json TEXT,status TEXT,decided_by_user_id TEXT,decided_at INTEGER,expires_at INTEGER);
  CREATE TABLE conversations(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,channel TEXT,external_conversation_id TEXT,business_connection_id TEXT);
  CREATE TABLE human_approval_audit(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,approval_id TEXT,actor_user_id TEXT,action TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0075_growth_evidence_purge.sql","0076_growth_delivery_fairness.sql","0077_growth_evidence_retention.sql","0079_growth_configuration_integrity.sql","0081_growth_studio_sync.sql","0091_growth_vip_customer_messages.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0071_growth_bot_first.sql","0072_growth_activation.sql","0073_growth_audience_indexes.sql","0074_growth_schedule_actions.sql","0075_growth_evidence_purge.sql","0076_growth_delivery_fairness.sql","0077_growth_evidence_retention.sql","0079_growth_configuration_integrity.sql","0081_growth_studio_sync.sql","0091_growth_vip_customer_messages.sql","0092_growth_content_action_reuse.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,auto_approve,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222',1,1,1);
@@ -592,7 +592,7 @@ test("opted-in VIP template hides joining action and protects existing members u
  calls.length=0;
  assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+3},"53",deps),true);
  assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose account"));
- assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.reply_markup?.inline_keyboard?.some(r=>r.some(x=>x.text===labels[0]))));
+ assert.ok(!calls.some(([m,b])=>m==="sendMessage"&&b.text==="Choose an option below or send us a message."));
  assert.equal(db.prepare("SELECT vip_membership FROM growth_contacts").get().vip_membership,"not_member");
  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_entitlements").get().n,0);
  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_applications").get().n,0);
@@ -655,4 +655,38 @@ test("portal exposes existing action management and hides fresh template applica
  assert.ok(ui.includes("expectedLabel:a.label"));
  assert.ok(ui.includes("'/label'"));
  assert.ok(ui.includes("data-growth-manage-action"));
+});
+
+test("content action sends once per revision, refers to the confirmed original and supports resend",async()=>{
+ const {db,adapter}=await fixture(),calls=[],at=Math.floor(Date.now()/1000)-10;
+ db.exec("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1); INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('act','c','a','g','info','Info','content','{\"contentId\":\"content\"}',1)");
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at,text:"/start g_info"};
+ const deps={token:"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:42}}}};
+ const run=async id=>assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,String(id),deps),true);
+ await run(51);await run(52);
+ assert.equal(calls.filter(([m,b])=>m==="sendMessage"&&b.text==="Welcome").length,1);
+ assert.equal(calls.find(([m,b])=>b.reply_parameters)?.[1].reply_parameters.message_id,42);
+ db.exec("UPDATE growth_content SET text='Updated' WHERE id='content'");
+ await run(53);assert.ok(calls.some(([m,b])=>m==="sendMessage"&&b.text==="Updated"));
+ db.prepare("UPDATE growth_actions SET config_json=? WHERE id='act'").run(JSON.stringify({contentId:"content",repeatBehavior:"resend",menuPrompt:""}));
+ await run(54);await run(55);
+ assert.equal(calls.filter(([m,b])=>m==="sendMessage"&&b.text==="Updated").length,3);
+ db.close();
+});
+test("direct resource accepts no content but rejects missing or unsafe URL",async()=>{
+ const {db,adapter}=await fixture();db.exec("UPDATE growth_campaigns SET status='paused'");
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const {actionMarkup}=await import("../src/growth/acquisition.ts");
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>null,register:async()=>false};
+ const input={key:"resource",label:"Open group",kind:"content",openResourceDirectly:true,resourceUrl:"https://t.me/example_group",contentId:""};
+ const invoke=body=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/actions",{method:"POST",body:JSON.stringify(body)}),adapter,owner,deps);
+ assert.equal((await invoke({...input,resourceUrl:"http://example.com"})).status,400);
+ assert.equal((await invoke({...input,openResourceDirectly:false,resourceLabel:"Open group"})).status,404);
+ assert.equal((await invoke(input)).status,201);
+ const cfg=JSON.parse(db.prepare("SELECT config_json FROM growth_actions WHERE action_key='resource'").get().config_json);
+ assert.equal(cfg.contentId,undefined);
+ const markup=await actionMarkup(adapter,{customer_id:"c",assistant_id:"a",campaign_id:"g",welcome_mode:"reply",verified_bot_username:"ExampleBot",welcome_action_keys_json:'["resource"]'});
+ assert.equal(markup.inline_keyboard[0][0].url,input.resourceUrl);
+ db.close();
 });
