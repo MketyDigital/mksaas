@@ -218,7 +218,7 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(session.role!=="owner")return json({error:"owner_required"},403);
   if(!["draft","paused","active"].includes(row.status))return json({error:"growth_campaign_not_editable"},409);
   const body=await request.json<any>().catch(()=>null),key=path[5],label=typeof body?.label==="string"?body.label.trim():"";
-  if(!keyPattern.test(key)||!label||label.length>120||label.startsWith("/")||["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(label)||/^(?:stop|unsubscribe|stop promotions|stop follow-ups|stop promotional messages|stop marketing|unsubscribe promotions|unsubscribe marketing)[.!]?$/i.test(label))return json({error:"invalid_growth_action_label"},400);
+  if(!keyPattern.test(key)||!label||label.length>120||label.startsWith("/")||["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(label)||/^(?:stop|unsubscribe|stop (?:promotions|promotional messages|marketing|reminders|follow-?ups)|unsubscribe (?:promotions|marketing|reminders|follow-?ups)|no (?:promotions|follow-?ups))\s*[.!]?$/i.test(label))return json({error:"invalid_growth_action_label"},400);
   if(typeof body?.expectedLabel!=="string")return json({error:"growth_configuration_changed_reload"},409);
   const current=await db.prepare("SELECT label FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key=?").bind(...scope,key).first<{label:string}>();
   if(!current)return json({error:"growth_action_not_found"},404);
