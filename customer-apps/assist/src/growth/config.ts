@@ -371,9 +371,14 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
   if(["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(label))return json({error:"growth_reserved_action_label"},400);
   const config:Record<string,unknown>={};
   if(kind==="content"){
-   if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL").bind(...scope,body.contentId).first())return json({error:"growth_content_not_found"},404);
-   config.contentId=body.contentId;
-   try{const link=normalizeGrowthResourceLink(body.resourceUrl,body.resourceLabel);if(link)config.resourceLink=link;if(body.openResourceDirectly===true){if(!link)throw Error("invalid_growth_resource_link");config.openResourceDirectly=true}}catch{return json({error:"invalid_growth_resource_link"},400)}
+   const direct=body.openResourceDirectly===true;
+   try{const link=normalizeGrowthResourceLink(body.resourceUrl,body.resourceLabel||(direct?label:""));if(link)config.resourceLink=link;if(direct){if(!link)throw Error("invalid_growth_resource_link");config.openResourceDirectly=true}}catch{return json({error:"invalid_growth_resource_link"},400)}
+   if(body.contentId||!direct){
+    if(!validId(body.contentId)||!await db.prepare("SELECT id FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(...scope,body.contentId,row.verified_bot_id??"").first())return json({error:"growth_content_not_found"},404);
+    config.contentId=body.contentId;
+   }
+   if(body.repeatBehavior!=null&&!["reuse","resend"].includes(body.repeatBehavior))return json({error:"invalid_growth_repeat_behavior"},400);
+   if(body.repeatBehavior==="resend")config.repeatBehavior="resend";
   }else if(kind==="menu"){
    const keys=body?.actionKeys,message=str(body?.message,4096);
    if(!message||!Array.isArray(keys)||keys.length<1||keys.length>8||keys.some(k=>typeof k!=="string"||!keyPattern.test(k))||new Set(keys).size!==keys.length||keys.includes(actionKey))return json({error:"invalid_growth_menu"},400);
@@ -390,6 +395,9 @@ export async function handleGrowthCampaignApi(request:Request,db:D1Database,sess
    config.sequenceKey=key;config.sequenceVersion=version;
   }else if(kind==="url"){
    try{config.url=normalizeGrowthAdminUrl(str(body.url,256))}catch{return json({error:"invalid_growth_admin_url"},400)}
+  }
+  if(["content","menu"].includes(kind)){
+   const prompt=str(body.menuPrompt,4096);if(prompt)config.menuPrompt=prompt;
   }
   if(editing){
    // An explicit paused edit changes future handling of the existing action key.

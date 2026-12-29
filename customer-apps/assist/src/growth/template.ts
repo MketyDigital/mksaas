@@ -12,7 +12,7 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
  const body=await request.json<any>().catch(()=>null);
  if(body?.confirmed!==true)return json({error:"growth_confirmation_required"},400);
  const labels=Array.isArray(body.labels)?body.labels.map((x:unknown)=>clean(x,120)):VIP_TEMPLATE_LABELS;
- const question=clean(body.question,4096),welcome=clean(body.welcome,4096),fallback=welcome||clean(row.fallback_text,4096)||"Welcome! Choose an option below or send us a message.";
+ const question=clean(body.question,4096),welcome=clean(body.welcome,4096),fallback=welcome||clean(row.fallback_text,4096)||"Welcome!";
  if(labels.length!==5||labels.some((x:string)=>!x||["Get campaign updates","Join Free Channel + updates","Join Free Channel"].includes(x)||x.startsWith("/"))||new Set(labels).size!==5)return json({error:"growth_template_buttons_must_be_unique_nonempty_and_not_reserved"},400);
  if(!question)return json({error:"growth_template_vip_question_required"},400);
  if(!welcome&&!body.welcomeContentId)return json({error:"growth_template_welcome_content_or_text_required"},400);
@@ -37,7 +37,12 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
  let phase="validation";
  try{
   const infoLink=link(body.infoUrl,body.infoLinkLabel,"educational"),reviewsLink=link(body.reviewsUrl,body.reviewsLinkLabel,"testimonials");
-  const welcomeId=await contentId(body.welcomeContentId,welcome,"welcome"),infoId=await contentId(body.infoContentId,clean(body.infoText,4096)||infoLink?.label,"educational"),reviewsId=await contentId(body.reviewsContentId,clean(body.reviewsText,4096)||reviewsLink?.label,"testimonials");
+  const welcomeId=await contentId(body.welcomeContentId,welcome,"welcome");
+  const resourceAction=async(selected:unknown,text:unknown,resourceLink:ReturnType<typeof normalizeGrowthResourceLink>,field:string)=>{
+   if(!selected&&!clean(text,4096)&&resourceLink)return {resourceLink,openResourceDirectly:true};
+   return {contentId:await contentId(selected,text,field),resourceLink};
+  };
+  const info=await resourceAction(body.infoContentId,body.infoText,infoLink,"educational"),reviews=await resourceAction(body.reviewsContentId,body.reviewsText,reviewsLink,"testimonials");
   const methodIds:string[]=[],onboarding:ReturnType<typeof normalizeGrowthVipOnboarding>[]=[];
   for(const [i,kind] of ["retag","partner_signup"].entries()){
    const raw=body.onboarding?.[i]??{};
@@ -56,7 +61,7 @@ export async function applyVipTemplate(request:Request,db:D1Database,session:{cu
    const id=crypto.randomUUID();methodIds.push(id);
    statements.push(db.prepare("INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE "+guard).bind(id,...scope,m.kind,m.name,m.instructions,m.requirePhoto,m.requireReference,at,...scope));
   }
-  const configs=[{actionKeys:keys.slice(3),message:question},{contentId:infoId,resourceLink:infoLink},{contentId:reviewsId,resourceLink:reviewsLink},{methodId:methodIds[0],...onboarding[0]},{methodId:methodIds[1],...onboarding[1]}];
+  const configs=[{actionKeys:keys.slice(3),message:question},info,reviews,{methodId:methodIds[0],...onboarding[0]},{methodId:methodIds[1],...onboarding[1]}];
   for(const i of [1,2,3,4,0])statements.push(db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE "+guard).bind(crypto.randomUUID(),...scope,keys[i],labels[i],["menu","content","content","vip","vip"][i],JSON.stringify(configs[i]),at,...scope));
   // The unique action-key namespace and paused guard keep this a scoped configuration operation.
   // Compare the existing welcome revision; failing the final assertion rolls the D1 batch back.

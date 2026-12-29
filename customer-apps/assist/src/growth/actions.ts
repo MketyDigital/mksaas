@@ -121,6 +121,21 @@ async function claim(db:D1Database,row:any,contactId:string,updateId:string){
  WHERE ga.customer_id=? AND ga.assistant_id=? AND ga.campaign_id=? AND ga.id=? AND ga.label=? AND ga.kind=? AND ga.config_json=? AND g.verified_bot_id=?`).bind(id,updateId,at,at,contactId,row.customer_id,row.assistant_id,row.campaign_id,row.id,row.label,row.kind,row.config_json,row.verified_bot_id).run();
  return Number(result.meta.changes||0)>0?id:null;
 }
+async function claimContentRevision(db:D1Database,row:any,id:string,chatId:string,content:any,resource:any){
+ const bytes=new TextEncoder().encode(JSON.stringify([row.verified_bot_id,chatId,content.kind,content.text,content.telegram_file_id,content.entities_json,resource??null]));
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+ const claim=await db.prepare("UPDATE OR IGNORE growth_action_events SET content_revision=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
+  .bind(digest,id,row.customer_id,row.assistant_id).run();
+ if(Number(claim.meta.changes||0))return {claimed:true,previous:null};
+ const previous=await db.prepare("SELECT status,telegram_message_id FROM growth_action_events WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND contact_id=? AND action_id=? AND content_revision=? AND status IN ('processing','sent','unknown') LIMIT 1")
+  .bind(row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,row.id,digest).first<any>();
+ return {claimed:false,previous};
+}
+async function finishContent(db:D1Database,row:any,id:string,status:string,messageId:unknown){
+ const message=Number(messageId);
+ await db.prepare("UPDATE growth_action_events SET status=?,telegram_message_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
+  .bind(status,status==="sent"&&Number.isSafeInteger(message)&&message>0?message:null,now(),id,row.customer_id,row.assistant_id).run();
+}
 async function finish(db:D1Database,row:any,id:string,status:string){
  await db.prepare("UPDATE growth_action_events SET status=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing'")
   .bind(status,now(),id,row.customer_id,row.assistant_id).run();
@@ -152,7 +167,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
  const call=deps.call??growthTelegramCall;
  try{
   const templateAction=String(row.action_key).startsWith("tpl")&&isVipTemplateWelcome(row);
-  const membership=templateAction?await growthVipMenuMembership(db,row,userId,deps.token,call):null;
+  const membership=(templateAction||row.kind==="content"&&isVipTemplateWelcome(row))?await growthVipMenuMembership(db,row,userId,deps.token,call):null;
   if(templateAction&&/^tpl(?:vip|yes|no)_/.test(row.action_key)&&membership!==null&&membership!=="left"){
    const markup=await actionMarkup(db,row,false,membership);
    if(markup?.inline_keyboard&&row.welcome_mode==="reply")await call(deps.token,"sendMessage",{chat_id:chatId,text:"Your menu has been updated.",reply_markup:{remove_keyboard:true}});
@@ -173,11 +188,15 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    await finish(db,row,claimed,"handled");return true;
   }
   let payload;
-  if(isVipTemplateWelcome(row)&&String(row.action_key).startsWith("tpl")){
+  // Optional menu text is configured on each action; never inject a generic extra message.
+  const sendMenuPrompt=async()=>{
+   const text=typeof config.menuPrompt==="string"?config.menuPrompt.trim():"";
+   if(!text)return;
    const markup=await actionMarkup(db,row,false,membership);
-   if(markup)await call(deps.token,"sendMessage",{chat_id:chatId,text:"Choose an option below or send us a message.",reply_markup:markup});
-  }
+   if(markup)await call(deps.token,"sendMessage",{chat_id:chatId,text,reply_markup:markup});
+  };
   if(row.kind==="menu"){
+   await sendMenuPrompt();
    const keys=config.actionKeys;
    if(!Array.isArray(keys)||keys.length<1||keys.length>8)throw Error("invalid_menu");
    const result=await db.prepare("SELECT action_key,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND action_key IN ("+keys.map(()=>"?").join(",")+")").bind(row.customer_id,row.assistant_id,row.campaign_id,...keys).all<any>();
@@ -189,18 +208,52 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
    payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You’re all set.":"This sequence is not available for your account right now."});
   }else if(row.kind==="content"){
+   const direct=growthDirectResourceUrl(row);
+   // Old callback/deep links may still invoke a resource-only action. Present the
+   // destination without sending its previously attached content or touching VIP state.
+   if(direct){
+    const response=await call(deps.token,"sendMessage",{chat_id:chatId,text:row.label,reply_markup:{inline_keyboard:[[{text:row.label,url:direct}]]}});
+    const outcome=growthTelegramOutcome(response);
+    await finish(db,row,claimed,outcome==="sent"?"sent":outcome==="unknown"?"unknown":"failed");return true;
+   }
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content){const unavailable=await call(deps.token,"sendMessage",{chat_id:chatId,text:"This content is no longer available."});await finish(db,row,claimed,growthTelegramOutcome(unavailable)==="sent"?"sent":"failed");return true}
    const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
+   // Carry the current inline welcome menu on the content itself. A reply keyboard
+   // is already persistent; retain the existing resource/Main Menu fallback for it.
+   let follow:any;
+   try{
+    const current=await actionMarkup(db,row,false,membership);
+    if(current?.inline_keyboard){
+     const buttons=current.inline_keyboard;
+     const resourceButton=resource&&!buttons.some((r:any[])=>r.some(b=>b.url===resource.url))?[[{text:resource.label,url:resource.url}]]:[];
+     follow=growthWelcomeChannelMarkup(row,{inline_keyboard:[...resourceButton,...buttons]});
+    }
+   }catch{/* An invalid or removed welcome action must not block the requested content. */}
+   if(config.repeatBehavior!=="resend"){
+    const revision=await claimContentRevision(db,row,claimed,chatId,content,resource);
+    if(!revision.claimed){
+     // Finish the duplicate event before any optional navigation notice. A lost
+     // transport acknowledgement must never cause an automatic content resend.
+     await finish(db,row,claimed,"handled");
+     const previous=Number(revision.previous?.telegram_message_id);
+     if(revision.previous?.status==="sent"&&Number.isSafeInteger(previous)&&previous>0)
+      await call(deps.token,"sendMessage",{chat_id:chatId,text:"Already sent — tap the quoted message above to view it.",disable_notification:true,reply_parameters:{message_id:previous,allow_sending_without_reply:false},...(follow?{reply_markup:follow}:{})});
+     return true;
+    }
+   }
+   await sendMenuPrompt();
    const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
-   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
+   payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},follow??growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
    payload=growthTelegramPayload(chatId,{kind:"text",text:"Use the link below to open the team’s Telegram conversation."},{inline_keyboard:[[{text:row.label,url}]]});
   }else payload=growthTelegramPayload(chatId,{kind:"text",text:"How can I help you? Send your question here."},mainMenuButton(row)?{inline_keyboard:[[mainMenuButton(row)]]}:undefined);
   const response=await call(deps.token,payload.method,payload.body),outcome=growthTelegramOutcome(response);
-  await finish(db,row,claimed,outcome==="sent"?"sent":outcome==="unknown"?"unknown":"failed");
+  const finalStatus=outcome==="sent"?"sent":outcome==="unknown"?"unknown":"failed";
+  if(row.kind==="content")await finishContent(db,row,claimed,finalStatus,response.result?.message_id);
+  else await finish(db,row,claimed,finalStatus);
   return true;
  }catch{await finish(db,row,claimed,"unknown").catch(()=>undefined);return true}
 }
