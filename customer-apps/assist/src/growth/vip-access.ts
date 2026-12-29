@@ -1,3 +1,4 @@
+import { vipMessage } from "./vip-messages.ts";
 import { growthTelegramCall } from "./config.ts";
 import { growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
 import { reserveGrowthSend, growthRetrySeconds } from "./delivery.ts";
@@ -91,8 +92,9 @@ async function processVipJoin(db:D1Database,id:string,deps:Deps){
  await finishJoin(db,row,clock(),outcome==="unknown"||retry?"unknown":"failed",retry?"vip_approval_retry":"vip_approval_failed",retry?clock()+growthRetrySeconds(response):null);
 }
 async function loadInvite(db:D1Database,id:string){
- return db.prepare(`SELECT app.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.vip_membership,g.vip_invite_url,g.vip_chat_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at
+ return db.prepare(`SELECT app.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.vip_membership,g.vip_invite_url,g.vip_chat_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at,ct.first_name,m.instructions,m.require_photo,m.require_reference,m.customer_messages_json
  FROM growth_vip_applications app ${active("app")}
+ JOIN growth_vip_methods m ON m.id=app.method_id AND m.customer_id=app.customer_id AND m.assistant_id=app.assistant_id AND m.campaign_id=app.campaign_id
  JOIN growth_contacts ct ON ct.id=app.contact_id AND ct.customer_id=app.customer_id AND ct.assistant_id=app.assistant_id AND ct.campaign_id=app.campaign_id
  WHERE app.id=? AND app.status='approved' AND ${granted("app")} LIMIT 1`).bind(id).first<any>();
 }
@@ -118,7 +120,7 @@ async function sendInvite(db:D1Database,id:string,deps:Deps){
  const final=await loadInvite(db,id);
  if(!final||final.invite_status!=="processing"||final.invite_claimed_at!==claim.invite_claimed_at||final.verified_bot_id!==row.verified_bot_id||final.private_chat_id!==row.private_chat_id||final.vip_invite_url!==fresh.vip_invite_url||final.vip_link_bot_id!==final.verified_bot_id||final.vip_link_verified_at==null||final.reachability!=="eligible"){await finishInvite(db,row,clock(),"failed",null);return}
  if(final.vip_membership==="joined"){await finishInvite(db,row,clock(),"not_needed",null);return}
- const response=await call(token,"sendMessage",{chat_id:final.private_chat_id,text:"Your VIP application has been approved. Request to join the VIP channel using the protected invitation below.",reply_markup:{inline_keyboard:[[{text:"Join VIP",url:fresh.vip_invite_url}]]}});
+ const response=await call(token,"sendMessage",{chat_id:final.private_chat_id,text:vipMessage(final,"invitation"),reply_markup:{inline_keyboard:[[{text:vipMessage(final,"inviteButton"),url:fresh.vip_invite_url}]]}});
  const outcome=growthTelegramOutcome(response);
  if(outcome==="retry"){
   const next=clock()+growthRetrySeconds(response);
