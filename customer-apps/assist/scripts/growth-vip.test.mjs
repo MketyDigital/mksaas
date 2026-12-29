@@ -24,7 +24,7 @@ async function fixture(){
  const migration=async name=>db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  await migration("0037_human_approvals.sql");
  db.exec("ALTER TABLE human_approval_requests ADD COLUMN proposed_response TEXT; ALTER TABLE human_approval_audit ADD COLUMN actor_telegram_user_id TEXT; ALTER TABLE human_approval_audit ADD COLUMN destination_id TEXT;");
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0075_growth_evidence_purge.sql","0077_growth_evidence_retention.sql","0081_growth_studio_sync.sql"])await migration(name);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0063_growth_acquisition.sql","0064_growth_actions.sql","0065_growth_transport_safety.sql","0066_growth_delivery.sql","0067_growth_vip_applications.sql","0068_growth_vip_review.sql","0069_growth_vip_access.sql","0070_growth_activation_safety.sql","0075_growth_evidence_purge.sql","0077_growth_evidence_retention.sql","0081_growth_studio_sync.sql","0091_growth_vip_customer_messages.sql"])await migration(name);
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a','c',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,status,general_chat_id,vip_chat_id,vip_invite_url,created_at,updated_at) VALUES ('g','c','a','Test','active','-100111','-100222','https://t.me/+example',1,1);
@@ -261,4 +261,46 @@ test("VIP template accepts never-activated draft with selected welcome content a
  const methods=db.prepare("SELECT require_photo,require_reference FROM growth_vip_methods WHERE id<>'m'").all();
  assert.equal(methods.length,2);assert.ok(methods.every(x=>x.require_photo===1&&x.require_reference===0));
  db.close();
+});
+
+test("active VIP method copy is editable by owner/admin, preserves evidence rules and renders custom messages",async()=>{
+ const {db,adapter}=await fixture(),calls=[];
+ const row=db.prepare("SELECT * FROM growth_campaigns").get();
+ const admin={customerId:"c",userId:"reviewer",role:"admin"},owner={...admin,role:"owner"};
+ const method=db.prepare("SELECT * FROM growth_vip_methods WHERE id='m'").get();
+ const invoke=(messages,expectedMessages=null,session=admin,expectedInstructions=method.instructions)=>handleGrowthVipApi(new Request("https://example.test/api/growth/campaigns/g/vip-methods/m/messages",{method:"PATCH",body:JSON.stringify({messages,expectedMessages,expectedInstructions})}),adapter,session,row,["api","growth","campaigns","g","vip-methods","m","messages"]);
+ const messages={instructions:"Hello {{first_name}}. Submit your account reference here.",proofButton:"Send proof",cancelled:"Application closed.",submitted:"Thanks. Our team will review.",invitation:"Your access is ready.",inviteButton:"Open VIP"};
+ assert.equal((await invoke(messages,null,{...admin,role:"member"})).status,403);
+ assert.equal((await invoke(messages,null,{...admin,customerId:"other"})).status,403);
+ assert.equal((await invoke({instructions:""})).status,400);
+ assert.equal((await invoke({unknown:"no"})).status,400);
+ assert.equal((await invoke({proofButton:"x".repeat(121)})).status,400);
+ assert.equal((await invoke(messages,null,admin,"stale")).status,409);
+ const deps={now:()=>1000,getToken:async()=>"token",media:{put:async()=>{throw Error("text must not use R2")}},notify:async()=>{},call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:1}}}};
+ db.exec("UPDATE growth_contacts SET first_name='Ada'");
+ assert.equal(await beginGrowthVipApplication(adapter,scope,"m","conv","456","456",deps,"token",undefined,true),true);
+ assert.match(calls.at(-1)[1].text,/\/cancelvip/);
+ const originalApp=db.prepare("SELECT * FROM growth_vip_applications").get();
+ assert.equal((await invoke(messages)).status,200);
+ assert.deepEqual(db.prepare("SELECT * FROM growth_vip_applications").get(),originalApp);
+ const changed=db.prepare("SELECT * FROM growth_vip_methods WHERE id='m'").get();
+ assert.deepEqual({...changed,customer_messages_json:null},{...method,customer_messages_json:null});
+ assert.equal((await invoke(messages)).status,409);
+ assert.equal(await beginGrowthVipApplication(adapter,scope,"m","conv","456","456",deps,"token",undefined,true),true);
+ assert.equal(calls.at(-1)[1].text,"Hello Ada. Submit your account reference here.");
+ assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].text,"Send proof");
+ assert.equal(await handleGrowthVipEvidence(adapter,"c","a",{...msg,text:"/cancelvip"},"100",deps,"token"),true);
+ assert.equal(calls.at(-1)[1].text,"Application closed.");
+ assert.equal(db.prepare("SELECT status FROM growth_vip_applications").get().status,"cancelled");
+ assert.equal((await invoke({},changed.customer_messages_json,owner)).status,200);
+ assert.equal(db.prepare("SELECT customer_messages_json FROM growth_vip_methods").get().customer_messages_json,null);
+ db.close();
+});
+
+test("VIP message editor has prefilled defaults, direct action controls and optimistic save",async()=>{
+ const ui=await readFile(new URL("../src/ui.ts",import.meta.url),"utf8");
+ assert.ok(ui.includes("Edit verification messages"));
+ assert.ok(ui.includes("expectedMessages:m.customer_messages_json??null"));
+ assert.ok(ui.includes("messageDefaults"));
+ assert.ok(ui.includes("Restore defaults"));
 });
