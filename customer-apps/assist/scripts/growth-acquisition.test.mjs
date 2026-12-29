@@ -645,13 +645,19 @@ test("partial applied template cannot be reapplied as a fresh default template",
  db.close();
 });
 
-test("portal exposes existing action management and hides fresh template application when already applied",async()=>{
+test("portal keeps the applied template visible without allowing fresh application",async()=>{
  const ui=await readFile(new URL("../src/ui.ts",import.meta.url),"utf8");
  assert.ok(ui.includes("Existing template &amp; actions"));
  assert.ok(ui.includes("Edit button label"));
  assert.ok(ui.includes("Edit action / remove"));
  assert.ok(ui.includes("Pause to edit full configuration"));
- assert.ok(ui.includes("g.acquisition_mode==='channel_first'&&!applied"));
+ assert.ok(ui.includes("g.acquisition_mode==='channel_first'?"));
+ assert.ok(ui.includes("VIP conversion template · Applied"));
+ assert.ok(ui.includes("owner&&editable&&!applied"));
+ assert.ok(ui.includes("if(applied){byId('growthSavedActions').scrollIntoView"));
+ assert.ok(ui.includes("if(!owner||!editable)"));
+ assert.ok(ui.includes("growthRepeatBehavior"));
+ assert.ok(ui.includes("growthMenuPrompt"));
  assert.ok(ui.includes("expectedLabel:a.label"));
  assert.ok(ui.includes("'/label'"));
  assert.ok(ui.includes("data-growth-manage-action"));
@@ -688,5 +694,23 @@ test("direct resource accepts no content but rejects missing or unsafe URL",asyn
  assert.equal(cfg.contentId,undefined);
  const markup=await actionMarkup(adapter,{customer_id:"c",assistant_id:"a",campaign_id:"g",welcome_mode:"reply",verified_bot_username:"ExampleBot",welcome_action_keys_json:'["resource"]'});
  assert.equal(markup.inline_keyboard[0][0].url,input.resourceUrl);
+ db.close();
+});
+
+test("ambiguous content send and concurrent clicks do not replay the same revision",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000)-10,calls=[];
+ db.exec("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,private_chat_id,reachability,created_at,updated_at) VALUES ('ct','c','a','g','456','456','eligible',1,1); INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('act','c','a','g','info','Info','content','{\"contentId\":\"content\"}',1)");
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at,text:"/start g_info"};
+ let release,started;
+ const entered=new Promise(resolve=>{started=resolve}),hold=new Promise(resolve=>{release=resolve});
+ const deps={token:"test",call:async(_t,m,b)=>{calls.push([m,b]);started();await hold;return {ok:false,transportUnknown:true}}};
+ const run=id=>handleGrowthPrivateAction(adapter,"c","a",msg,String(id),deps);
+ const first=run(51);await entered;
+ try{assert.equal(await run(52),true);assert.equal(calls.length,1)}finally{release()}
+ assert.equal(await first,true);
+ assert.equal(await run(53),true);
+ assert.equal(calls.length,1);
+ assert.equal(db.prepare("SELECT status FROM growth_action_events WHERE telegram_update_id='51'").get().status,"unknown");
  db.close();
 });
