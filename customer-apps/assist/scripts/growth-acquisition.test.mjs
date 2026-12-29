@@ -598,3 +598,61 @@ test("opted-in VIP template hides joining action and protects existing members u
  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM growth_vip_applications").get().n,0);
  db.close();
 });
+
+
+test("owner can rename applied template buttons on an active campaign without replacing the action or sending messages",async()=>{
+ const {db,adapter}=await fixture();
+ const {handleGrowthCampaignApi}=await import("../src/growth/config.ts");
+ const {actionMarkup}=await import("../src/growth/acquisition.ts");
+ const key="tplreviews_"+"a".repeat(32),other="tplinfo_"+"a".repeat(32);
+ const insert=db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,?,?,1)");
+ insert.run("review",key,"⭐ Reviews","content",JSON.stringify({contentId:"content",resourceLink:{url:"https://example.test/reviews",label:"Open reviews"},openResourceDirectly:true}));
+ insert.run("info",other,"Info","content",JSON.stringify({contentId:"content"}));
+ db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify([key,other]));
+ const owner={customerId:"c",userId:"owner",role:"owner"},deps={getToken:async()=>{throw Error("label edits must not request a bot token")},register:async()=>{throw Error("label edits must not register a webhook")}};
+ const invoke=(label,expectedLabel="⭐ Reviews",session=owner,actionKey=key)=>handleGrowthCampaignApi(new Request("https://example.test/api/growth/campaigns/g/actions/"+actionKey+"/label",{method:"PATCH",body:JSON.stringify({label,expectedLabel})}),adapter,session,deps);
+ const before=db.prepare("SELECT * FROM growth_actions WHERE action_key=?").get(key),settings=db.prepare("SELECT * FROM growth_campaign_settings").get(),campaign=db.prepare("SELECT * FROM growth_campaigns").get();
+ assert.equal((await invoke("Reviews","⭐ Reviews",{...owner,role:"admin"})).status,403);
+ assert.equal((await invoke("Reviews","⭐ Reviews",{...owner,customerId:"other"})).status,404);
+ assert.equal((await invoke("Reviews","⭐ Reviews",owner,"missing")).status,404);
+ assert.equal((await invoke("Info")).status,409);
+ for(const label of ["","/start","Stop","Join Free Channel","x".repeat(121)])assert.equal((await invoke(label)).status,400);
+ assert.equal((await invoke("Reviews")).status,200);
+ assert.deepEqual(db.prepare("SELECT * FROM growth_actions WHERE action_key=?").get(key),{...before,label:"Reviews"});
+ assert.deepEqual(db.prepare("SELECT * FROM growth_campaign_settings").get(),settings);
+ assert.deepEqual(db.prepare("SELECT * FROM growth_campaigns").get(),campaign);
+ const markup=await actionMarkup(adapter,{...settings,campaign_id:"g"});
+ assert.equal(markup.inline_keyboard[0][0].text,"Reviews");
+ assert.equal(markup.inline_keyboard[0][0].url,"https://example.test/reviews");
+ assert.equal((await invoke("Stale")).status,409);
+ assert.equal((await invoke("Reviews","Reviews")).status,200);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='growth.action.label.updated'").get().n,1);
+ db.exec("UPDATE growth_campaigns SET status='archived'");
+ assert.equal((await invoke("Other","Reviews")).status,409);
+ db.close();
+});
+
+test("partial applied template cannot be reapplied as a fresh default template",async()=>{
+ const {db,adapter}=await fixture();
+ const {applyVipTemplate}=await import("../src/growth/template.ts");
+ db.exec("UPDATE growth_campaigns SET status='paused'");
+ db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('info','c','a','g',?,'Info','content',?,1)").run("tplinfo_"+"b".repeat(32),JSON.stringify({contentId:"content"}));
+ const row=db.prepare("SELECT g.*,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text FROM growth_campaigns g JOIN growth_campaign_settings s ON s.campaign_id=g.id").get();
+ const response=await applyVipTemplate(new Request("https://example.test/api/growth/campaigns/g/vip-template",{method:"POST",body:JSON.stringify({confirmed:true,question:"Choose",welcome:"Welcome"})}),adapter,{customerId:"c",userId:"owner",role:"owner"},row);
+ assert.equal(response.status,409);
+ assert.equal((await response.json()).error,"growth_template_already_applied_edit_actions");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_actions").get().n,1);
+ db.close();
+});
+
+test("portal exposes existing action management and hides fresh template application when already applied",async()=>{
+ const ui=await readFile(new URL("../src/ui.ts",import.meta.url),"utf8");
+ assert.ok(ui.includes("Existing template &amp; actions"));
+ assert.ok(ui.includes("Edit button label"));
+ assert.ok(ui.includes("Edit action / remove"));
+ assert.ok(ui.includes("Pause to edit full configuration"));
+ assert.ok(ui.includes("g.acquisition_mode==='channel_first'&&!applied"));
+ assert.ok(ui.includes("expectedLabel:a.label"));
+ assert.ok(ui.includes("'/label'"));
+ assert.ok(ui.includes("data-growth-manage-action"));
+});
