@@ -1,5 +1,6 @@
 import { handleGrowthRetentionApi } from "./retention.ts";
 import { growthEnabled } from "./policy.ts";
+import { VIP_MESSAGE_FIELDS, defaultVipMessages, normalizeVipMessages, vipMessageOverrides } from "./vip-messages.ts";
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"cache-control":"no-store"}});
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(x:unknown):x is string=>typeof x==="string"&&x.length>0&&x.length<=160;
@@ -23,7 +24,22 @@ export async function handleGrowthVipApi(request:Request,db:D1Database,session:S
  const scope=[session.customerId,String(row.assistant_id),String(row.id)];
  if(path[4]==="vip-methods"&&path.length===5&&request.method==="GET"){
   const rows=await db.prepare("SELECT * FROM growth_vip_methods WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY created_at ASC LIMIT 30").bind(...scope).all();
-  return json({methods:rows.results??[]});
+  return json({methods:(rows.results??[]).map((method:any)=>({...method,messageDefaults:defaultVipMessages(method),messageOverrides:vipMessageOverrides(method)})),messageFields:VIP_MESSAGE_FIELDS});
+ }
+ // Owner/admin copy changes never change verification requirements or state,
+ // and can be made even while applications are open and the campaign is active.
+ if(path[4]==="vip-methods"&&path.length===7&&path[6]==="messages"&&request.method==="PATCH"){
+  if(!await growthEnabled(db,scope[0],scope[1]))return json({error:"growth_not_enabled"},403);
+  if(!["draft","paused","active"].includes(row.status))return json({error:"growth_campaign_not_editable"},409);
+  const body=await request.json<any>().catch(()=>null);
+  if(!body||!(body.expectedMessages===null||typeof body.expectedMessages==="string")||typeof body.expectedInstructions!=="string")return json({error:"growth_configuration_changed_reload"},409);
+  let messages;try{messages=normalizeVipMessages(body.messages)}catch{return json({error:"invalid_growth_vip_messages"},400)}
+  const result=await db.batch([
+   db.prepare(`UPDATE growth_vip_methods SET customer_messages_json=? WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND customer_messages_json IS ? AND instructions=?
+    AND EXISTS(SELECT 1 FROM growth_campaigns g WHERE g.id=growth_vip_methods.campaign_id AND g.customer_id=growth_vip_methods.customer_id AND g.assistant_id=growth_vip_methods.assistant_id AND g.status IN ('draft','paused','active'))`).bind(Object.keys(messages).length?JSON.stringify(messages):null,...scope,path[5],body.expectedMessages,body.expectedInstructions),
+   db.prepare("INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,created_at) SELECT ?,'user',?,?,?,'growth_campaign',?,? WHERE changes()>0").bind(crypto.randomUUID(),session.userId,scope[0],"growth.vip_method.messages.updated",scope[2],now())
+  ]);
+  return Number(result[0]?.meta.changes||0)?json({ok:true}):json({error:"growth_configuration_changed_reload"},409);
  }
  if(path[4]==="vip-methods"&&path.length===6&&["PATCH","DELETE"].includes(request.method)){
   if(session.role!=="owner")return json({error:"owner_required"},403);
