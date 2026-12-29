@@ -618,7 +618,7 @@ test("owner can rename applied template buttons on an active campaign without re
  assert.equal((await invoke("Info")).status,409);
  for(const label of ["","/start","Stop","Join Free Channel","x".repeat(121)])assert.equal((await invoke(label)).status,400);
  assert.equal((await invoke("Reviews")).status,200);
- assert.deepEqual(db.prepare("SELECT * FROM growth_actions WHERE action_key=?").get(key),{...before,label:"Reviews"});
+ assert.deepEqual({...db.prepare("SELECT * FROM growth_actions WHERE action_key=?").get(key)},{...before,label:"Reviews"});
  assert.deepEqual(db.prepare("SELECT * FROM growth_campaign_settings").get(),settings);
  assert.deepEqual(db.prepare("SELECT * FROM growth_campaigns").get(),campaign);
  const markup=await actionMarkup(adapter,{...settings,campaign_id:"g"});
