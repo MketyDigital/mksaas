@@ -1,3 +1,4 @@
+import {handleAnalyticsPaymentLinksOps,readAnalyticsPaymentLink,ownerPaymentLinkProjection,analyticsPaymentLinkMethods,purchaseAnalyticsPaymentLink,insertAnalyticsLinkCheckout} from "../src/growth/analytics-payment-links.ts";
 import {analyticsDateRange} from "../src/growth/analytics-range.ts";
 import {handleAnalyticsResourceRedirect,normalizeAnalyticsPublicResource} from "../src/growth/analytics-resources.ts";
 import {growthDirectResourceUrl} from "../src/growth/telegram.ts";
@@ -15,12 +16,19 @@ import {analyticsNativeTarget,handleAnalyticsOperatorApi,handleGrowthAnalyticsAp
 async function fixture(){
  const db=new DatabaseSync(":memory:");db.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT); INSERT INTO customers VALUES ('c1','active'),('c2','active');
+ ALTER TABLE customers ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'current';
+ ALTER TABLE customers ADD COLUMN grace_until INTEGER;
+ ALTER TABLE customers ADD COLUMN updated_at INTEGER;
+ CREATE TABLE customer_domains(customer_id TEXT,hostname TEXT,is_primary INTEGER,status TEXT);
+ INSERT INTO customer_domains VALUES ('c1','demo.assist.mkety.app',1,'active'),('c2','other.assist.mkety.app',1,'active');
+ CREATE TABLE payment_checkouts(id TEXT PRIMARY KEY,customer_id TEXT,user_id TEXT,reference TEXT UNIQUE,provider TEXT,credits INTEGER,canonical_amount_minor INTEGER,canonical_currency TEXT,status TEXT,created_at INTEGER,purchase_type TEXT,provider_payment_status TEXT);
  CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT,status TEXT); INSERT INTO assistants VALUES ('a1','c1','active'),('a2','c2','active');
  CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c1',1,1),('c2',1,1);
  CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c1','a1','telegram','active','bot1'),('c2','a2','telegram','active','bot2');
  CREATE TABLE credit_accounts(customer_id TEXT PRIMARY KEY,balance INTEGER,lifetime_granted INTEGER,lifetime_consumed INTEGER,updated_at INTEGER);
  INSERT INTO credit_accounts VALUES ('c1',100000000,100000000,0,1),('c2',0,0,0,1);
  CREATE TABLE credit_ledger(id TEXT PRIMARY KEY,customer_id TEXT,delta INTEGER,kind TEXT,reference_id TEXT,balance_after INTEGER,metadata_json TEXT,created_at INTEGER);
+ ALTER TABLE credit_ledger ADD COLUMN assistant_id TEXT;
  CREATE TABLE users(id TEXT PRIMARY KEY,status TEXT,telegram_user_id TEXT,telegram_recovery_assistant_id TEXT); INSERT INTO users VALUES ('owner','active','9001','a1'),('other','active','9002','a2');
  CREATE TABLE customer_users(customer_id TEXT,user_id TEXT,role TEXT); INSERT INTO customer_users VALUES ('c1','owner','owner'),('c2','other','owner');
  CREATE TABLE owner_credit_alert_preferences(customer_id TEXT,user_id TEXT,enabled INTEGER);
@@ -30,7 +38,7 @@ async function fixture(){
  CREATE TABLE growth_vip_join_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,requested_at INTEGER);
  CREATE TABLE growth_vip_applications(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,created_at INTEGER);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql","0100_growth_analytics_backfill.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql","0100_growth_analytics_backfill.sql","0101_growth_analytics_payment_links.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1,growth_analytics_monthly_limit=1000000;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
@@ -427,4 +435,54 @@ test("UTC report filters validate date ranges and calendar boundaries",()=>{
  assert.equal(r("range=custom&from=2026-12-23&to=2026-12-31").days,9);
  assert.equal(r("range=custom&from=2026-02-30&to=2026-12-31"),null);assert.equal(r("range=custom&from=2027-01-01&to=2027-01-02"),null);
  assert.equal(r("range=custom&from=2025-01-01&to=2027-01-01"),null);assert.equal(r("days=30").days,30);assert.equal(r("days=2"),null);
+});
+
+test("custom payment links fix the workspace, exact price, methods and wallet settlement",async()=>{
+ const {db,adapter}=await fixture(),id="a".repeat(32),path="/api/ops/growth-analytics-payment-links",payload={customerId:"c1",linkId:id,events:2500000,amountMinor:1310,method:"mkredit",validHours:24};
+ const issue=b=>handleAnalyticsPaymentLinksOps(req(path,"POST",b),adapter,"ops");
+ assert.equal((await issue(payload)).status,409);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_wallet_enabled=1,growth_analytics_paused=1 WHERE customer_id='c1'; UPDATE credit_accounts SET balance=200000000 WHERE customer_id='c1'");
+ assert.equal((await issue({...payload,amountMinor:13.1})).status,400);
+ const l=(await(await issue(payload)).json()).link;
+ assert.equal(l.url,"https://demo.assist.mkety.app/?analyticsPay="+id);assert.equal(l.atoms,131000000);
+ assert.equal((await issue(payload)).status,201);assert.equal((await issue({...payload,events:1})).status,409);
+ assert.equal(await readAnalyticsPaymentLink(adapter,{...owner,customerId:"c2"},id),null);assert.equal(await readAnalyticsPaymentLink(adapter,{...owner,role:"admin"},id),null);
+ const row=await readAnalyticsPaymentLink(adapter,owner,id),visible=ownerPaymentLinkProjection(row,["flutterwave","nowpayments"]);
+ assert.deepEqual(visible.methods,["mkredit"]);assert.equal(visible.mkredit,13100);assert.equal(visible.operator_id,undefined);
+ assert.equal((await purchaseAnalyticsPaymentLink(adapter,{...owner,role:"admin"},id)).status,403);
+ assert.equal((await purchaseAnalyticsPaymentLink(adapter,owner,id)).status,200);assert.equal((await purchaseAnalyticsPaymentLink(adapter,owner,id)).status,200);
+ assert.equal(db.prepare("SELECT balance FROM credit_accounts WHERE customer_id='c1'").get().balance,69000000);
+ assert.equal(db.prepare("SELECT extra FROM growth_analytics_months WHERE customer_id='c1'").get().extra,2500000);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger WHERE kind='analytics_allowance_purchase'").get().n,1);
+ assert.equal(db.prepare("SELECT growth_analytics_paused FROM feature_policy WHERE customer_id='c1'").get().growth_analytics_paused,1);
+ assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"PATCH",{customerId:"c1",linkId:id}),adapter,"ops")).status,409);
+});
+test("verified provider checkout grants linked allowance once; revoked and duplicate late payments preserve funded MKredit",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),path="/api/ops/growth-analytics-payment-links";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_wallet_enabled=1 WHERE customer_id='c1'");
+ const create=async(id,method="any")=>{assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"POST",{customerId:"c1",linkId:id,events:2500000,amountMinor:1310,method,validHours:24}),adapter,"ops")).status,201)};
+ const start=(linkId,id,provider="flutterwave",overrides={})=>insertAnalyticsLinkCheckout(adapter,{id,customerId:"c1",userId:"owner",reference:"ref-"+id,provider,credits:131000000,amountMinor:1310,linkId,at,...overrides});
+ const pay=id=>db.prepare("UPDATE payment_checkouts SET status='paid' WHERE id=? AND status IN ('pending','failed')").run(id);
+ const balance=()=>db.prepare("SELECT balance FROM credit_accounts WHERE customer_id='c1'").get().balance;
+ const extra=()=>db.prepare("SELECT COALESCE(SUM(extra),0) n FROM growth_analytics_months WHERE customer_id='c1'").get().n;
+ const l1="b".repeat(32);await create(l1,"flutterwave");
+ assert.deepEqual(analyticsPaymentLinkMethods(await readAnalyticsPaymentLink(adapter,owner,l1),["flutterwave","kora"]),["flutterwave"]);
+ assert.equal(await start(l1,"wrong","kora"),false);assert.equal(await start(l1,"tamper","flutterwave",{amountMinor:1}),false);assert.equal(await start(l1,"foreign","flutterwave",{customerId:"c2"}),false);
+ assert.equal(await start(l1,"first"),true);assert.equal(await start(l1,"duplicate"),false);
+ assert.equal((await purchaseAnalyticsPaymentLink(adapter,owner,l1)).status,409);
+ pay("first");pay("first");
+ assert.equal(balance(),100000000);assert.equal(extra(),2500000);assert.equal((await readAnalyticsPaymentLink(adapter,owner,l1)).paid_checkout_id,"first");
+ const l2="c".repeat(32);await create(l2);assert.equal(await start(l2,"revoked"),true);
+ assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"PATCH",{customerId:"c1",linkId:l2}),adapter,"ops")).status,200);
+ pay("revoked");assert.equal(balance(),231000000);assert.equal(extra(),2500000);
+ const l3="d".repeat(32);await create(l3);assert.equal(await start(l3,"late"),true);
+ db.exec("UPDATE payment_checkouts SET status='failed' WHERE id='late'");
+ assert.equal(await start(l3,"replacement"),true);pay("replacement");pay("late");
+ assert.equal(balance(),362000000);assert.equal(extra(),5000000);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger WHERE kind='analytics_allowance_purchase'").get().n,2);
+ const l4="e".repeat(32);await create(l4);assert.equal(await start(l4,"pending"),true);
+ assert.equal((await purchaseAnalyticsPaymentLink(adapter,owner,l4)).status,409);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=0 WHERE customer_id='c1'");
+ pay("pending");assert.equal(balance(),493000000);assert.equal(extra(),5000000);
+ assert.equal((await readAnalyticsPaymentLink(adapter,owner,l4)).paid_at,null);
 });

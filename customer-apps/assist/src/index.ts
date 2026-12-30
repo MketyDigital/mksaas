@@ -2,6 +2,7 @@ import {handleAnalyticsResourceRedirect} from "./growth/analytics-resources";
 import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { handleAnalyticsOperatorApi, handleGrowthAnalyticsRedirect, purgeGrowthAnalyticsVisits } from "./growth/analytics";
+import { handleAnalyticsPaymentLinksOps,readAnalyticsPaymentLink,analyticsPaymentLinkAvailable,analyticsPaymentLinkMethods,ownerPaymentLinkProjection,purchaseAnalyticsPaymentLink,insertAnalyticsLinkCheckout } from "./growth/analytics-payment-links";
 import { handleAnalyticsCommercialOps, purgeAnalyticsQuotes } from "./growth/analytics-commercial";
 import { processGrowthAnalyticsRollups, purgeAnalyticsObservations } from "./growth/analytics-rollups";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
@@ -711,6 +712,7 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     return operatorLoginPage();
   }
 
+  const analyticsLinksResponse=await handleAnalyticsPaymentLinksOps(request,env.DB,operator.operatorUserId);if(analyticsLinksResponse)return analyticsLinksResponse;
   const analyticsCommercialResponse=await handleAnalyticsCommercialOps(request,env.DB,operator.operatorUserId);
   if(analyticsCommercialResponse)return analyticsCommercialResponse;
   const analyticsOperatorResponse = await handleAnalyticsOperatorApi(request, env.DB, operator.operatorUserId);
@@ -745,6 +747,7 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
       "SELECT * FROM payment_checkouts WHERE reference=? AND provider='nowpayments' LIMIT 1",
     ).bind(reference).first<any>();
     if (!checkout) return json({ error: "payment_not_found" }, 404);
+    if (checkout.analytics_payment_link_id) return json({error:"analytics_payment_requires_full_settlement"},409);
     if (!['pending', 'failed'].includes(String(checkout.status))) return json({ error: "payment_not_approvable" }, 409);
     const apiKey = String(env.NOWPAYMENTS_API_KEY || "");
     if (!apiKey) return json({ error: "payment_provider_not_configured" }, 503);
@@ -2385,6 +2388,37 @@ async function handleTelegramAuthBotWebhook(request: Request, env: Env): Promise
 async function handleCustomerApi(request: Request, env: Env, customer: CustomerContext, session: Session): Promise<Response> {
   const url = new URL(request.url);
 
+  const analyticsOfferPath=/^\/api\/growth\/analytics\/payment-links\/([a-f0-9]{32})(?:\/(pay))?$/.exec(url.pathname);
+  if(analyticsOfferPath){
+    if(session.role!=="owner")return json({error:"owner_required"},403);
+    const linkId=analyticsOfferPath[1],offer=await readAnalyticsPaymentLink(env.DB,{...session,customerId:customer.customerId},linkId);
+    if(!offer)return json({error:"analytics_payment_link_not_found"},404);
+    const available=await assistAvailablePaymentMethods(env);
+    if(request.method==="GET"&&!analyticsOfferPath[2])return json({offer:ownerPaymentLinkProjection(offer,available)},200,{"cache-control":"no-store"});
+    if(request.method!=="POST"||!analyticsOfferPath[2])return json({error:"method_not_allowed"},405);
+    const body=await readJson(request);
+    if(body.confirmed!==true||typeof body.paymentMethod!=="string")return json({error:"analytics_confirmation_required"},400);
+    if(offer.paid_at!=null)return json({ok:true,offer:ownerPaymentLinkProjection(offer,available)});
+    if(!analyticsPaymentLinkAvailable(offer)||!analyticsPaymentLinkMethods(offer,available).includes(body.paymentMethod))return json({error:"analytics_payment_link_unavailable"},409);
+    if(body.paymentMethod==="mkredit")return purchaseAnalyticsPaymentLink(env.DB,{...session,customerId:customer.customerId},linkId);
+    if(offer.pending_reference){
+      if(offer.pending_provider===body.paymentMethod&&offer.pending_user_id===session.userId&&offer.pending_json){
+        try{return json(JSON.parse(offer.pending_json),200,{"cache-control":"no-store"})}catch{}
+      }
+      return json({error:"analytics_payment_already_pending",reference:offer.pending_reference},409);
+    }
+    const input={env,customer,session,credits:Number(offer.atoms),canonicalAmountMinor:Number(offer.amount_minor),purchaseType:"topup" as const,analyticsLinkId:linkId};
+    const response=body.paymentMethod==="nowpayments"?await startAssistNowPaymentsCheckout({...input,payCurrency:String(body.payCurrency||"")}):
+      body.paymentMethod==="flutterwave"?await startAssistFlutterwaveCheckout({...input,paymentCurrency:String(body.paymentCurrency||"USD").toUpperCase()}):
+      body.paymentMethod==="kora"?await startAssistKoraCheckout(input):null;
+    if(!response)return json({error:"payment_method_unavailable"},503);
+    if(!response.ok)return response;
+    const data=await response.json<any>();
+    data.analyticsLinkId=linkId;
+    await env.DB.prepare("UPDATE payment_checkouts SET analytics_checkout_json=? WHERE id=? AND customer_id=? AND analytics_payment_link_id=? AND status='pending'").bind(JSON.stringify(data),data.checkoutId,customer.customerId,linkId).run();
+    return json(data,201,{"cache-control":"no-store"});
+  }
+
   if (url.pathname === "/api/me" && request.method === "GET") {
     const user = await env.DB.prepare(
       "SELECT email,display_name,telegram_user_id,telegram_username FROM users WHERE id=?",
@@ -2847,7 +2881,7 @@ async function handleCustomerApi(request: Request, env: Env, customer: CustomerC
   return json({ error: "not_found" }, 404);
 }
 
-async function resolveRequestedPaymentMethod(env: Env, requested: unknown) {
+async function assistAvailablePaymentMethods(env: Env) {
   const koraRow = await env.DB.prepare(
     "SELECT enabled,healthy FROM payment_method_health WHERE method='kora' LIMIT 1",
   ).first<any>();
@@ -2856,9 +2890,22 @@ async function resolveRequestedPaymentMethod(env: Env, requested: unknown) {
     flutterwave: Boolean(env.FLUTTERWAVE_CHECKOUT_BROKER_SECRET),
     kora: Boolean(koraRow?.enabled) && Boolean(koraRow?.healthy),
   };
-  const available = listPaymentMethods(health);
+  return listPaymentMethods(health);
+}
+
+async function resolveRequestedPaymentMethod(env: Env, requested: unknown) {
+  const available=await assistAvailablePaymentMethods(env);
   const selected = String(requested || "").toLowerCase();
   return selected ? (available.includes(selected as any) ? selected : null) : (available[0] ?? null);
+}
+
+async function reserveAssistCheckout(input:{env:Env;customer:CustomerContext;session:Session;credits:number;canonicalAmountMinor:number;purchaseType:"plan"|"topup";analyticsLinkId?:string},checkoutId:string,reference:string,provider:string,at:number){
+  const {env,customer,session,credits,canonicalAmountMinor,purchaseType}=input;
+  if(input.analyticsLinkId)return insertAnalyticsLinkCheckout(env.DB,{id:checkoutId,customerId:customer.customerId,userId:session.userId,reference,provider,credits,amountMinor:canonicalAmountMinor,linkId:input.analyticsLinkId,at});
+  await env.DB.prepare(`INSERT INTO payment_checkouts
+     (id,customer_id,user_id,reference,provider,credits,canonical_amount_minor,canonical_currency,status,created_at,purchase_type)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(checkoutId,customer.customerId,session.userId,reference,provider,credits,canonicalAmountMinor,"USD","pending",at,purchaseType).run();
+  return true;
 }
 
 async function startAssistNowPaymentsCheckout(input: {
@@ -2868,6 +2915,7 @@ async function startAssistNowPaymentsCheckout(input: {
   credits: number;
   canonicalAmountMinor: number;
   purchaseType: "plan" | "topup";
+  analyticsLinkId?: string;
   payCurrency: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, purchaseType } = input;
@@ -2894,11 +2942,7 @@ async function startAssistNowPaymentsCheckout(input: {
   const checkoutId = id("chk");
   const reference = `ASSIST-MKA-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const now = unix();
-  await env.DB.prepare(
-    `INSERT INTO payment_checkouts
-     (id,customer_id,user_id,reference,provider,credits,canonical_amount_minor,canonical_currency,status,created_at,purchase_type)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-  ).bind(checkoutId, customer.customerId, session.userId, reference, "nowpayments", credits, canonicalAmountMinor, "USD", "pending", now, purchaseType).run();
+  if(!await reserveAssistCheckout(input,checkoutId,reference,"nowpayments",now))return json({error:"analytics_payment_already_pending_or_unavailable"},409);
 
   const response = await fetch("https://api.nowpayments.io/v1/invoice", {
     method: "POST",
@@ -2952,17 +2996,14 @@ async function startAssistKoraCheckout(input: {
   credits: number;
   canonicalAmountMinor: number;
   purchaseType: "plan" | "topup";
+  analyticsLinkId?: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, purchaseType } = input;
   if (!env.FLUTTERWAVE_CHECKOUT_BROKER_SECRET) return json({ error: "payment_provider_not_configured" }, 503);
   const checkoutId = id("chk");
   const reference = `ASSIST-MKA-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const now = unix();
-  await env.DB.prepare(
-    `INSERT INTO payment_checkouts
-     (id,customer_id,user_id,reference,provider,credits,canonical_amount_minor,canonical_currency,status,created_at,purchase_type)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-  ).bind(checkoutId, customer.customerId, session.userId, reference, "kora", credits, canonicalAmountMinor, "USD", "pending", now, purchaseType).run();
+  if(!await reserveAssistCheckout(input,checkoutId,reference,"kora",now))return json({error:"analytics_payment_already_pending_or_unavailable"},409);
 
   const response = await fetch("https://mkety.com/api/payments/kora/start", {
     method: "POST",
@@ -3004,6 +3045,7 @@ async function startAssistFlutterwaveCheckout(input: {
   canonicalAmountMinor: number;
   paymentCurrency: string;
   purchaseType: "plan" | "topup";
+  analyticsLinkId?: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, paymentCurrency, purchaseType } = input;
   const allowedCurrencies = new Set(["USD","NGN","GHS","KES","GBP","EUR","ZAR","XAF","XOF","UGX","RWF","TZS","MWK","EGP"]);
@@ -3011,11 +3053,7 @@ async function startAssistFlutterwaveCheckout(input: {
   const checkoutId = id("chk");
   const reference = `ASSIST-MKA-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const now = unix();
-  await env.DB.prepare(
-    `INSERT INTO payment_checkouts
-     (id,customer_id,user_id,reference,provider,credits,canonical_amount_minor,canonical_currency,status,created_at,purchase_type)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-  ).bind(checkoutId, customer.customerId, session.userId, reference, "flutterwave", credits, canonicalAmountMinor, "USD", "pending", now, purchaseType).run();
+  if(!await reserveAssistCheckout(input,checkoutId,reference,"flutterwave",now))return json({error:"analytics_payment_already_pending_or_unavailable"},409);
 
   const requestBroker = async (experience: "inline" | "hosted") => {
     const brokerUrl = String(env.FLUTTERWAVE_CHECKOUT_BROKER_URL || "https://mkety.com/api/payments/flutterwave/start");
@@ -3167,6 +3205,7 @@ async function handleNowPaymentsPaymentWebhook(request: Request, env: Env): Prom
   const expectedAmountMinor = Number(checkout.canonical_amount_minor || 0);
   if (actualAmountMinor !== expectedAmountMinor) return json({ error: "payment_quote_mismatch" }, 400);
 
+  if(checkout.analytics_payment_link_id&&(String(payload.price_currency||"").toUpperCase()!=="USD"||(checkout.provider_pay_currency&&String(payload.pay_currency||"").toLowerCase()!==String(checkout.provider_pay_currency).toLowerCase())))return json({error:"payment_quote_mismatch"},400);
   const actualPaidFiatMinor = payload.actually_paid_fiat == null ? null : parsePaymentAmountMinor(payload.actually_paid_fiat);
   const payCurrency = String(payload.pay_currency || "").trim().toLowerCase() || null;
   if (status !== "finished") {
@@ -3177,6 +3216,7 @@ async function handleNowPaymentsPaymentWebhook(request: Request, env: Env): Prom
            provider_actual_paid_fiat_minor=COALESCE(?,provider_actual_paid_fiat_minor)
        WHERE id=? AND status IN ('pending','failed')`,
     ).bind(paymentId || null, paymentId || null, status || "unknown", payCurrency, actualPaidFiatMinor, checkout.id).run();
+    if(checkout.analytics_payment_link_id&&["expired","failed"].includes(status))await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkout.id).run();
     return json({ ok: true, settled: false, status });
   }
   if (!paymentId) return json({ error: "invalid_payment_payload" }, 400);
@@ -3267,6 +3307,7 @@ async function verifyAssistPaymentCheckout(env: Env, checkout: any, submittedPay
        WHERE id=? AND status IN ('pending','failed')`,
     ).bind(paymentId, paymentId, providerStatus || "unknown", actualCurrency || null, actualPaidFiatMinor, checkout.id).run();
     if (providerStatus !== "finished") {
+      if(checkout.analytics_payment_link_id&&["expired","failed"].includes(providerStatus))await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkout.id).run();
       return json({
         status: providerStatus === "expired" || providerStatus === "failed" ? "failed" : "pending",
         providerStatus: providerStatus || "unknown",
@@ -3302,7 +3343,7 @@ async function handlePaymentReturn(url: URL, env: Env): Promise<Response> {
   const reference = String(url.searchParams.get("reference") || "");
   const checkout = reference
     ? await env.DB.prepare(
-        `SELECT pc.customer_id,pc.status,d.hostname
+        `SELECT pc.customer_id,pc.status,pc.analytics_payment_link_id,d.hostname
          FROM payment_checkouts pc
          JOIN customer_domains d ON d.customer_id=pc.customer_id AND d.is_primary=1
          WHERE pc.reference=? LIMIT 1`,
@@ -3311,7 +3352,8 @@ async function handlePaymentReturn(url: URL, env: Env): Promise<Response> {
   const destination = checkout?.hostname
     ? `https://${checkout.hostname}/?payment=${encodeURIComponent(reference)}&status=${encodeURIComponent(String(checkout.status || "pending"))}`
     : `https://${env.PORTAL_CNAME_TARGET}/`;
-  return Response.redirect(destination, 302);
+  const target=new URL(destination);if(checkout?.hostname&&checkout.analytics_payment_link_id)target.searchParams.set("analyticsPay",String(checkout.analytics_payment_link_id));
+  return Response.redirect(target.toString(), 302);
 }
 
 async function recordAuthFailure(db: D1Database, scopeKey: string, now: number) {
