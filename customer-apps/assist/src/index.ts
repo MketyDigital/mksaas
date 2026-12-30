@@ -1,6 +1,7 @@
 import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { handleAnalyticsOperatorApi, handleGrowthAnalyticsRedirect, purgeGrowthAnalyticsVisits } from "./growth/analytics";
+import { handleAnalyticsCommercialOps, purgeAnalyticsQuotes } from "./growth/analytics-commercial";
 import { processGrowthAnalyticsRollups, purgeAnalyticsObservations } from "./growth/analytics-rollups";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -183,6 +184,7 @@ export default {
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processDueGrowthStudio(env).catch(()=>{console.error("growth studio reconciliation failed");})]:[]),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthEvidenceRetention(env.DB,env.MEDIA).catch(()=>{console.error("growth evidence retention failed");})]:[]),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthAnalyticsRollups(env.DB).then(()=>Promise.all([purgeGrowthAnalyticsVisits(env.DB),purgeAnalyticsObservations(env.DB)])).catch(()=>{console.error("growth analytics maintenance failed");})]:[]),
+      ...(Math.floor(_controller.scheduledTime/60000)%1440===0?[purgeAnalyticsQuotes(env.DB).catch(()=>{console.error("growth analytics quote cleanup failed");})]:[]),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),
@@ -706,6 +708,8 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     return operatorLoginPage();
   }
 
+  const analyticsCommercialResponse=await handleAnalyticsCommercialOps(request,env.DB,operator.operatorUserId);
+  if(analyticsCommercialResponse)return analyticsCommercialResponse;
   const analyticsOperatorResponse = await handleAnalyticsOperatorApi(request, env.DB, operator.operatorUserId);
   if (analyticsOperatorResponse) return analyticsOperatorResponse;
   const growthOperatorResponse = await handleGrowthOperatorApi(request, env.DB, operator.operatorUserId);

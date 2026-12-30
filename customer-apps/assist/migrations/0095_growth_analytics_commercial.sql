@@ -1,0 +1,109 @@
+-- Commercial control is independent of Growth admission and inference.
+ALTER TABLE feature_policy ADD COLUMN growth_analytics_paused INTEGER NOT NULL DEFAULT 0 CHECK(growth_analytics_paused IN (0,1));
+ALTER TABLE feature_policy ADD COLUMN growth_analytics_monthly_limit INTEGER NOT NULL DEFAULT 0 CHECK(growth_analytics_monthly_limit BETWEEN 0 AND 1000000000);
+ALTER TABLE feature_policy ADD COLUMN growth_analytics_price_minor INTEGER NOT NULL DEFAULT 500 CHECK(growth_analytics_price_minor BETWEEN 1 AND 1000000);
+ALTER TABLE feature_policy ADD COLUMN growth_analytics_wallet_enabled INTEGER NOT NULL DEFAULT 0 CHECK(growth_analytics_wallet_enabled IN (0,1));
+CREATE TABLE growth_analytics_months (
+ customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+ period TEXT NOT NULL,
+ used INTEGER NOT NULL DEFAULT 0 CHECK(used>=0),
+ extra INTEGER NOT NULL DEFAULT 0 CHECK(extra>=0),
+ PRIMARY KEY(customer_id,period)
+) WITHOUT ROWID;
+-- Store the admission month, not historical event date. Delayed events do not debit past months.
+-- BEFORE gates do not write. AFTER counts only a successfully inserted, deduplicated event.
+CREATE TRIGGER growth_analytics_observation_quota BEFORE INSERT ON growth_analytics_observations
+WHEN NOT EXISTS (
+ SELECT 1 FROM feature_policy f JOIN customers c ON c.id=f.customer_id AND c.status='active'
+ LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
+ WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1
+ AND f.growth_analytics_paused=0 AND COALESCE(m.used,0)<f.growth_analytics_monthly_limit+COALESCE(m.extra,0)
+)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER growth_analytics_observation_meter AFTER INSERT ON growth_analytics_observations
+BEGIN
+ INSERT INTO growth_analytics_months(customer_id,period,used) VALUES(NEW.customer_id,strftime('%Y-%m','now'),1)
+ ON CONFLICT(customer_id,period) DO UPDATE SET used=used+1;
+END;
+CREATE TRIGGER growth_analytics_visit_quota BEFORE INSERT ON growth_analytics_visits
+WHEN NOT EXISTS (
+ SELECT 1 FROM growth_analytics_links l JOIN feature_policy f ON f.customer_id=l.customer_id
+ JOIN customers c ON c.id=f.customer_id AND c.status='active'
+ LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
+ WHERE l.id=NEW.link_id AND l.capture_enabled=1 AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1
+ AND f.growth_analytics_paused=0 AND COALESCE(m.used,0)<f.growth_analytics_monthly_limit+COALESCE(m.extra,0)
+)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER growth_analytics_visit_meter AFTER INSERT ON growth_analytics_visits
+BEGIN
+ INSERT INTO growth_analytics_months(customer_id,period,used)
+ SELECT customer_id,strftime('%Y-%m','now'),1 FROM growth_analytics_links WHERE id=NEW.link_id
+ ON CONFLICT(customer_id,period) DO UPDATE SET used=used+1;
+END;
+CREATE TABLE growth_analytics_quotes (
+ id TEXT PRIMARY KEY,
+ customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+ owner_id TEXT NOT NULL,
+ period TEXT NOT NULL,
+ events INTEGER NOT NULL CHECK(events BETWEEN 100000 AND 100000000 AND events%100000=0),
+ rate_minor INTEGER NOT NULL CHECK(rate_minor BETWEEN 1 AND 1000000),
+ amount_minor INTEGER NOT NULL CHECK(amount_minor>0 AND amount_minor*1000000=rate_minor*events),
+ atoms INTEGER NOT NULL CHECK(atoms=amount_minor*100000),
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ purchased_at INTEGER,
+ balance_after INTEGER
+);
+CREATE INDEX growth_analytics_quote_history ON growth_analytics_quotes(customer_id,created_at DESC);
+CREATE INDEX growth_analytics_quote_expiry ON growth_analytics_quotes(expires_at) WHERE purchased_at IS NULL;
+-- A quote transitions once. Trigger runs in the same atomic SQLite statement as confirmation.
+CREATE TRIGGER growth_analytics_purchase_guard BEFORE UPDATE OF purchased_at ON growth_analytics_quotes
+WHEN NEW.purchased_at IS NOT NULL AND OLD.purchased_at IS NULL
+BEGIN
+ SELECT CASE WHEN NEW.expires_at<=unixepoch() OR NEW.period<>strftime('%Y-%m','now')
+  OR NEW.id<>OLD.id OR NEW.customer_id<>OLD.customer_id OR NEW.owner_id<>OLD.owner_id
+  OR NEW.period<>OLD.period OR NEW.events<>OLD.events OR NEW.rate_minor<>OLD.rate_minor
+  OR NEW.amount_minor<>OLD.amount_minor OR NEW.atoms<>OLD.atoms OR NEW.expires_at<>OLD.expires_at
+  THEN RAISE(ABORT,'analytics_quote_invalid') END;
+ SELECT CASE WHEN NOT EXISTS (
+  SELECT 1 FROM feature_policy f JOIN customers c ON c.id=f.customer_id AND c.status='active'
+  WHERE f.customer_id=OLD.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1
+   AND f.growth_analytics_wallet_enabled=1 AND f.growth_analytics_price_minor=OLD.rate_minor
+ ) THEN RAISE(ABORT,'analytics_purchase_not_allowed') END;
+ SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM credit_accounts WHERE customer_id=OLD.customer_id AND balance>=OLD.atoms)
+  THEN RAISE(ABORT,'analytics_insufficient_balance') END;
+END;
+CREATE TRIGGER growth_analytics_purchase_settle AFTER UPDATE OF purchased_at ON growth_analytics_quotes
+WHEN OLD.purchased_at IS NULL AND NEW.purchased_at IS NOT NULL
+BEGIN
+ UPDATE credit_accounts SET balance=balance-NEW.atoms,lifetime_consumed=lifetime_consumed+NEW.atoms,updated_at=unixepoch()
+ WHERE customer_id=NEW.customer_id;
+ INSERT INTO growth_analytics_months(customer_id,period,extra) VALUES(NEW.customer_id,NEW.period,NEW.events)
+ ON CONFLICT(customer_id,period) DO UPDATE SET extra=extra+excluded.extra;
+ INSERT INTO credit_ledger(id,customer_id,delta,kind,reference_id,balance_after,metadata_json,created_at)
+ SELECT 'analytics_'||NEW.id,NEW.customer_id,-NEW.atoms,'analytics_allowance_purchase',NEW.id,balance,
+ json_object('events',NEW.events,'period',NEW.period,'amountMinor',NEW.amount_minor,'currency','USD'),unixepoch()
+ FROM credit_accounts WHERE customer_id=NEW.customer_id;
+ UPDATE growth_analytics_quotes SET balance_after=(SELECT balance FROM credit_accounts WHERE customer_id=NEW.customer_id) WHERE id=NEW.id;
+END;
+CREATE TRIGGER growth_analytics_purchase_immutable BEFORE UPDATE ON growth_analytics_quotes
+WHEN OLD.purchased_at IS NOT NULL AND (
+ NEW.purchased_at IS NOT OLD.purchased_at OR NEW.id<>OLD.id OR NEW.customer_id<>OLD.customer_id
+ OR NEW.owner_id<>OLD.owner_id OR NEW.period<>OLD.period OR NEW.events<>OLD.events OR NEW.atoms<>OLD.atoms
+ OR NEW.rate_minor<>OLD.rate_minor OR NEW.amount_minor<>OLD.amount_minor OR NEW.created_at<>OLD.created_at OR NEW.expires_at<>OLD.expires_at
+)
+BEGIN SELECT RAISE(ABORT,'analytics_purchase_immutable'); END;
+CREATE TABLE growth_analytics_grants (
+ id TEXT PRIMARY KEY,
+ customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+ period TEXT NOT NULL,
+ events INTEGER NOT NULL CHECK(events BETWEEN 1 AND 1000000000),
+ operator_id TEXT NOT NULL,
+ reason TEXT NOT NULL,
+ created_at INTEGER NOT NULL
+);
+CREATE TRIGGER growth_analytics_grant_apply AFTER INSERT ON growth_analytics_grants
+BEGIN
+ INSERT INTO growth_analytics_months(customer_id,period,extra) VALUES(NEW.customer_id,NEW.period,NEW.events)
+ ON CONFLICT(customer_id,period) DO UPDATE SET extra=extra+excluded.extra;
+END;

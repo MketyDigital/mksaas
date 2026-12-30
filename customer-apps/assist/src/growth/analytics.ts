@@ -1,3 +1,4 @@
+import { analyticsUsage } from "./analytics-commercial.ts";
 /** Analytics foundation. No dependence on platform DB, no inference or routine logs. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
 type Background={waitUntil(promise:Promise<unknown>):void};
@@ -15,7 +16,7 @@ export function analyticsNativeTarget(row:any):string|null{
  return null;
 }
 const fields=`g.id AS campaign_id,g.acquisition_mode,g.general_invite_url,s.verified_bot_username,s.verified_at,g.status AS campaign_status,
- l.id AS link_id,l.capture_enabled,
+ l.id AS link_id,l.capture_enabled,fp.growth_analytics_paused AS collection_paused,
  CASE WHEN fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1 AND c.status='active' AND p.enabled=1 THEN 1 ELSE 0 END AS entitled`;
 const joins=`FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id
  JOIN feature_policy fp ON fp.customer_id=g.customer_id
@@ -82,7 +83,8 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const daily=await db.prepare("SELECT day,metric,value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? ORDER BY day,metric").bind(...scope,firstDay,lastDay).all<any>();
  const totals:Record<string,number>={};for(const item of daily.results??[])totals[item.metric]=(totals[item.metric]??0)+Number(item.value);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors ORDER BY stream").bind().all<any>();
- return json({nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+ const usage=await analyticsUsage(db,session.customerId);
+ return json({usage,nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
   captureEnabled:Number(row.capture_enabled)===1,daily:daily.results??[],totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 
@@ -97,12 +99,13 @@ export async function handleGrowthAnalyticsRedirect(request:Request,db:D1Databas
  const row=await db.prepare("SELECT "+fields+" "+joins+" WHERE l.id=?").bind(slug).first<any>();
  const target=row&&analyticsNativeTarget(row);
  if(!target)return new Response("Link unavailable",{status:404,headers:baseHeaders});
- if(request.method==="GET"&&ctx&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&row.campaign_status!=="archived"&&row.verified_at){
+ const preview=/prefetch|prerender|preview/i.test((request.headers.get("purpose")||"")+" "+(request.headers.get("sec-purpose")||""))||/facebookexternalhit|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|whatsapp|bingbot|googlebot/i.test(request.headers.get("user-agent")||"");
+ if(request.method==="GET"&&!preview&&ctx&&Number(row.collection_paused)===0&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&row.campaign_status!=="archived"&&row.verified_at){
   // Atomic recheck prevents delayed writes after owner/Operator revocation.
   // Raw requests, not human or unique counts. Best effort, no retries.
   ctx.waitUntil(db.prepare(`INSERT INTO growth_analytics_visits(link_id,occurred_at)
    SELECT l.id,? FROM growth_analytics_links l
-   JOIN feature_policy fp ON fp.customer_id=l.customer_id AND fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
+   JOIN feature_policy fp ON fp.customer_id=l.customer_id AND fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1 AND fp.growth_analytics_paused=0
    JOIN customers c ON c.id=l.customer_id AND c.status='active'
    JOIN growth_assistant_policies p ON p.customer_id=l.customer_id AND p.assistant_id=l.assistant_id AND p.enabled=1
    JOIN growth_campaigns g ON g.customer_id=l.customer_id AND g.assistant_id=l.assistant_id AND g.id=l.campaign_id AND g.status<>'archived'
