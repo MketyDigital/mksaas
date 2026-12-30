@@ -15,7 +15,7 @@ export function normalizeAnalyticsPublicResource(input:unknown,publicHost:string
   const u=new URL(input),h=u.hostname.toLowerCase().replace(/\.$/,"");
   if(u.protocol!=="https:"||u.username||u.password||u.port||!h.includes(".")||/^[0-9.]+$/.test(h)||h.includes(":")||/\.(local|localhost|internal|test|invalid)$/.test(h)||h==="t.me"||h.endsWith(".t.me")||h==="telegram.me"||h.endsWith(".telegram.me")||h==="telegram.dog"||h.endsWith(".telegram.dog")||h==="telegram.org"||h.endsWith(".telegram.org")||h===publicHost.toLowerCase()||h==="mkety.app"||h.endsWith(".mkety.app")||h==="mkety.com"||h.endsWith(".mkety.com"))return null;
   if(/(?:^|[\/_-])(?:auth|login|password|reset|recovery|checkout|payment|oauth|verify|verification|secret|token)(?:$|[\/_-])/i.test(decodeURIComponent(u.pathname)))return null;
-  for(const key of u.searchParams.keys())if(/token|secret|password|session|signature|auth|payment/i.test(key))return null;
+  let sensitive=false;u.searchParams.forEach((_value,key)=>{if(/token|secret|password|session|signature|auth|payment/i.test(key))sensitive=true});if(sensitive)return null;
   return u.toString();
  }catch{return null}
 }

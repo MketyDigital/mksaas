@@ -30,7 +30,7 @@ async function fixture(){
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
  INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_id,verified_bot_username,verified_at,updated_at) VALUES ('g1','c1','a1','bot1','ExampleBot',1,1),('g2','c2','a2','bot2','OtherBot',1,1);`);
- const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){if(/^\s*SELECT\b/i.test(sql))return {results:db.prepare(sql).all(...args),meta:{changes:0}};return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
  return {db,adapter};
 }
 const host="mkety-assist.mkety.app",owner={customerId:"c1",userId:"owner",role:"owner"};
@@ -286,4 +286,30 @@ test("membership snapshots use explicit owner refresh and a six-hour cooldown",a
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,0);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_months").get().n,0);
  assert.equal((await(await call()).json()).snapshot.general_count,500);
+});
+
+test("owner requests and custom Ops quote settle through the same atomic wallet path",async()=>{
+ const {db,adapter}=await fixture(),ownerPath="/api/growth/analytics/allowance-requests",opsPath="/api/ops/growth-analytics-allowance-requests";
+ const requestId="a".repeat(32),quoteId="b".repeat(32);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_wallet_enabled=1,growth_analytics_paused=1 WHERE customer_id='c1'");
+ const ownerCall=(path,method,body,session=owner)=>handleAnalyticsWalletApi(req(path,method,body),adapter,session);
+ const ops=(body)=>handleAnalyticsCommercialOps(req(opsPath,"POST",body),adapter,"ops");
+ assert.equal((await ownerCall(ownerPath,"POST",{events:200000,requestId},{...owner,role:"admin"})).status,403);
+ assert.equal((await ownerCall(ownerPath,"POST",{events:200000,requestId})).status,200);
+ assert.equal((await ownerCall(ownerPath,"POST",{events:200000,requestId})).status,200);
+ assert.equal((await ownerCall(ownerPath,"POST",{events:200000,requestId:"c".repeat(32)})).status,409);
+ const offer={customerId:"c1",requestId,decision:"quote",note:"Custom plan",quoteId,amountMinor:125};
+ assert.equal((await ops({...offer,customerId:"c2"})).status,404);
+ assert.equal((await ops(offer)).status,200);assert.equal((await ops(offer)).status,200);
+ assert.equal(db.prepare("SELECT balance FROM credit_accounts WHERE customer_id='c1'").get().balance,100000000);
+ assert.equal((await ownerCall("/api/growth/analytics/purchase","POST",{quoteId,confirmed:true},{...owner,userId:"other"})).status,404);
+ assert.equal((await ownerCall("/api/growth/analytics/purchase","POST",{quoteId,confirmed:true})).status,200);
+ assert.equal((await ownerCall("/api/growth/analytics/purchase","POST",{quoteId,confirmed:true})).status,200);
+ assert.equal(db.prepare("SELECT balance FROM credit_accounts WHERE customer_id='c1'").get().balance,87500000);
+ assert.equal(db.prepare("SELECT extra FROM growth_analytics_months WHERE customer_id='c1'").get().extra,200000);
+ assert.equal(db.prepare("SELECT growth_analytics_paused FROM feature_policy WHERE customer_id='c1'").get().growth_analytics_paused,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger").get().n,1);
+ const history=await(await ownerCall(ownerPath,"GET")).json();
+ assert.equal(history.requests[0].status,"purchased");assert.equal(history.purchases[0].amount_minor,125);
+ assert.equal((await ops({...offer,decision:"decline"})).status,409);
 });

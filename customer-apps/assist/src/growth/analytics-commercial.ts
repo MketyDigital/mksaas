@@ -1,3 +1,4 @@
+import {handleAnalyticsAllowanceOwner,handleAnalyticsAllowanceOps} from "./analytics-allowance.ts";
 /** Customer/workspace commercial controls; exact USD cents and existing MKredit atoms. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
 const now=()=>Math.floor(Date.now()/1000);
@@ -24,6 +25,7 @@ export async function analyticsUsage(db:D1Database,customerId:string){
  return {...r,total,remaining,state:!r.entitled?"disabled":r.paused?"operator_paused":remaining===0?"quota_exhausted":"active"};
 }
 export async function handleAnalyticsCommercialOps(request:Request,db:D1Database,operatorId:string):Promise<Response|null>{
+ const allowance=await handleAnalyticsAllowanceOps(request,db,operatorId);if(allowance)return allowance;
  const path=new URL(request.url).pathname;
  if(path!=="/api/ops/growth-analytics-policy"&&path!=="/api/ops/growth-analytics-grant")return null;
  if(request.method==="GET"&&path.endsWith("policy")){
@@ -53,6 +55,7 @@ export async function handleAnalyticsCommercialOps(request:Request,db:D1Database
  const usage=await analyticsUsage(db,b.customerId);return usage?json({ok:true,usage}):json({error:"customer_not_found"},404);
 }
 export async function handleAnalyticsWalletApi(request:Request,db:D1Database,session:Session):Promise<Response|null>{
+ const allowance=await handleAnalyticsAllowanceOwner(request,db,session);if(allowance)return allowance;
  const path=new URL(request.url).pathname;
  if(!["/api/growth/analytics/usage","/api/growth/analytics/quote","/api/growth/analytics/purchase"].includes(path))return null;
  if(!["owner","admin"].includes(session.role))return json({error:"forbidden"},403);
@@ -89,5 +92,5 @@ export async function handleAnalyticsWalletApi(request:Request,db:D1Database,ses
  return receipt?json({ok:true,receipt}):json({error:"analytics_quote_not_found"},404);
 }
 export async function purgeAnalyticsQuotes(db:D1Database,at=now()){
- await db.prepare("DELETE FROM growth_analytics_quotes WHERE id IN (SELECT id FROM growth_analytics_quotes WHERE purchased_at IS NULL AND expires_at<? ORDER BY expires_at LIMIT 1000)").bind(at-86400).run();
+ await db.prepare("DELETE FROM growth_analytics_quotes WHERE id IN (SELECT id FROM growth_analytics_quotes WHERE purchased_at IS NULL AND request_id IS NULL AND expires_at<? ORDER BY expires_at LIMIT 1000)").bind(at-86400).run();
 }

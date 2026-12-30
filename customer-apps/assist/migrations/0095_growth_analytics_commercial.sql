@@ -60,6 +60,21 @@ WHEN OLD.growth_analytics_source_limit>0 AND NEW.growth_analytics_source_limit=0
 BEGIN
  UPDATE growth_analytics_links SET capture_enabled=0,updated_at=unixepoch() WHERE customer_id=NEW.customer_id AND is_default=0 AND capture_enabled=1;
 END;
+CREATE TABLE growth_analytics_allowance_requests (
+ id TEXT PRIMARY KEY,
+ customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+ owner_id TEXT NOT NULL,
+ period TEXT NOT NULL,
+ events INTEGER NOT NULL CHECK(events BETWEEN 100000 AND 100000000 AND events%100000=0),
+ status TEXT NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','quoted','declined','purchased')),
+ created_at INTEGER NOT NULL,
+ decided_at INTEGER,
+ operator_id TEXT,
+ note TEXT NOT NULL DEFAULT '',
+ UNIQUE(customer_id,owner_id,id)
+);
+CREATE INDEX growth_analytics_requests_history ON growth_analytics_allowance_requests(customer_id,created_at DESC,id);
+CREATE UNIQUE INDEX growth_analytics_request_one_pending ON growth_analytics_allowance_requests(customer_id,period) WHERE status='requested';
 CREATE TABLE growth_analytics_quotes (
  id TEXT PRIMARY KEY,
  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
@@ -67,7 +82,8 @@ CREATE TABLE growth_analytics_quotes (
  period TEXT NOT NULL,
  events INTEGER NOT NULL CHECK(events BETWEEN 100000 AND 100000000 AND events%100000=0),
  rate_minor INTEGER NOT NULL CHECK(rate_minor BETWEEN 1 AND 1000000),
- amount_minor INTEGER NOT NULL CHECK(amount_minor>0 AND amount_minor*1000000=rate_minor*events),
+ request_id TEXT UNIQUE REFERENCES growth_analytics_allowance_requests(id),
+ amount_minor INTEGER NOT NULL CHECK(amount_minor>0 AND (request_id IS NOT NULL OR amount_minor*1000000=rate_minor*events)),
  atoms INTEGER NOT NULL CHECK(atoms=amount_minor*100000),
  created_at INTEGER NOT NULL,
  expires_at INTEGER NOT NULL,
@@ -80,18 +96,20 @@ CREATE INDEX growth_analytics_quote_expiry ON growth_analytics_quotes(expires_at
 CREATE TRIGGER growth_analytics_purchase_guard BEFORE UPDATE OF purchased_at ON growth_analytics_quotes
 WHEN NEW.purchased_at IS NOT NULL AND OLD.purchased_at IS NULL
 BEGIN
- SELECT CASE WHEN NEW.expires_at<=unixepoch() OR NEW.period<>strftime('%Y-%m','now')
+ SELECT RAISE(ABORT,'analytics_quote_invalid') WHERE NEW.expires_at<=unixepoch() OR NEW.period<>strftime('%Y-%m','now')
   OR NEW.id<>OLD.id OR NEW.customer_id<>OLD.customer_id OR NEW.owner_id<>OLD.owner_id
   OR NEW.period<>OLD.period OR NEW.events<>OLD.events OR NEW.rate_minor<>OLD.rate_minor
   OR NEW.amount_minor<>OLD.amount_minor OR NEW.atoms<>OLD.atoms OR NEW.expires_at<>OLD.expires_at
-  THEN RAISE(ABORT,'analytics_quote_invalid') END;
- SELECT CASE WHEN NOT EXISTS (
+  OR NEW.request_id IS NOT OLD.request_id;
+ SELECT RAISE(ABORT,'analytics_purchase_not_allowed') WHERE NOT EXISTS (
   SELECT 1 FROM feature_policy f JOIN customers c ON c.id=f.customer_id AND c.status='active'
   WHERE f.customer_id=OLD.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1
-   AND f.growth_analytics_wallet_enabled=1 AND f.growth_analytics_price_minor=OLD.rate_minor
- ) THEN RAISE(ABORT,'analytics_purchase_not_allowed') END;
- SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM credit_accounts WHERE customer_id=OLD.customer_id AND balance>=OLD.atoms)
-  THEN RAISE(ABORT,'analytics_insufficient_balance') END;
+   AND f.growth_analytics_wallet_enabled=1 AND f.telegram_enabled=1 AND (OLD.request_id IS NOT NULL OR f.growth_analytics_price_minor=OLD.rate_minor)
+ );
+ SELECT RAISE(ABORT,'analytics_purchase_not_allowed') WHERE OLD.request_id IS NOT NULL AND NOT EXISTS (
+ SELECT 1 FROM growth_analytics_allowance_requests r WHERE r.id=OLD.request_id AND r.customer_id=OLD.customer_id AND r.owner_id=OLD.owner_id AND r.period=OLD.period AND r.events=OLD.events AND r.status='quoted'
+ );
+ SELECT RAISE(ABORT,'analytics_insufficient_balance') WHERE NOT EXISTS (SELECT 1 FROM credit_accounts WHERE customer_id=OLD.customer_id AND balance>=OLD.atoms);
 END;
 CREATE TRIGGER growth_analytics_purchase_settle AFTER UPDATE OF purchased_at ON growth_analytics_quotes
 WHEN OLD.purchased_at IS NULL AND NEW.purchased_at IS NOT NULL
@@ -104,13 +122,14 @@ BEGIN
  SELECT 'analytics_'||NEW.id,NEW.customer_id,-NEW.atoms,'analytics_allowance_purchase',NEW.id,balance,
  json_object('events',NEW.events,'period',NEW.period,'amountMinor',NEW.amount_minor,'currency','USD'),unixepoch()
  FROM credit_accounts WHERE customer_id=NEW.customer_id;
+ UPDATE growth_analytics_allowance_requests SET status='purchased' WHERE id=NEW.request_id AND customer_id=NEW.customer_id AND status='quoted';
  UPDATE growth_analytics_quotes SET balance_after=(SELECT balance FROM credit_accounts WHERE customer_id=NEW.customer_id) WHERE id=NEW.id;
 END;
 CREATE TRIGGER growth_analytics_purchase_immutable BEFORE UPDATE ON growth_analytics_quotes
 WHEN OLD.purchased_at IS NOT NULL AND (
  NEW.purchased_at IS NOT OLD.purchased_at OR NEW.id<>OLD.id OR NEW.customer_id<>OLD.customer_id
  OR NEW.owner_id<>OLD.owner_id OR NEW.period<>OLD.period OR NEW.events<>OLD.events OR NEW.atoms<>OLD.atoms
- OR NEW.rate_minor<>OLD.rate_minor OR NEW.amount_minor<>OLD.amount_minor OR NEW.created_at<>OLD.created_at OR NEW.expires_at<>OLD.expires_at
+ OR NEW.request_id IS NOT OLD.request_id OR NEW.rate_minor<>OLD.rate_minor OR NEW.amount_minor<>OLD.amount_minor OR NEW.created_at<>OLD.created_at OR NEW.expires_at<>OLD.expires_at
 )
 BEGIN SELECT RAISE(ABORT,'analytics_purchase_immutable'); END;
 CREATE TABLE growth_analytics_grants (
@@ -122,6 +141,7 @@ CREATE TABLE growth_analytics_grants (
  reason TEXT NOT NULL,
  created_at INTEGER NOT NULL
 );
+CREATE INDEX growth_analytics_grants_history ON growth_analytics_grants(customer_id,created_at DESC,id);
 CREATE TRIGGER growth_analytics_grant_apply AFTER INSERT ON growth_analytics_grants
 BEGIN
  INSERT INTO growth_analytics_months(customer_id,period,extra) VALUES(NEW.customer_id,NEW.period,NEW.events)
