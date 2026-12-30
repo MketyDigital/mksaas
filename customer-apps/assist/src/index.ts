@@ -1,5 +1,6 @@
 import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
+import { handleAnalyticsOperatorApi, handleGrowthAnalyticsRedirect, purgeGrowthAnalyticsVisits } from "./growth/analytics";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueGrowthStudio, processDueGrowthJoins, processDueGrowthDeliveries, processDueGrowthVipReviews, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
@@ -92,11 +93,12 @@ type Session = {
 const encoder = new TextEncoder();
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     try {
       const url = new URL(request.url);
       const host = url.hostname.toLowerCase();
 
+      if (host === env.PORTAL_CNAME_TARGET && url.pathname.startsWith("/t/")) return handleGrowthAnalyticsRedirect(request, env.DB, ctx);
       const assistantWebhook = await handleAssistantTelegramWebhook(request, env);
       if (assistantWebhook) return assistantWebhook;
 
@@ -179,6 +181,7 @@ export default {
       processActiveGrowthCron(env).catch(() => { console.error("growth scheduler gate failed"); }),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processDueGrowthStudio(env).catch(()=>{console.error("growth studio reconciliation failed");})]:[]),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthEvidenceRetention(env.DB,env.MEDIA).catch(()=>{console.error("growth evidence retention failed");})]:[]),
+      ...(Math.floor(_controller.scheduledTime/60000)%60===0?[purgeGrowthAnalyticsVisits(env.DB).catch(()=>{console.error("growth analytics retention failed");})]:[]),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),
@@ -702,6 +705,8 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     return operatorLoginPage();
   }
 
+  const analyticsOperatorResponse = await handleAnalyticsOperatorApi(request, env.DB, operator.operatorUserId);
+  if (analyticsOperatorResponse) return analyticsOperatorResponse;
   const growthOperatorResponse = await handleGrowthOperatorApi(request, env.DB, operator.operatorUserId);
   if (growthOperatorResponse) return growthOperatorResponse;
 

@@ -9,6 +9,7 @@ import { ingestGrowthJoin, ingestGrowthMembership, recoverGrowthJoins } from "./
 import { handleGrowthCampaignApi, growthTelegramCall } from "./growth/config";
 import { ingestGrowthStudioPost, reconcileGrowthStudio } from "./growth/studio";
 import { handleGrowthPolicyApi } from "./growth/policy";
+import { handleGrowthAnalyticsApi } from "./growth/analytics";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
 import { recoverDueReplyJobs } from "./queues/recovery";
@@ -104,6 +105,8 @@ export async function handleRuntimeApi(
   const growthPolicyResponse = await handleGrowthPolicyApi(request, env.DB, customer.customerId, session);
   if (growthPolicyResponse) return growthPolicyResponse;
   if (url.pathname.startsWith("/api/growth/campaigns")) {
+    const analyticsResponse=await handleGrowthAnalyticsApi(request,env.DB,session,env.PORTAL_CNAME_TARGET);
+    if(analyticsResponse)return analyticsResponse;
     const growthResponse = await handleGrowthCampaignApi(request, env.DB, session, {
       media: env.MEDIA,
       getToken: assistantId => getAssistantSecret(env, assistantId, "telegram_bot_token"),

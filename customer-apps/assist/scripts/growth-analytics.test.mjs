@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {DatabaseSync} from "node:sqlite";
+import {analyticsNativeTarget,handleAnalyticsOperatorApi,handleGrowthAnalyticsApi,handleGrowthAnalyticsRedirect,purgeGrowthAnalyticsVisits} from "../src/growth/analytics.ts";
+async function fixture(){
+ const db=new DatabaseSync(":memory:");db.exec(`PRAGMA foreign_keys=ON;
+ CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT); INSERT INTO customers VALUES ('c1','active'),('c2','active');
+ CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT); INSERT INTO assistants VALUES ('a1','c1'),('a2','c2');
+ CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c1',1,1),('c2',1,1);
+ CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');
+ CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
+ CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1;
+ INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
+ INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
+ INSERT INTO growth_campaign_settings(campaign_id,customer_id,assistant_id,verified_bot_username,verified_at,updated_at) VALUES ('g1','c1','a1','ExampleBot',1,1),('g2','c2','a2','OtherBot',1,1);`);
+ const adapter={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}},async batch(stmts){db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}}};
+ return {db,adapter};
+}
+const host="mkety-assist.mkety.app",owner={customerId:"c1",userId:"owner",role:"owner"};
+const req=(path,method="GET",body)=>new Request("https://"+host+path,{method,...(body?{headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{})});
+test("native destination validation and bot campaign start",()=>{
+ assert.equal(analyticsNativeTarget({acquisition_mode:"channel_first",general_invite_url:"https://evil.test/"}),null);
+ assert.equal(analyticsNativeTarget({acquisition_mode:"bot_first",verified_bot_username:"ExampleBot",campaign_id:"g1"}),"https://t.me/ExampleBot?start=gc_g1");
+});
+test("operator and owner gate, stable redirect, opt-out, cross-tenant and retention",async()=>{
+ const {db,adapter}=await fixture(),path="/api/growth/campaigns/g1/analytics";
+ const call=(method="GET",body,session=owner,p=path)=>handleGrowthAnalyticsApi(req(p,method,body),adapter,session,host);
+ const grant=enabled=>handleAnalyticsOperatorApi(req("/api/ops/growth-analytics-entitlement","PATCH",{customerId:"c1",enabled}),adapter,"ops");
+ assert.equal((await call()).status,403);
+ assert.equal((await grant(true)).status,200);
+ assert.equal((await call("PATCH",{enabled:true},{...owner,role:"admin"})).status,403);
+ assert.equal((await call("GET",undefined,{...owner,customerId:"c2"})).status,404);
+ assert.equal((await call("PATCH",{enabled:true})).status,200);
+ let d=await (await call()).json();assert.equal(d.nativeUrl,"https://t.me/+example123");assert.equal(d.captureEnabled,true);
+ const pending=[],ctx={waitUntil(p){pending.push(p)}};
+ const click=method=>handleGrowthAnalyticsRedirect(new Request(d.trackedUrl,{method}),adapter,ctx);
+ assert.equal((await click("GET")).headers.get("location"),d.nativeUrl);
+ await Promise.all(pending.splice(0));assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_visits").get().n,1);
+ await click("HEAD");assert.equal(pending.length,0);
+ assert.equal((await grant(false)).status,200);assert.equal((await call()).status,403);
+ assert.equal((await click("GET")).status,302);assert.equal(pending.length,0);
+ assert.equal((await grant(true)).status,200);let after=await (await call()).json();assert.equal(after.captureEnabled,false);assert.equal(after.trackedUrl,d.trackedUrl);
+ assert.equal((await call("PATCH",{enabled:true})).status,200);
+ await click("GET");await Promise.all(pending.splice(0));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_visits").get().n,2);
+ assert.equal((await call("PATCH",{enabled:false})).status,200);assert.equal((await click("GET")).status,302);assert.equal(pending.length,0);
+ await purgeGrowthAnalyticsVisits(adapter,Math.floor(Date.now()/1000)+31*86400);assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_visits").get().n,0);
+});
