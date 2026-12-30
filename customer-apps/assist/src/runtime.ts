@@ -110,7 +110,14 @@ export async function handleRuntimeApi(
     const walletResponse=await handleAnalyticsWalletApi(request,env.DB,session);if(walletResponse)return walletResponse;
   }
   if (url.pathname.startsWith("/api/growth/campaigns")) {
-    const analyticsResponse=await handleGrowthAnalyticsApi(request,env.DB,session,env.PORTAL_CNAME_TARGET);
+    const analyticsResponse=await handleGrowthAnalyticsApi(request,env.DB,session,env.PORTAL_CNAME_TARGET,{
+      createGeneralInvite:async(assistantId,botId,chatId,label)=>{
+        const token=await getAssistantSecret(env,assistantId,"telegram_bot_token");if(!token)return null;
+        const me=await growthTelegramCall(token,"getMe");if(!me.ok||String(me.result?.id)!==botId)return null;
+        const created=await growthTelegramCall(token,"createChatInviteLink",{chat_id:chatId,name:("Assist "+label).slice(0,32),creates_join_request:true});
+        return created.ok&&created.result?.creates_join_request===true&&String(created.result?.creator?.id)===botId?String(created.result.invite_link??""):null;
+      }
+    });
     if(analyticsResponse)return analyticsResponse;
     const growthResponse = await handleGrowthCampaignApi(request, env.DB, session, {
       media: env.MEDIA,
@@ -2258,7 +2265,7 @@ export async function syncTelegramBusinessWebhookCapabilities(env: AssistEnv): P
 function growthActionDeps(env:AssistEnv,assistant:any,token:string){
   const customerId=String(assistant.customer_id),assistantId=String(assistant.id);
   return {
-    token,
+    token,analyticsEnabled:Number(assistant.growth_analytics_enabled)===1&&Number(assistant.growth_analytics_paused)===0,
     canInteract:async(userId:string,chatId:string)=>{
       const sender=await effectiveSenderControl(env.DB,customerId,assistantId,"telegram",userId);
       if(sender.state!=="active")return false;

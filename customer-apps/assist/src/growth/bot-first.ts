@@ -1,9 +1,10 @@
+import { resolveAnalyticsSourceCampaign, observeAnalyticsBotStartSafely } from "./analytics-observations.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthVipMenuMembership, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
 import { growthTelegramPayload } from "./telegram.ts";
 import { ensureVipTemplateCommands } from "./actions.ts";
 const seconds=()=>Math.floor(Date.now()/1000);
-type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;now?:()=>number};
+type Deps={token:string;analyticsEnabled?:boolean;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;now?:()=>number};
 const invitePattern=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/;
 export function campaignStartKey(text:string):string|null{
  return /^\/start gc_([A-Za-z0-9_-]{1,48})$/.exec(text.trim())?.[1]??null;
@@ -18,11 +19,12 @@ function status(response:Awaited<ReturnType<typeof growthTelegramCall>>){
  return outcome==="sent"?"sent":outcome==="unknown"?"unknown":"failed";
 }
 export async function handleGrowthCampaignStart(db:D1Database,customerId:string,assistantId:string,message:any,updateId:string,deps:Deps):Promise<boolean>{
- const text=String(message?.text??"").trim(),key=campaignStartKey(text);
- if((!key&&text!=="/start")||message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||
+ const text=String(message?.text??"").trim(),key=campaignStartKey(text),source=/^\/start gs_([a-f0-9]{32})$/.exec(text)?.[1]??null;
+ if((!key&&!source&&text!=="/start")||message?.chat?.type!=="private"||message?.business_connection_id||message?.from?.is_bot||
  !/^\d{1,20}$/.test(String(message?.from?.id??""))||!/^\d{1,20}$/.test(String(message?.chat?.id??""))||
  !Number.isSafeInteger(message.date)||!/^\d{1,16}$/.test(updateId)||!Number.isSafeInteger(Number(updateId)))return false;
  let id=key;
+ if(source){id=await resolveAnalyticsSourceCampaign(db,customerId,assistantId,source);if(!id)return true}
  if(!id){
   const rows=await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? LIMIT 2").bind(customerId,assistantId).all<any>();
   if(rows.results?.length!==1)return false;id=String(rows.results[0].id);
@@ -46,6 +48,7 @@ export async function handleGrowthCampaignStart(db:D1Database,customerId:string,
  const claimId=crypto.randomUUID();
  const claim=await db.prepare("INSERT OR IGNORE INTO growth_start_events(id,customer_id,assistant_id,campaign_id,contact_id,telegram_update_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(claimId,customerId,assistantId,id,current.id,updateId,at,at).run();
  if(!Number(claim.meta.changes||0))return true;
+ if(deps.analyticsEnabled)await observeAnalyticsBotStartSafely(db,{customerId,assistantId,campaignId:id,userId,updateId,occurredAt:Number(message.date),sourceLinkId:source});
  const fresh=await load(db,customerId,assistantId,id);
  if(!fresh){await db.prepare("UPDATE growth_start_events SET welcome_status='failed',invite_status='not_needed',updated_at=? WHERE id=?").bind(clock(),claimId).run();return true}
  const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)").bind(customerId,assistantId,id,fresh.welcome_content_id,fresh.verified_bot_id).first<any>();

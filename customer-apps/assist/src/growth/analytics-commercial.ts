@@ -14,7 +14,7 @@ export function analyticsPurchasePrice(rateMinor:number,events:number){
 }
 export async function analyticsUsage(db:D1Database,customerId:string){
  const r=await db.prepare(`SELECT f.growth_analytics_enabled AS entitled,f.growth_analytics_paused AS paused,
- f.growth_analytics_monthly_limit AS included,f.growth_analytics_price_minor AS rateMinor,f.growth_analytics_wallet_enabled AS walletEnabled,
+ f.growth_analytics_monthly_limit AS included,f.growth_analytics_price_minor AS rateMinor,f.growth_analytics_wallet_enabled AS walletEnabled,f.growth_analytics_source_limit AS sourceLimit,
  COALESCE(m.used,0) AS used,COALESCE(m.extra,0) AS extra,COALESCE(a.balance,0) AS balanceAtoms,
  strftime('%Y-%m','now') AS period
  FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
@@ -41,14 +41,14 @@ export async function handleAnalyticsCommercialOps(request:Request,db:D1Database
   const grant=await db.prepare("SELECT id,events,period FROM growth_analytics_grants WHERE id=? AND customer_id=?").bind(grantId,b.customerId).first<any>();
   return grant&&Number(grant.events)===b.events?json({ok:true,grant}):json({error:"analytics_grant_not_applied"},409);
  }
- if(!validInt(b.monthlyLimit,0,1000000000)||!validInt(b.rateMinor,1,1000000)||typeof b.paused!=="boolean"||typeof b.walletEnabled!=="boolean")return json({error:"invalid_analytics_policy"},400);
+ if(!validInt(b.monthlyLimit,0,1000000000)||!validInt(b.rateMinor,1,1000000)||typeof b.paused!=="boolean"||typeof b.walletEnabled!=="boolean"||(b.sourceLimit!==undefined&&!validInt(b.sourceLimit,0,50)))return json({error:"invalid_analytics_policy"},400);
  const at=now(),p=b.paused?1:0,w=b.walletEnabled?1:0;
  await db.batch([
-  db.prepare(`UPDATE feature_policy SET growth_analytics_monthly_limit=?,growth_analytics_price_minor=?,growth_analytics_paused=?,growth_analytics_wallet_enabled=?,updated_at=?
-   WHERE customer_id=? AND (growth_analytics_monthly_limit<>? OR growth_analytics_price_minor<>? OR growth_analytics_paused<>? OR growth_analytics_wallet_enabled<>?)`)
-   .bind(b.monthlyLimit,b.rateMinor,p,w,at,b.customerId,b.monthlyLimit,b.rateMinor,p,w),
+  db.prepare(`UPDATE feature_policy SET growth_analytics_monthly_limit=?,growth_analytics_price_minor=?,growth_analytics_paused=?,growth_analytics_wallet_enabled=?,growth_analytics_source_limit=COALESCE(?,growth_analytics_source_limit),updated_at=?
+   WHERE customer_id=? AND (growth_analytics_monthly_limit<>? OR growth_analytics_price_minor<>? OR growth_analytics_paused<>? OR growth_analytics_wallet_enabled<>? OR (? IS NOT NULL AND growth_analytics_source_limit<>?))`)
+   .bind(b.monthlyLimit,b.rateMinor,p,w,b.sourceLimit??null,at,b.customerId,b.monthlyLimit,b.rateMinor,p,w,b.sourceLimit??null,b.sourceLimit??null),
   db.prepare(`INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at)
-   SELECT ?,'operator',?,?,'growth.analytics.policy.updated','customer',?,?,? WHERE changes()>0`).bind(id(),operatorId,b.customerId,b.customerId,JSON.stringify({monthlyLimit:b.monthlyLimit,rateMinor:b.rateMinor,paused:b.paused,walletEnabled:b.walletEnabled}),at)
+   SELECT ?,'operator',?,?,'growth.analytics.policy.updated','customer',?,?,? WHERE changes()>0`).bind(id(),operatorId,b.customerId,b.customerId,JSON.stringify({monthlyLimit:b.monthlyLimit,rateMinor:b.rateMinor,paused:b.paused,walletEnabled:b.walletEnabled,sourceLimit:b.sourceLimit??null}),at)
  ]);
  const usage=await analyticsUsage(db,b.customerId);return usage?json({ok:true,usage}):json({error:"customer_not_found"},404);
 }

@@ -1,3 +1,4 @@
+import { resolveAnalyticsSourceCampaign } from "./analytics-observations.ts";
 import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
@@ -44,7 +45,8 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
  const text=String(message.text??"").trim(),userId=String(message.from.id),chatId=String(message.chat.id);
  const key=growthStartAction(text);
  if(key)return Boolean((await findAction(db,customerId,assistantId,userId,key,null))?.contact_id);
- const campaignKey=/^\/start (?:gc|gf|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
+ const named=/^\/start gs_([a-f0-9]{32})$/.exec(text)?.[1];
+ const campaignKey=named?await resolveAnalyticsSourceCampaign(db,customerId,assistantId,named):/^\/start (?:gc|gf|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(campaignKey)return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND g.id=? LIMIT 1").bind(customerId,assistantId,campaignKey).first());
  // A replacement campaign has no old contact row after a hard delete.
  // Let explicit /start reach the normal membership and interaction checks.

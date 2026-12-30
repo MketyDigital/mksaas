@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {DatabaseSync} from "node:sqlite";
 import {analyticsPurchasePrice,handleAnalyticsCommercialOps,handleAnalyticsWalletApi} from "../src/growth/analytics-commercial.ts";
-import {observeAnalyticsMembership} from "../src/growth/analytics-observations.ts";
+import {observeAnalyticsMembership,observeAnalyticsBotStartSafely,resolveAnalyticsSourceCampaign} from "../src/growth/analytics-observations.ts";
 import {rollupAnalyticsStream} from "../src/growth/analytics-rollups.ts";
 import {analyticsNativeTarget,handleAnalyticsOperatorApi,handleGrowthAnalyticsApi,handleGrowthAnalyticsRedirect,purgeGrowthAnalyticsVisits} from "../src/growth/analytics.ts";
 async function fixture(){
@@ -45,18 +45,17 @@ test("operator and owner gate, stable redirect, opt-out, cross-tenant and retent
  const pending=[],ctx={waitUntil(p){pending.push(p)}};
  const click=method=>handleGrowthAnalyticsRedirect(new Request(d.trackedUrl,{method}),adapter,ctx);
  assert.equal((await click("GET")).headers.get("location"),d.nativeUrl);
- await Promise.all(pending.splice(0));assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_visits").get().n,1);
+ await Promise.all(pending.splice(0));assert.equal(db.prepare("SELECT COALESCE(SUM(visits),0) n FROM growth_analytics_link_days").get().n,1);
  await click("HEAD");assert.equal(pending.length,0);
  assert.equal((await grant(false)).status,200);assert.equal((await call()).status,403);
  assert.equal((await click("GET")).status,302);assert.equal(pending.length,0);
  assert.equal((await grant(true)).status,200);let after=await (await call()).json();assert.equal(after.captureEnabled,false);assert.equal(after.trackedUrl,d.trackedUrl);
  assert.equal((await call("PATCH",{enabled:true})).status,200);
  await click("GET");await Promise.all(pending.splice(0));
- assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_visits").get().n,2);
+ assert.equal(db.prepare("SELECT COALESCE(SUM(visits),0) n FROM growth_analytics_link_days").get().n,2);
  assert.equal((await call("PATCH",{enabled:false})).status,200);assert.equal((await click("GET")).status,302);assert.equal(pending.length,0);
- assert.equal(await rollupAnalyticsStream(adapter,'visits'),true);assert.equal(await rollupAnalyticsStream(adapter,'visits'),false);
- assert.equal(db.prepare("SELECT SUM(value) n FROM growth_analytics_daily WHERE metric='raw_visits'").get().n,2);
- await purgeGrowthAnalyticsVisits(adapter,Math.floor(Date.now()/1000)+31*86400);assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_visits").get().n,0);
+ assert.equal((await(await call()).json()).totals.raw_visits,2);
+ await purgeGrowthAnalyticsVisits(adapter,Math.floor(Date.now()/1000)+367*86400);assert.equal(db.prepare("SELECT COALESCE(SUM(visits),0) n FROM growth_analytics_link_days").get().n,0);
 });
 
 test("authenticated observations include unknown contacts, no admission, dedup and scoped rollups",async()=>{
@@ -120,4 +119,52 @@ test("exact credit price, hard cap, owner purchase and manual pause",async()=>{
  assert.equal((await ops("/api/ops/growth-analytics-grant",grant,"POST")).status,200);
  assert.equal(db.prepare("SELECT extra FROM growth_analytics_months").get().extra,1001000);
  assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",{...update,update_id:103}),false);
+});
+
+test("named links preserve default, compact visits, source evidence and cap",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),path="/api/growth/campaigns/g1/analytics";
+ await handleAnalyticsOperatorApi(req("/api/ops/growth-analytics-entitlement","PATCH",{customerId:"c1",enabled:true}),adapter,"ops");
+ const call=(p=path,method="GET",body,session=owner,deps)=>handleGrowthAnalyticsApi(req(p,method,body),adapter,session,host,deps);
+ assert.equal((await call(path+"/links","POST",{label:"Facebook"})).status,409);
+ await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy","PATCH",{customerId:"c1",monthlyLimit:10,rateMinor:500,paused:false,walletEnabled:true,sourceLimit:1}),adapter,"ops");
+ const source=await(await call(path+"/links","POST",{label:"Facebook"})).json();
+ assert.ok(source.linkId);
+ assert.equal((await call(path+"/links","POST",{label:"TikTok"})).status,409);
+ assert.equal((await call(path,"PATCH",{enabled:true})).status,200);
+ const initial=await(await call()).json();assert.equal(initial.sources.length,2);assert.notEqual(initial.trackedUrl,source.trackedUrl);
+ const pending=[],ctx={waitUntil(p){pending.push(p)}};
+ assert.equal((await handleGrowthAnalyticsRedirect(new Request(source.trackedUrl),adapter,ctx)).headers.get("location"),initial.nativeUrl);
+ await handleGrowthAnalyticsRedirect(new Request(source.trackedUrl),adapter,ctx);
+ await Promise.all(pending.splice(0));assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_link_days").get().n,1);assert.equal(db.prepare("SELECT visits FROM growth_analytics_link_days").get().visits,2);
+ const dedicated="https://t.me/+source123";
+ assert.equal((await call(path+"/links/"+source.linkId+"/invite","POST",undefined,owner,{createGeneralInvite:async()=>dedicated})).status,200);
+ assert.equal((await handleGrowthAnalyticsRedirect(new Request(source.trackedUrl),adapter,ctx)).headers.get("location"),dedicated);
+ await Promise.all(pending.splice(0));
+ db.exec("UPDATE growth_campaigns SET status='active' WHERE id='g1'; UPDATE growth_campaign_settings SET verified_bot_id='1234' WHERE campaign_id='g1'; UPDATE assistant_channels SET external_id='1234' WHERE assistant_id='a1'; UPDATE growth_analytics_links SET source_invite_bot_id='1234' WHERE is_default=0");
+ const u={update_id:901,chat_join_request:{chat:{id:-1001,type:"channel"},from:{id:777},date:at,invite_link:{invite_link:dedicated,creator:{id:1234},creates_join_request:true}}};
+ assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",u),true);
+ assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",{...u,update_id:902,chat_join_request:{...u.chat_join_request,invite_link:{...u.chat_join_request.invite_link,creator:{id:4321}}}}),true);
+ await rollupAnalyticsStream(adapter,"observations");
+ const report=await(await call()).json(),named=report.sources.find(s=>s.id===source.linkId);
+ assert.equal(named.generalRequests,1);assert.equal(report.totals.general_request,2);assert.equal(named.visits,3);
+ await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy","PATCH",{customerId:"c1",monthlyLimit:10,rateMinor:500,paused:false,walletEnabled:true,sourceLimit:0}),adapter,"ops");
+ assert.equal((await handleGrowthAnalyticsRedirect(new Request(source.trackedUrl),adapter,ctx)).status,302);assert.equal(pending.length,0);
+});
+test("named bot alias resolves only its own campaign and preserves forwarding after revoke",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),session={...owner,customerId:"c2"},path="/api/growth/campaigns/g2/analytics";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_source_limit=2 WHERE customer_id='c2'; UPDATE growth_campaigns SET status='active' WHERE id='g2'");
+ const source=await(await handleGrowthAnalyticsApi(req(path+"/links","POST",{label:"TikTok"}),adapter,session,host)).json();
+ assert.ok(source.linkId);const redirected=await handleGrowthAnalyticsRedirect(new Request(source.trackedUrl),adapter);
+ assert.equal(redirected.headers.get("location"),"https://t.me/OtherBot?start=gs_"+source.linkId);
+ assert.equal(await resolveAnalyticsSourceCampaign(adapter,"c1","a1",source.linkId),null);
+ assert.equal(await resolveAnalyticsSourceCampaign(adapter,"c2","a2",source.linkId),"g2");
+ const start={customerId:"c2",assistantId:"a2",campaignId:"g2",userId:"777",updateId:"501",occurredAt:at,sourceLinkId:source.linkId};
+ await observeAnalyticsBotStartSafely(adapter,start);await observeAnalyticsBotStartSafely(adapter,start);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,1);
+ await rollupAnalyticsStream(adapter,"observations");
+ const report=await(await handleGrowthAnalyticsApi(req(path),adapter,session,host)).json();assert.equal(report.sources[0].botStarts,1);
+ await handleAnalyticsOperatorApi(req("/api/ops/growth-analytics-entitlement","PATCH",{customerId:"c2",enabled:false}),adapter,"ops");
+ assert.equal(await resolveAnalyticsSourceCampaign(adapter,"c2","a2",source.linkId),"g2");
+ await observeAnalyticsBotStartSafely(adapter,{...start,updateId:"502"});
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,1);
 });

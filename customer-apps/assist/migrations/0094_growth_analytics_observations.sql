@@ -7,8 +7,9 @@ CREATE TABLE growth_analytics_observations (
  bot_id TEXT NOT NULL,
  telegram_update_id TEXT NOT NULL,
  telegram_user_id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('general_request','general_join','general_leave','vip_request','vip_join','vip_leave')),
+ kind TEXT NOT NULL CHECK(kind IN ('general_request','general_join','general_leave','vip_request','vip_join','vip_leave','bot_start')),
  occurred_at INTEGER NOT NULL,
+ source_link_id TEXT REFERENCES growth_analytics_links(id) ON DELETE SET NULL,
  UNIQUE(customer_id,assistant_id,campaign_id,bot_id,telegram_update_id,kind),
  FOREIGN KEY(customer_id,assistant_id,campaign_id) REFERENCES growth_campaigns(customer_id,assistant_id,id) ON DELETE CASCADE
 );
@@ -26,11 +27,11 @@ CREATE TABLE growth_analytics_daily (
 ) WITHOUT ROWID;
 CREATE INDEX growth_analytics_daily_retention ON growth_analytics_daily(day);
 CREATE TABLE growth_analytics_rollup_cursors (
- stream TEXT PRIMARY KEY CHECK(stream IN ('visits','observations')),
+ stream TEXT PRIMARY KEY CHECK(stream='observations'),
  last_id INTEGER NOT NULL DEFAULT 0,
  rolled_up_at INTEGER
 ) WITHOUT ROWID;
-INSERT INTO growth_analytics_rollup_cursors(stream) VALUES ('visits'),('observations');
+INSERT INTO growth_analytics_rollup_cursors(stream) VALUES ('observations');
 CREATE TRIGGER growth_analytics_contact_deleted AFTER DELETE ON growth_contacts
 BEGIN
  DELETE FROM growth_analytics_observations WHERE customer_id=OLD.customer_id AND assistant_id=OLD.assistant_id AND campaign_id=OLD.campaign_id AND telegram_user_id=OLD.telegram_user_id;

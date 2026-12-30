@@ -1,32 +1,28 @@
 const now=()=>Math.floor(Date.now()/1000);
 const BATCH=5000;
 const MAX_BATCHES=4;
-type Stream="visits"|"observations";
-const table=(stream:Stream)=>stream==="visits"?"growth_analytics_visits":"growth_analytics_observations";
-/** Cursor and aggregate advance in the same serialized D1 batch. A retry cannot add a batch twice. */
-export async function rollupAnalyticsStream(db:D1Database,stream:Stream,at=now(),limit=BATCH):Promise<boolean>{
- if(!["visits","observations"].includes(stream)||!Number.isSafeInteger(limit)||limit<1||limit>BATCH)throw Error("invalid_analytics_rollup");
- const source=table(stream),batch=`SELECT * FROM ${source} WHERE id>(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream=?) ORDER BY id LIMIT ?`;
- const projection=stream==="visits"
-  ?"SELECT l.customer_id,l.assistant_id,l.campaign_id,CAST(b.occurred_at/86400 AS INTEGER),'raw_visits',COUNT(*) FROM b JOIN growth_analytics_links l ON l.id=b.link_id GROUP BY l.customer_id,l.assistant_id,l.campaign_id,CAST(b.occurred_at/86400 AS INTEGER)"
-  :"SELECT customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),kind,COUNT(*) FROM b GROUP BY customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),kind";
+/** Anonymous visits are already compact daily counters. Only membership/action observations roll up.
+ * Cursor and aggregate advance in a serialized D1 batch; retries never add a batch twice. */
+export async function rollupAnalyticsStream(db:D1Database,stream:"observations",at=now(),limit=BATCH):Promise<boolean>{
+ if(stream!=="observations"||!Number.isSafeInteger(limit)||limit<1||limit>BATCH)throw Error("invalid_analytics_rollup");
+ const batch=`SELECT * FROM growth_analytics_observations WHERE id>(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='observations') ORDER BY id LIMIT ?`;
  const results=await db.batch([
   db.prepare(`WITH b AS (${batch}) INSERT INTO growth_analytics_daily(customer_id,assistant_id,campaign_id,day,metric,value)
-   ${projection} ON CONFLICT(customer_id,assistant_id,campaign_id,day,metric) DO UPDATE SET value=value+excluded.value`).bind(stream,limit),
+   SELECT customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),kind,COUNT(*) FROM b
+   GROUP BY customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),kind
+   UNION ALL
+   SELECT customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),'source:'||source_link_id||':'||kind,COUNT(*) FROM b WHERE source_link_id IS NOT NULL
+   GROUP BY customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),source_link_id,kind
+   ON CONFLICT(customer_id,assistant_id,campaign_id,day,metric) DO UPDATE SET value=value+excluded.value`).bind(limit),
   db.prepare(`UPDATE growth_analytics_rollup_cursors SET last_id=(SELECT MAX(id) FROM (${batch})),rolled_up_at=?
-   WHERE stream=? AND EXISTS(SELECT 1 FROM ${source} WHERE id>growth_analytics_rollup_cursors.last_id)`).bind(stream,limit,at,stream)
+   WHERE stream='observations' AND EXISTS(SELECT 1 FROM growth_analytics_observations WHERE id>growth_analytics_rollup_cursors.last_id)`).bind(limit,at)
  ]);
  return Number(results[1]?.meta.changes||0)>0;
 }
-/** Bounded global work; one indexed probe when idle. Existing hourly cron only. */
 export async function processGrowthAnalyticsRollups(db:D1Database,at=now()):Promise<void>{
- const due=await db.prepare(`SELECT
- EXISTS(SELECT 1 FROM growth_analytics_visits WHERE id>(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='visits')) AS visits,
- EXISTS(SELECT 1 FROM growth_analytics_observations WHERE id>(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='observations')) AS observations`).bind().first<any>();
- for(const stream of ["visits","observations"] as const){
-  if(!Number(due?.[stream]))continue;
-  for(let n=0;n<MAX_BATCHES;n++)if(!await rollupAnalyticsStream(db,stream,at))break;
- }
+ const due=await db.prepare(`SELECT 1 AS due FROM growth_analytics_observations WHERE id>(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='observations') LIMIT 1`).bind().first<any>();
+ if(!due)return;
+ for(let n=0;n<MAX_BATCHES;n++)if(!await rollupAnalyticsStream(db,"observations",at))break;
 }
 export async function purgeAnalyticsObservations(db:D1Database,at=now()):Promise<void>{
  await db.prepare(`DELETE FROM growth_analytics_observations WHERE id IN

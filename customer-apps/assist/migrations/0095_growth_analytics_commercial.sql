@@ -3,6 +3,7 @@ ALTER TABLE feature_policy ADD COLUMN growth_analytics_paused INTEGER NOT NULL D
 ALTER TABLE feature_policy ADD COLUMN growth_analytics_monthly_limit INTEGER NOT NULL DEFAULT 0 CHECK(growth_analytics_monthly_limit BETWEEN 0 AND 1000000000);
 ALTER TABLE feature_policy ADD COLUMN growth_analytics_price_minor INTEGER NOT NULL DEFAULT 500 CHECK(growth_analytics_price_minor BETWEEN 1 AND 1000000);
 ALTER TABLE feature_policy ADD COLUMN growth_analytics_wallet_enabled INTEGER NOT NULL DEFAULT 0 CHECK(growth_analytics_wallet_enabled IN (0,1));
+ALTER TABLE feature_policy ADD COLUMN growth_analytics_source_limit INTEGER NOT NULL DEFAULT 0 CHECK(growth_analytics_source_limit BETWEEN 0 AND 50);
 CREATE TABLE growth_analytics_months (
  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
  period TEXT NOT NULL,
@@ -25,20 +26,39 @@ BEGIN
  INSERT INTO growth_analytics_months(customer_id,period,used) VALUES(NEW.customer_id,strftime('%Y-%m','now'),1)
  ON CONFLICT(customer_id,period) DO UPDATE SET used=used+1;
 END;
-CREATE TRIGGER growth_analytics_visit_quota BEFORE INSERT ON growth_analytics_visits
-WHEN NOT EXISTS (
+-- UPSERT first attempts INSERT, then UPDATE on conflict. Guard both paths; meter only the successful transition.
+CREATE TRIGGER growth_analytics_link_day_insert_guard BEFORE INSERT ON growth_analytics_link_days
+WHEN NEW.visits<>1 OR NOT EXISTS (
  SELECT 1 FROM growth_analytics_links l JOIN feature_policy f ON f.customer_id=l.customer_id
  JOIN customers c ON c.id=f.customer_id AND c.status='active'
  LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
  WHERE l.id=NEW.link_id AND l.capture_enabled=1 AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1
- AND f.growth_analytics_paused=0 AND COALESCE(m.used,0)<f.growth_analytics_monthly_limit+COALESCE(m.extra,0)
+ AND f.growth_analytics_paused=0 AND (l.is_default=1 OR f.growth_analytics_source_limit>0)
+ AND COALESCE(m.used,0)<f.growth_analytics_monthly_limit+COALESCE(m.extra,0)
 )
 BEGIN SELECT RAISE(IGNORE); END;
-CREATE TRIGGER growth_analytics_visit_meter AFTER INSERT ON growth_analytics_visits
-BEGIN
- INSERT INTO growth_analytics_months(customer_id,period,used)
+CREATE TRIGGER growth_analytics_link_day_update_guard BEFORE UPDATE ON growth_analytics_link_days
+WHEN NEW.link_id<>OLD.link_id OR NEW.day<>OLD.day OR NEW.visits<>OLD.visits+1 OR NOT EXISTS (
+ SELECT 1 FROM growth_analytics_links l JOIN feature_policy f ON f.customer_id=l.customer_id
+ JOIN customers c ON c.id=f.customer_id AND c.status='active'
+ LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
+ WHERE l.id=NEW.link_id AND l.capture_enabled=1 AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1
+ AND f.growth_analytics_paused=0 AND (l.is_default=1 OR f.growth_analytics_source_limit>0)
+ AND COALESCE(m.used,0)<f.growth_analytics_monthly_limit+COALESCE(m.extra,0)
+)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER growth_analytics_link_day_insert_meter AFTER INSERT ON growth_analytics_link_days
+BEGIN INSERT INTO growth_analytics_months(customer_id,period,used)
  SELECT customer_id,strftime('%Y-%m','now'),1 FROM growth_analytics_links WHERE id=NEW.link_id
- ON CONFLICT(customer_id,period) DO UPDATE SET used=used+1;
+ ON CONFLICT(customer_id,period) DO UPDATE SET used=used+1; END;
+CREATE TRIGGER growth_analytics_link_day_update_meter AFTER UPDATE OF visits ON growth_analytics_link_days
+BEGIN INSERT INTO growth_analytics_months(customer_id,period,used)
+ SELECT customer_id,strftime('%Y-%m','now'),1 FROM growth_analytics_links WHERE id=NEW.link_id
+ ON CONFLICT(customer_id,period) DO UPDATE SET used=used+1; END;
+CREATE TRIGGER growth_analytics_named_limit_disabled AFTER UPDATE OF growth_analytics_source_limit ON feature_policy
+WHEN OLD.growth_analytics_source_limit>0 AND NEW.growth_analytics_source_limit=0
+BEGIN
+ UPDATE growth_analytics_links SET capture_enabled=0,updated_at=unixepoch() WHERE customer_id=NEW.customer_id AND is_default=0 AND capture_enabled=1;
 END;
 CREATE TABLE growth_analytics_quotes (
  id TEXT PRIMARY KEY,
