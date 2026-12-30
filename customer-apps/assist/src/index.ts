@@ -1,6 +1,7 @@
 import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { handleAnalyticsOperatorApi, handleGrowthAnalyticsRedirect, purgeGrowthAnalyticsVisits } from "./growth/analytics";
+import { processGrowthAnalyticsRollups, purgeAnalyticsObservations } from "./growth/analytics-rollups";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueGrowthStudio, processDueGrowthJoins, processDueGrowthDeliveries, processDueGrowthVipReviews, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
@@ -181,7 +182,7 @@ export default {
       processActiveGrowthCron(env).catch(() => { console.error("growth scheduler gate failed"); }),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processDueGrowthStudio(env).catch(()=>{console.error("growth studio reconciliation failed");})]:[]),
       ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthEvidenceRetention(env.DB,env.MEDIA).catch(()=>{console.error("growth evidence retention failed");})]:[]),
-      ...(Math.floor(_controller.scheduledTime/60000)%60===0?[purgeGrowthAnalyticsVisits(env.DB).catch(()=>{console.error("growth analytics retention failed");})]:[]),
+      ...(Math.floor(_controller.scheduledTime/60000)%60===0?[processGrowthAnalyticsRollups(env.DB).then(()=>Promise.all([purgeGrowthAnalyticsVisits(env.DB),purgeAnalyticsObservations(env.DB)])).catch(()=>{console.error("growth analytics maintenance failed");})]:[]),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
       recoverReplyJobs(env,_controller.scheduledTime),

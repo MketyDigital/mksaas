@@ -12,7 +12,7 @@ CREATE TABLE growth_analytics_links (
  FOREIGN KEY(customer_id,assistant_id,campaign_id) REFERENCES growth_campaigns(customer_id,assistant_id,id) ON DELETE CASCADE
 );
 CREATE TABLE growth_analytics_visits (
- id TEXT PRIMARY KEY,
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
  link_id TEXT NOT NULL REFERENCES growth_analytics_links(id) ON DELETE CASCADE,
  occurred_at INTEGER NOT NULL
 );

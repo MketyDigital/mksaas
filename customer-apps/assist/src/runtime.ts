@@ -10,6 +10,7 @@ import { handleGrowthCampaignApi, growthTelegramCall } from "./growth/config";
 import { ingestGrowthStudioPost, reconcileGrowthStudio } from "./growth/studio";
 import { handleGrowthPolicyApi } from "./growth/policy";
 import { handleGrowthAnalyticsApi } from "./growth/analytics";
+import { observeAnalyticsMembershipSafely } from "./growth/analytics-observations";
 import { PROVIDER_MONTHLY_SPEND_SQL } from "./billing/provider-monthly-spend";
 import { FOLLOW_UP_ACTIVITY_SQL, STALE_FOLLOW_UP_DELIVERIES_SQL } from "./conversation/follow-up-queries";
 import { recoverDueReplyJobs } from "./queues/recovery";
@@ -1511,7 +1512,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
   const assistantId = match[1];
 
   const assistant = await env.DB.prepare(
-    `SELECT a.*,c.name AS customer_name,fp.vision_enabled,fp.voice_enabled,fp.knowledge_enabled,fp.human_handoff_enabled,fp.tools_enabled,fp.growth_campaigns_enabled
+    `SELECT a.*,c.name AS customer_name,fp.vision_enabled,fp.voice_enabled,fp.knowledge_enabled,fp.human_handoff_enabled,fp.tools_enabled,fp.growth_campaigns_enabled,fp.growth_analytics_enabled
      FROM assistants a
      JOIN customers c ON c.id=a.customer_id
      JOIN feature_policy fp ON fp.customer_id=a.customer_id
@@ -1557,6 +1558,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     try {
       const customerId=String(assistant.customer_id),deps={getToken:(id:string)=>getAssistantSecret(env,id,"telegram_bot_token")};
       const handled=Number(assistant.growth_campaigns_enabled)===1&&(await ingestGrowthVipJoin(env.DB,customerId,assistantId,update,deps)||await ingestGrowthJoin(env.DB,customerId,assistantId,update,deps));
+      if(Number(assistant.growth_analytics_enabled)===1)await observeAnalyticsMembershipSafely(env.DB,customerId,assistantId,update);
       return json({ok:true,growthJoin:handled});
     }catch{return json({error:"growth_join_processing_unavailable",retryable:true},503);}
   }
@@ -1586,6 +1588,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     const handled = update.chat_join_request
       ? Number(assistant.growth_campaigns_enabled) === 1 && (await ingestGrowthVipJoin(env.DB,customerId,assistantId,update,{getToken:id=>getAssistantSecret(env,id,"telegram_bot_token")}) || await ingestGrowthJoin(env.DB, customerId, assistantId, update, { getToken: id => getAssistantSecret(env,id,"telegram_bot_token") }))
       : await ingestGrowthMembership(env.DB, customerId, assistantId, update);
+    if(Number(assistant.growth_analytics_enabled)===1)await observeAnalyticsMembershipSafely(env.DB,customerId,assistantId,update);
     await markWebhook(env.DB, assistantId, updateId, handled ? "processed" : "ignored");
     return json({ ok: true, growthEvent: handled });
   }

@@ -14,7 +14,7 @@ export function analyticsNativeTarget(row:any):string|null{
   return "https://t.me/"+row.verified_bot_username+"?start=gc_"+row.campaign_id;
  return null;
 }
-const fields=`g.id AS campaign_id,g.acquisition_mode,g.general_invite_url,s.verified_bot_username,s.verified_at,
+const fields=`g.id AS campaign_id,g.acquisition_mode,g.general_invite_url,s.verified_bot_username,s.verified_at,g.status AS campaign_status,
  l.id AS link_id,l.capture_enabled,
  CASE WHEN fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1 AND c.status='active' AND p.enabled=1 THEN 1 ELSE 0 END AS entitled`;
 const joins=`FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id
@@ -74,18 +74,16 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
   return json({ok:true,enabled:body.enabled});
  }
  if(request.method!=="GET")return json({error:"method_not_allowed"},405);
- // Interim bounded preview only. Do not present this as the full analytics dashboard.
- // No new native-event scans on webhook/cron; replace with rollups before release.
- const cap=10001,scope=[session.customerId,row.assistant_id,row.campaign_id];
- const counts=await db.prepare(`SELECT COUNT(*) captured,COALESCE(SUM(general_membership='joined'),0) general_joined,
- COALESCE(SUM(vip_membership='joined'),0) vip_joined,COALESCE(SUM(reachability='blocked'),0) blocked
- FROM (SELECT general_membership,vip_membership,reachability FROM growth_contacts
- WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT ?)`).bind(...scope,cap).first<any>();
- const from=now()-30*86400;
- const visits=row.link_id?await db.prepare("SELECT COUNT(*) AS n FROM (SELECT id FROM growth_analytics_visits WHERE link_id=? AND occurred_at>=? LIMIT ?)").bind(row.link_id,from,cap).first<any>():null;
+ // Indexed daily aggregates; never scan the contact roster or raw events for this report.
+ const scope=[session.customerId,row.assistant_id,row.campaign_id];
+ const days=Number(url.searchParams.get("days")??30);
+ if(![1,7,30,90,365].includes(days))return json({error:"invalid_analytics_range"},400);
+ const lastDay=Math.floor(now()/86400),firstDay=lastDay-days+1;
+ const daily=await db.prepare("SELECT day,metric,value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? ORDER BY day,metric").bind(...scope,firstDay,lastDay).all<any>();
+ const totals:Record<string,number>={};for(const item of daily.results??[])totals[item.metric]=(totals[item.metric]??0)+Number(item.value);
+ const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors ORDER BY stream").bind().all<any>();
  return json({nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
-  captureEnabled:Number(row.capture_enabled)===1,preview:{counts,partial:Number(counts?.captured??0)>=cap,rawVisits:visits?Number(visits.n):null,visitsPartial:Number(visits?.n??0)>=cap,visitWindowDays:30,cap},
-  coverage:"bounded_preview_not_full_analytics"});
+  captureEnabled:Number(row.capture_enabled)===1,daily:daily.results??[],totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 
 /** One indexed lookup; no synchronous analytics write, no queue, no logs.
@@ -99,20 +97,22 @@ export async function handleGrowthAnalyticsRedirect(request:Request,db:D1Databas
  const row=await db.prepare("SELECT "+fields+" "+joins+" WHERE l.id=?").bind(slug).first<any>();
  const target=row&&analyticsNativeTarget(row);
  if(!target)return new Response("Link unavailable",{status:404,headers:baseHeaders});
- if(request.method==="GET"&&ctx&&Number(row.entitled)===1&&Number(row.capture_enabled)===1){
+ if(request.method==="GET"&&ctx&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&row.campaign_status!=="archived"&&row.verified_at){
   // Atomic recheck prevents delayed writes after owner/Operator revocation.
   // Raw requests, not human or unique counts. Best effort, no retries.
-  ctx.waitUntil(db.prepare(`INSERT INTO growth_analytics_visits(id,link_id,occurred_at)
-   SELECT ?,l.id,? FROM growth_analytics_links l
+  ctx.waitUntil(db.prepare(`INSERT INTO growth_analytics_visits(link_id,occurred_at)
+   SELECT l.id,? FROM growth_analytics_links l
    JOIN feature_policy fp ON fp.customer_id=l.customer_id AND fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1
    JOIN customers c ON c.id=l.customer_id AND c.status='active'
    JOIN growth_assistant_policies p ON p.customer_id=l.customer_id AND p.assistant_id=l.assistant_id AND p.enabled=1
-   WHERE l.id=? AND l.capture_enabled=1`).bind(uid(),now(),slug).run().catch(()=>undefined));
+   JOIN growth_campaigns g ON g.customer_id=l.customer_id AND g.assistant_id=l.assistant_id AND g.id=l.campaign_id AND g.status<>'archived'
+   JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id AND s.verified_at IS NOT NULL
+   WHERE l.id=? AND l.capture_enabled=1`).bind(now(),slug).run().catch(()=>undefined));
  }
  return new Response(null,{status:302,headers:{...baseHeaders,location:target}});
 }
 
 /** Bound cleanup; existing hourly cron, no additional schedule or per-visit job. */
 export async function purgeGrowthAnalyticsVisits(db:D1Database,at=now()):Promise<void>{
- await db.prepare("DELETE FROM growth_analytics_visits WHERE id IN (SELECT id FROM growth_analytics_visits WHERE occurred_at<? ORDER BY occurred_at LIMIT 5000)").bind(at-30*86400).run();
+ await db.prepare("DELETE FROM growth_analytics_visits WHERE id IN (SELECT id FROM growth_analytics_visits WHERE occurred_at<? AND id<=(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='visits') ORDER BY occurred_at LIMIT 5000)").bind(at-30*86400).run();
 }
