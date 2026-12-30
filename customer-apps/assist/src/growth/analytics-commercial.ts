@@ -1,3 +1,4 @@
+import {handleAnalyticsBackfillOps} from "./analytics-backfill.ts";
 import {handleAnalyticsAllowanceOwner,handleAnalyticsAllowanceOps} from "./analytics-allowance.ts";
 /** Customer/workspace commercial controls; exact USD cents and existing MKredit atoms. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
@@ -31,6 +32,7 @@ export function customerAnalyticsUsage(usage:any,role:string){
  return {period,used,total,remaining,state,rateMinor,walletEnabled:role==="owner"?walletEnabled:0,...(role==="owner"?{balanceAtoms:usage.balanceAtoms}:{})};
 }
 export async function handleAnalyticsCommercialOps(request:Request,db:D1Database,operatorId:string):Promise<Response|null>{
+ const backfill=await handleAnalyticsBackfillOps(request,db,operatorId);if(backfill)return backfill;
  const allowance=await handleAnalyticsAllowanceOps(request,db,operatorId);if(allowance)return allowance;
  const path=new URL(request.url).pathname;
  if(path!=="/api/ops/growth-analytics-policy"&&path!=="/api/ops/growth-analytics-grant")return null;

@@ -1,3 +1,4 @@
+import {purgeAnalyticsBackfill} from "./analytics-backfill.ts";
 import {cohortProjectionStatements,purgeAnalyticsCohorts} from "./analytics-cohorts.ts";
 const now=()=>Math.floor(Date.now()/1000);
 const BATCH=5000;
@@ -35,4 +36,5 @@ export async function purgeAnalyticsObservations(db:D1Database,at=now()):Promise
  await db.prepare(`DELETE FROM growth_analytics_daily WHERE (customer_id,assistant_id,campaign_id,day,metric) IN
  (SELECT customer_id,assistant_id,campaign_id,day,metric FROM growth_analytics_daily WHERE day<? ORDER BY day LIMIT 2000)`).bind(Math.floor(at/86400)-366).run();
  await purgeAnalyticsCohorts(db,at);
+ await purgeAnalyticsBackfill(db,at);
 }

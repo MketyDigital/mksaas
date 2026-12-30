@@ -24,8 +24,12 @@ async function fixture(){
  CREATE TABLE customer_users(customer_id TEXT,user_id TEXT,role TEXT); INSERT INTO customer_users VALUES ('c1','owner','owner'),('c2','other','owner');
  CREATE TABLE owner_credit_alert_preferences(customer_id TEXT,user_id TEXT,enabled INTEGER);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
+ CREATE TABLE growth_start_events(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,created_at INTEGER);
+ CREATE TABLE growth_action_events(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,created_at INTEGER);
+ CREATE TABLE growth_vip_join_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,requested_at INTEGER);
+ CREATE TABLE growth_vip_applications(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,created_at INTEGER);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql","0100_growth_analytics_backfill.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1,growth_analytics_monthly_limit=1000000;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
@@ -334,4 +338,20 @@ test("signed Ops adjustments cannot remove used events; history is Ops-only",asy
  const u=await(await handleAnalyticsWalletApi(req("/api/growth/analytics/usage"),adapter,owner)).json();assert.equal(u.usage.total,650);assert.equal(u.usage.remaining,250);assert.equal(u.usage.extra,undefined);
  const history=await(await handleAnalyticsWalletApi(req("/api/growth/analytics/allowance-requests"),adapter,owner)).json();assert.equal(history.grants,undefined);assert.equal(history.purchases,undefined);assert.equal(history.notices,undefined);
  const report=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics"),adapter,owner,host)).json();assert.equal(report.notices,undefined);assert.equal(report.usage.extra,undefined);
+});
+
+test("historical backfill is scoped, resumable, unmetered and separate from live observations",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),path="/api/ops/growth-analytics-backfill";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1 WHERE customer_id='c1'");
+ db.prepare("INSERT INTO growth_start_events VALUES ('s1','c1','a1','g1',?),('s2','c2','a2','g2',?),('s3','c1','a1','g1',?)").run(at-60,at-60,at+60);
+ const step=()=>handleAnalyticsCommercialOps(req(path,"POST",{customerId:"c1",campaignId:"g1"}),adapter,"ops");
+ assert.equal((await handleAnalyticsCommercialOps(req(path,"POST",{customerId:"c2",campaignId:"g1"}),adapter,"ops")).status,404);
+ for(let n=0;n<6;n++)assert.equal((await step()).status,200);
+ const done=await(await step()).json();assert.equal(done.job.status,"complete");
+ assert.equal(db.prepare("SELECT SUM(value) n FROM growth_analytics_backfill_daily WHERE metric='bot_start'").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_months").get().n,0);
+ const report=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics"),adapter,owner,host)).json();
+ assert.equal(report.historical.totals.find(r=>r.metric==="bot_start").value,1);
+ assert.equal(report.totals.bot_start,undefined);
 });

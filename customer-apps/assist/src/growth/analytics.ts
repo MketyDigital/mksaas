@@ -1,3 +1,4 @@
+import {readAnalyticsHistorical} from "./analytics-backfill.ts";
 import {readMembershipSnapshot,refreshMembershipSnapshot} from "./analytics-membership.ts";
 import {handleAnalyticsResources,purgeAnalyticsResourceDays} from "./analytics-resources.ts";
 import {readAnalyticsCohorts} from "./analytics-cohorts.ts";
@@ -204,9 +205,10 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
   botStarts:totals["source:"+s.id+":bot_start"]??null,generalRequests:totals["source:"+s.id+":general_request"]??null,generalJoins:totals["source:"+s.id+":general_join"]??null}));
  if(sources.some(s=>s.visits!==null))totals.raw_visits=sources.reduce((sum,s)=>sum+(s.visits??0),0);
  const cohorts=await readAnalyticsCohorts(db,scope,firstDay,lastDay);
+ const historical=await readAnalyticsHistorical(db,scope,firstDay,lastDay);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
- return json({usage:customerAnalyticsUsage(usage,session.role),sources,cohorts,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+ return json({usage:customerAnalyticsUsage(usage,session.role),sources,cohorts,historical,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
   captureEnabled:Number(row.capture_enabled)===1,totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 
