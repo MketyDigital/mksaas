@@ -163,6 +163,14 @@ export function growthProofLink(botUsername:string,campaignId:string){
  return "https://t.me/"+botUsername+"?start=gp_"+campaignId;
 }
 
+/** Use a wrapper only for the exact existing resource and a syntactically safe issued URL.
+ * It is saved by the authenticated analytics API, not a user message or an arbitrary query parameter. */
+export function growthResourceButtonUrl(action:{config_json?:unknown},original:string):string{
+ try{const tracked=JSON.parse(String(action.config_json||'{}')).analyticsTrackedResource;if(tracked?.original!==original||typeof tracked.url!=='string')return original;
+  const u=new URL(tracked.url);if(u.protocol==='https:'&&u.hostname==='mkety-assist.mkety.app'&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&/^\/r\/[a-f0-9]{32}$/.test(u.pathname))return u.toString();
+ }catch{}return original;
+}
+
 /** Only explicitly opted-in content actions expose their stored resource as a URL button. */
 export function growthDirectResourceUrl(action:{kind?:unknown;config_json?:unknown}):string|undefined{
  if(action.kind!=="content")return undefined;
@@ -170,5 +178,5 @@ export function growthDirectResourceUrl(action:{kind?:unknown;config_json?:unkno
  if(cfg.openResourceDirectly!==true)return undefined;
  const link=normalizeGrowthResourceLink(cfg.resourceLink?.url,cfg.resourceLink?.label);
  if(!link)throw Error("invalid_growth_resource_link");
- return link.url;
+ return growthResourceButtonUrl(action,link.url);
 }

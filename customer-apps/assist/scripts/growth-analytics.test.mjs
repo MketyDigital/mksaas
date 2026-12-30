@@ -1,3 +1,5 @@
+import {handleAnalyticsResourceRedirect,normalizeAnalyticsPublicResource} from "../src/growth/analytics-resources.ts";
+import {growthDirectResourceUrl} from "../src/growth/telegram.ts";
 import {observeGrowthLifecycle,observeGrowthLifecycleSafely} from "../src/growth/analytics-lifecycle.ts";
 import {readAnalyticsCohorts} from "../src/growth/analytics-cohorts.ts";
 import {processAnalyticsNotices,listAnalyticsNotices} from "../src/growth/analytics-notices.ts";
@@ -23,7 +25,7 @@ async function fixture(){
  CREATE TABLE owner_credit_alert_preferences(customer_id TEXT,user_id TEXT,enabled INTEGER);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1,growth_analytics_monthly_limit=1000000;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
@@ -243,4 +245,45 @@ test("cohorts count distinct subjects, move late entries and attribute downstrea
  assert.match(await exported.text(),/observed_entry_cohort/);
  db.exec("DELETE FROM growth_contacts WHERE id='ct1'");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_subjects").get().n,0);
+});
+
+test("public resource opt-in, native fallback, quota and tenant scope",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),path="/api/growth/campaigns/g1/analytics/resources",target="https://example.com/lessons";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_resource_limit=1,growth_analytics_monthly_limit=1 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ const config=JSON.stringify({openResourceDirectly:true,resourceLink:{url:target,label:"Lesson"}});
+ db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('action1','c1','a1','g1','lesson','Lesson','content',?,?)").run(config,at);
+ assert.equal(growthDirectResourceUrl({kind:"content",config_json:config}),target);
+ for(const u of ["https://t.me/+secret","https://telegram.dog/+secret","https://example.com/login","https://example.com/a?token=abc","https://127.0.0.1/","https://mkety-assist.mkety.app/"])assert.equal(normalizeAnalyticsPublicResource(u,host),null);
+ const call=(method="GET",body,session=owner)=>handleGrowthAnalyticsApi(req(path,method,body),adapter,session,host);
+ assert.equal((await call("POST",{actionId:"action1",enabled:true,confirmed:true},{...owner,role:"admin"})).status,403);
+ assert.equal((await call("POST",{actionId:"action1",enabled:true,confirmed:true},{...owner,customerId:"c2"})).status,404);
+ const enabled=await(await call("POST",{actionId:"action1",enabled:true,confirmed:true})).json();assert.ok(enabled.trackedUrl);
+ const action=()=>db.prepare("SELECT * FROM growth_actions WHERE id='action1'").get();
+ assert.equal(growthDirectResourceUrl(action()),enabled.trackedUrl);
+ const pending=[],ctx={waitUntil(p){pending.push(p)}};
+ const request=()=>new Request(enabled.trackedUrl);
+ assert.equal((await handleAnalyticsResourceRedirect(request(),adapter,host,ctx)).headers.get("location"),target);
+ await Promise.all(pending.splice(0));
+ assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,1);
+ await handleAnalyticsResourceRedirect(request(),adapter,host,ctx);assert.equal(pending.length,0);
+ assert.equal(db.prepare("SELECT visits FROM growth_analytics_resource_days").get().visits,1);
+ db.exec("UPDATE feature_policy SET growth_analytics_monthly_limit=10 WHERE customer_id='c1'");
+ await handleAnalyticsResourceRedirect(new Request(enabled.trackedUrl,{headers:{"user-agent":"TelegramBot"}}),adapter,host,ctx);assert.equal(pending.length,0);
+ assert.equal((await call("POST",{actionId:"action1",enabled:false,confirmed:true})).status,200);
+ assert.equal(growthDirectResourceUrl(action()),target);
+ assert.equal((await handleAnalyticsResourceRedirect(request(),adapter,host,ctx)).headers.get("location"),target);assert.equal(pending.length,0);
+});
+test("membership snapshots use explicit owner refresh and a six-hour cooldown",async()=>{
+ const {db,adapter}=await fixture(),path="/api/growth/campaigns/g1/analytics/membership";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ let calls=0;const deps={createGeneralInvite:async()=>null,readCounts:async(a,b,g,v)=>{calls++;assert.deepEqual([a,b,g,v],["a1","bot1","-1001","-1002"]);return {general:500,vip:42}}};
+ const call=(method="GET",session=owner)=>handleGrowthAnalyticsApi(req(path,method),adapter,session,host,deps);
+ assert.equal((await(await call()).json()).snapshot,null);assert.equal(calls,0);
+ assert.equal((await call("POST",{...owner,role:"admin"})).status,403);
+ assert.equal((await call("POST",{...owner,customerId:"c2"})).status,404);
+ const result=await(await call("POST")).json();assert.equal(result.snapshot.general_count,500);assert.equal(result.snapshot.vip_count,42);assert.equal(calls,1);
+ assert.equal((await call("POST")).status,409);assert.equal(calls,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_months").get().n,0);
+ assert.equal((await(await call()).json()).snapshot.general_count,500);
 });

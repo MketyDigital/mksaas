@@ -1,3 +1,5 @@
+import {readMembershipSnapshot,refreshMembershipSnapshot} from "./analytics-membership.ts";
+import {handleAnalyticsResources,purgeAnalyticsResourceDays} from "./analytics-resources.ts";
 import {readAnalyticsCohorts} from "./analytics-cohorts.ts";
 import {readAnalyticsContactTimeline,exportAnalyticsSummary} from "./analytics-reports.ts";
 import { listAnalyticsNotices } from "./analytics-notices.ts";
@@ -26,8 +28,8 @@ export function analyticsLinkTarget(row:any):string|null{
   return String(row.source_invite_url);
  return analyticsNativeTarget(row);
 }
-const fields=`g.id AS campaign_id,g.acquisition_mode,g.general_invite_url,g.general_chat_id,s.verified_bot_username,s.verified_bot_id,s.verified_at,g.status AS campaign_status,
- l.id AS link_id,l.capture_enabled,l.is_default,l.label,l.source_invite_url,l.source_invite_bot_id,l.source_invite_chat_id,fp.growth_analytics_source_limit AS source_limit,fp.growth_analytics_paused AS collection_paused,
+const fields=`g.id AS campaign_id,g.acquisition_mode,g.general_invite_url,g.general_chat_id,g.vip_chat_id,s.verified_bot_username,s.verified_bot_id,s.verified_at,g.status AS campaign_status,
+ l.id AS link_id,l.capture_enabled,l.is_default,l.label,l.source_invite_url,l.source_invite_bot_id,l.source_invite_chat_id,fp.growth_analytics_source_limit AS source_limit,fp.growth_analytics_resource_limit AS resource_limit,fp.growth_analytics_paused AS collection_paused,
  CASE WHEN fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1 AND c.status='active' AND p.enabled=1 THEN 1 ELSE 0 END AS entitled`;
 const joinsBase=`FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id
  JOIN feature_policy fp ON fp.customer_id=g.customer_id
@@ -56,12 +58,13 @@ export async function handleAnalyticsOperatorApi(request:Request,db:D1Database,o
 
 /** Owner/admin read; owner only changes capture. Scoped in the database, not the body. */
 type SourceDeps={
+ readCounts?:(assistantId:string,botId:string,generalChatId:string,vipChatId:string)=>Promise<{general:number|null;vip:number|null}>;
  createGeneralInvite:(assistantId:string,botId:string,chatId:string,label:string)=>Promise<string|null>;
  revokeGeneralInvite?:(assistantId:string,botId:string,chatId:string,url:string)=>Promise<unknown>;
 };
 const validLabel=(value:unknown):value is string=>typeof value==="string"&&value.trim().length>0&&value.trim().length<=60&&!/[\x00-\x1f\x7f]/.test(value);
 export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,session:Session,publicHost:string,deps?:SourceDeps):Promise<Response|null>{
- const url=new URL(request.url),report=/^\/api\/growth\/campaigns\/([A-Za-z0-9_-]{1,160})\/analytics\/(export|contacts\/([A-Za-z0-9_-]{1,160}))$/.exec(url.pathname);
+ const url=new URL(request.url),report=/^\/api\/growth\/campaigns\/([A-Za-z0-9_-]{1,160})\/analytics\/(membership|resources|export|contacts\/([A-Za-z0-9_-]{1,160}))$/.exec(url.pathname);
  const m=/^\/api\/growth\/campaigns\/([A-Za-z0-9_-]{1,160})\/analytics(?:\/(links)(?:\/([a-f0-9]{32})(?:\/(invite))?)?)?$/.exec(url.pathname)??report;
  if(!m)return null;
  if(!["owner","admin"].includes(session.role))return json({error:"forbidden"},403);
@@ -70,8 +73,15 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  if(Number(row.entitled)!==1)return json({error:"growth_analytics_not_entitled"},403);
  const native=analyticsNativeTarget(row);
  if(report){
-  if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   const scope:[string,string,string]=[session.customerId,String(row.assistant_id),String(row.campaign_id)];
+  if(report[2]==="membership"){
+   if(request.method==="GET")return json({snapshot:await readMembershipSnapshot(db,scope,row)});
+   if(request.method!=="POST")return json({error:"method_not_allowed"},405);
+   if(session.role!=="owner")return json({error:"owner_required"},403);
+   return refreshMembershipSnapshot(db,scope,row,deps?.readCounts);
+  }
+  if(report[2]==="resources")return handleAnalyticsResources(request,db,session,scope,publicHost,Number(row.resource_limit));
+  if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   if(report[3])return readAnalyticsContactTimeline(db,scope,report[3],url);
   const days=Number(url.searchParams.get("days")??30);
   if(![1,7,30,90,365].includes(days))return json({error:"invalid_analytics_range"},400);
@@ -198,7 +208,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
  const notices=await listAnalyticsNotices(db,session.customerId);
- return json({usage,notices,sources,cohorts,sourceLimit:Number(row.source_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+ return json({usage,notices,sources,cohorts,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
   captureEnabled:Number(row.capture_enabled)===1,totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 
@@ -210,11 +220,11 @@ export async function handleGrowthAnalyticsRedirect(request:Request,db:D1Databas
  const url=new URL(request.url),slug=url.pathname.slice(3);
  if(!opaque.test(slug)||url.search)return new Response("Link unavailable",{status:404,headers:baseHeaders});
  if(!["GET","HEAD"].includes(request.method))return new Response("Method not allowed",{status:405,headers:{...baseHeaders,allow:"GET, HEAD"}});
- const row=await db.prepare("SELECT "+fields+" "+joinsBase+linkJoin+" WHERE l.id=?").bind(slug).first<any>();
+ const row=await db.prepare("SELECT "+fields+",iif(COALESCE(q.used,0)<fp.growth_analytics_monthly_limit+COALESCE(q.extra,0),1,0) AS has_quota "+joinsBase+linkJoin+" LEFT JOIN growth_analytics_months q ON q.customer_id=g.customer_id AND q.period=strftime(\'%Y-%m\',\'now\') WHERE l.id=?").bind(slug).first<any>();
  const target=row&&analyticsLinkTarget(row);
  if(!target)return new Response("Link unavailable",{status:404,headers:baseHeaders});
  const preview=/prefetch|prerender|preview/i.test((request.headers.get("purpose")||"")+" "+(request.headers.get("sec-purpose")||""))||/facebookexternalhit|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|whatsapp|bingbot|googlebot/i.test(request.headers.get("user-agent")||"");
- if(request.method==="GET"&&!preview&&ctx&&Number(row.collection_paused)===0&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&(Number(row.is_default)===1||Number(row.source_limit)>0)&&row.campaign_status!=="archived"&&row.verified_at){
+ if(request.method==="GET"&&!preview&&ctx&&Number(row.has_quota)===1&&Number(row.collection_paused)===0&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&(Number(row.is_default)===1||Number(row.source_limit)>0)&&row.campaign_status!=="archived"&&row.verified_at){
   // Atomic recheck prevents delayed writes after owner/Operator revocation.
   // Raw requests, not human or unique counts. Best effort, no retries.
   ctx.waitUntil(db.prepare(`INSERT INTO growth_analytics_link_days(link_id,day,visits)
@@ -233,4 +243,5 @@ export async function handleGrowthAnalyticsRedirect(request:Request,db:D1Databas
 /** Bound cleanup; existing hourly cron, no additional schedule or per-visit job. */
 export async function purgeGrowthAnalyticsVisits(db:D1Database,at=now()):Promise<void>{
  await db.prepare("DELETE FROM growth_analytics_link_days WHERE (link_id,day) IN (SELECT link_id,day FROM growth_analytics_link_days WHERE day<? ORDER BY day LIMIT 2000)").bind(Math.floor(at/86400)-366).run();
+ await purgeAnalyticsResourceDays(db,at);
 }

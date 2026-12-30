@@ -14,6 +14,9 @@ export async function rollupAnalyticsStream(db:D1Database,stream:"observations",
    UNION ALL
    SELECT customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),'source:'||source_link_id||':'||kind,COUNT(*) FROM b WHERE source_link_id IS NOT NULL
    GROUP BY customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),source_link_id,kind
+   UNION ALL
+   SELECT customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),'action:'||detail_key,COUNT(*) FROM b WHERE kind='action_received' AND detail_key IS NOT NULL
+   GROUP BY customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),detail_key
    ON CONFLICT(customer_id,assistant_id,campaign_id,day,metric) DO UPDATE SET value=value+excluded.value`).bind(limit),
   ...cohortProjectionStatements(db,limit,at),
   db.prepare(`UPDATE growth_analytics_rollup_cursors SET last_id=(SELECT MAX(id) FROM (${batch})),rolled_up_at=?

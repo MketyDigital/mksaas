@@ -1,3 +1,4 @@
+import {handleAnalyticsResourceRedirect} from "./growth/analytics-resources";
 import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { handleAnalyticsOperatorApi, handleGrowthAnalyticsRedirect, purgeGrowthAnalyticsVisits } from "./growth/analytics";
@@ -100,6 +101,7 @@ export default {
       const url = new URL(request.url);
       const host = url.hostname.toLowerCase();
 
+      if (host === env.PORTAL_CNAME_TARGET && url.pathname.startsWith("/r/")) return handleAnalyticsResourceRedirect(request,env.DB,env.PORTAL_CNAME_TARGET,ctx);
       if (host === env.PORTAL_CNAME_TARGET && url.pathname.startsWith("/t/")) return handleGrowthAnalyticsRedirect(request, env.DB, ctx);
       const assistantWebhook = await handleAssistantTelegramWebhook(request, env);
       if (assistantWebhook) return assistantWebhook;

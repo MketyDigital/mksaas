@@ -153,7 +153,7 @@ test("human reply approval and customer delivery job commit atomically and only 
     INSERT INTO customer_users VALUES ('cus-1','user-1','admin');
     INSERT INTO users VALUES ('user-1','active','tg-1');
     INSERT INTO human_ops_actor_permissions VALUES ('cus-1','dest-1','user-1',1);
-    INSERT INTO human_approval_requests(id,customer_id,assistant_id,status,expires_at,kind) VALUES('approval-1','cus-1','assistant-1','pending',NULL,NULL,NULL,1,2000);
+    INSERT INTO human_approval_requests VALUES('approval-1','cus-1','assistant-1','pending',NULL,NULL,NULL,1,2000);
   `);
   const db={
     prepare(sql){const stmt={values:[],bind(...args){this.values=args;return this},async run(){const result=sqlite.prepare(sql).run(...this.values);return{meta:{changes:Number(result.changes)}}}};return stmt},

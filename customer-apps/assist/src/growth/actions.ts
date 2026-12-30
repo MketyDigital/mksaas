@@ -4,7 +4,7 @@ import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthVipMenuMembership, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { growthProofCommand, growthDirectResourceUrl, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { growthProofCommand, growthDirectResourceUrl, growthResourceButtonUrl, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
@@ -223,7 +223,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content){const unavailable=await call(deps.token,"sendMessage",{chat_id:chatId,text:"This content is no longer available."});await finish(db,row,claimed,growthTelegramOutcome(unavailable)==="sent"?"sent":"failed");return true}
-   const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
+   const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),resourceUrl=resource?growthResourceButtonUrl(row,resource.url):null,menu=mainMenuButton(row);
    // Carry the current inline welcome menu on the content itself. A reply keyboard
    // is already persistent; retain the existing resource/Main Menu fallback for it.
    let follow:any;
@@ -231,7 +231,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
     const current=await actionMarkup(db,row,false,membership);
     if(current?.inline_keyboard){
      const buttons=current.inline_keyboard;
-     const resourceButton=resource&&!buttons.some((r:any[])=>r.some(b=>b.url===resource.url))?[[{text:resource.label,url:resource.url}]]:[];
+     const resourceButton=resource&&!buttons.some((r:any[])=>r.some(b=>b.url===resourceUrl))?[[{text:resource.label,url:resourceUrl}]]:[];
      follow=growthWelcomeChannelMarkup(row,{inline_keyboard:[...resourceButton,...buttons]});
     }
    }catch{/* An invalid or removed welcome action must not block the requested content. */}
@@ -248,7 +248,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
     }
    }
    await sendMenuPrompt();
-   const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
+   const buttons=[...(resource?[[{text:resource.label,url:resourceUrl}]]:[]),...(menu?[[menu]]:[])];
    payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},follow??growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));
