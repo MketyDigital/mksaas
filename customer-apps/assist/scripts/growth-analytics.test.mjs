@@ -355,3 +355,45 @@ test("historical backfill is scoped, resumable, unmetered and separate from live
  assert.equal(report.historical.totals.find(r=>r.metric==="bot_start").value,1);
  assert.equal(report.totals.bot_start,undefined);
 });
+
+test("Ops usage reconciliation increases used only, preserves analytics, deduplicates and exhausts quota",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),period=new Date().toISOString().slice(0,7);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_monthly_limit=1000 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ const event={update_id:123,chat_join_request:{chat:{id:-1001,type:"channel"},from:{id:777},date:at}};
+ assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",event),true);
+ const path="/api/ops/growth-analytics-grant",body={customerId:"c1",kind:"usage",events:800,reason:"Reconciled verified uncounted events",expectedPeriod:period,requestId:"usage_adjust_123456789"};
+ const adjust=b=>handleAnalyticsCommercialOps(req(path,"POST",b),adapter,"ops");
+ assert.equal((await adjust({...body,events:-1})).status,400);
+ assert.equal((await adjust({...body,expectedPeriod:"2000-01"})).status,409);
+ assert.equal((await adjust(body)).status,200);assert.equal((await adjust(body)).status,200);
+ assert.equal((await adjust({...body,kind:"allowance"})).status,409);
+ let m=db.prepare("SELECT used,manual_used,extra FROM growth_analytics_months WHERE customer_id='c1'").get();assert.equal(m.used,801);assert.equal(m.manual_used,800);assert.equal(m.extra,0);
+ const history=await(await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-allowance-requests?customerId=c1"),adapter,"ops")).json();
+ assert.equal(history.grants[0].used_before,1);assert.equal(history.grants[0].used_after,801);assert.equal(history.grants[0].allowance_before,1000);assert.equal(history.grants[0].allowance_after,1000);
+ assert.equal((await adjust({...body,events:250,requestId:"usage_exhaust_123456789"})).status,200);
+ assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",{...event,update_id:124}),false);
+ const ops=await(await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy?customerId=c1"),adapter,"ops")).json();
+ assert.equal(ops.usage.used,1051);assert.equal(ops.usage.manualUsed,1050);assert.equal(ops.usage.observedUsed,1);assert.equal(ops.usage.total,1000);assert.equal(ops.usage.remaining,0);assert.equal(ops.usage.state,"quota_exhausted");
+ const u=await(await handleAnalyticsWalletApi(req("/api/growth/analytics/usage"),adapter,owner)).json();assert.equal(u.usage.manualUsed,undefined);assert.equal(u.usage.observedUsed,undefined);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_notices WHERE kind='threshold_100'").get().n,1);
+});
+test("UTC month rollover ignores prior usage, purchased extras and adjustments; manual pause persists",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),old=db.prepare("SELECT strftime('%Y-%m','now','start of month','-1 month') AS p").get().p;
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_wallet_enabled=1,growth_analytics_monthly_limit=1000000 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ db.prepare("INSERT INTO growth_analytics_months(customer_id,period,used,manual_used,extra) VALUES ('c1',?,1500000,500000,500000)").run(old);
+ const usage=async()=>(await(await handleAnalyticsWalletApi(req("/api/growth/analytics/usage"),adapter,owner)).json()).usage;
+ let u=await usage();assert.equal(u.used,0);assert.equal(u.total,1000000);assert.equal(u.remaining,1000000);assert.equal(u.state,"active");assert.ok(u.resetsAt>at);
+ assert.equal(new Date(u.resetsAt*1000).toISOString().slice(8),"01T00:00:00.000Z");
+ const quoteId="e".repeat(32);db.prepare("INSERT INTO growth_analytics_quotes(id,customer_id,owner_id,period,events,rate_minor,amount_minor,atoms,created_at,expires_at) VALUES (?,'c1','owner',?,1000000,500,500,50000000,?,?)").run(quoteId,old,at-100,at+600);
+ assert.equal((await handleAnalyticsWalletApi(req("/api/growth/analytics/purchase","POST",{quoteId,confirmed:true}),adapter,owner)).status,409);
+ assert.equal(db.prepare("SELECT balance FROM credit_accounts WHERE customer_id='c1'").get().balance,100000000);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_months").get().n,1);
+ db.exec("UPDATE feature_policy SET growth_analytics_paused=1 WHERE customer_id='c1'");u=await usage();assert.equal(u.remaining,1000000);assert.equal(u.state,"operator_paused");
+ db.exec("UPDATE feature_policy SET growth_analytics_paused=0 WHERE customer_id='c1'");
+ const update={update_id:999,chat_join_request:{chat:{id:-1001,type:"channel"},from:{id:777},date:at}};
+ assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",update),true);
+ u=await usage();assert.equal(u.used,1);assert.equal(u.remaining,999999);
+ assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1' AND period=?").get(old).used,1500000);
+});

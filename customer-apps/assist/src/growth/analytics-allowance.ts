@@ -13,7 +13,7 @@ export async function analyticsAllowanceHistory(db:D1Database,customerId:string)
   FROM growth_analytics_allowance_requests r LEFT JOIN growth_analytics_quotes q ON q.request_id=r.id
   WHERE r.customer_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 30`).bind(customerId),
   db.prepare("SELECT id,request_id,period,events,amount_minor,atoms,purchased_at,balance_after FROM growth_analytics_quotes WHERE customer_id=? AND purchased_at IS NOT NULL ORDER BY created_at DESC LIMIT 30").bind(customerId),
-  db.prepare("SELECT id,period,events,reason,operator_id,allowance_before,allowance_after,created_at FROM growth_analytics_grants WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 30").bind(customerId)
+  db.prepare("SELECT id,period,events,reason,operator_id,adjustment_kind,allowance_before,allowance_after,used_before,used_after,created_at FROM growth_analytics_grants WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 30").bind(customerId)
  ]);
  return {requests:requests.results??[],purchases:quotes.results??[],grants:grants.results??[],notices:await listAnalyticsNotices(db,customerId),limit:30};
 }

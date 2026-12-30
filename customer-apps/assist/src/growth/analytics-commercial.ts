@@ -17,19 +17,19 @@ export function analyticsPurchasePrice(rateMinor:number,events:number){
 export async function analyticsUsage(db:D1Database,customerId:string){
  const r=await db.prepare(`SELECT f.growth_analytics_enabled AS entitled,f.growth_analytics_paused AS paused,
  f.growth_analytics_monthly_limit AS included,f.growth_analytics_price_minor AS rateMinor,f.growth_analytics_wallet_enabled AS walletEnabled,f.growth_analytics_source_limit AS sourceLimit,f.growth_analytics_resource_limit AS resourceLimit,
- COALESCE(m.used,0) AS used,COALESCE(m.extra,0) AS extra,COALESCE(a.balance,0) AS balanceAtoms,
- strftime('%Y-%m','now') AS period
+ COALESCE(m.used,0) AS used,COALESCE(m.manual_used,0) AS manualUsed,COALESCE(m.extra,0) AS extra,COALESCE(a.balance,0) AS balanceAtoms,
+ strftime('%Y-%m','now') AS period,unixepoch('now','start of month','+1 month') AS resetsAt
  FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
  LEFT JOIN credit_accounts a ON a.customer_id=f.customer_id WHERE f.customer_id=?`).bind(customerId).first<any>();
  if(!r)return null;
  const total=Math.max(0,Number(r.included)+Number(r.extra)),remaining=Math.max(0,total-Number(r.used));
- return {...r,total,remaining,state:!r.entitled?"disabled":r.paused?"operator_paused":remaining===0?"quota_exhausted":"active"};
+ return {...r,total,remaining,observedUsed:Number(r.used)-Number(r.manualUsed),state:!r.entitled?"disabled":r.paused?"operator_paused":remaining===0?"quota_exhausted":"active"};
 }
 /** Customer projection intentionally omits included/adjustment breakdown and Ops controls. */
 export function customerAnalyticsUsage(usage:any,role:string){
  if(!usage)return null;
- const {period,used,total,remaining,state,rateMinor,walletEnabled}=usage;
- return {period,used,total,remaining,state,rateMinor,walletEnabled:role==="owner"?walletEnabled:0,...(role==="owner"?{balanceAtoms:usage.balanceAtoms}:{})};
+ const {period,used,total,remaining,state,rateMinor,walletEnabled,resetsAt}=usage;
+ return {period,used,total,remaining,state,rateMinor,resetsAt,walletEnabled:role==="owner"?walletEnabled:0,...(role==="owner"?{balanceAtoms:usage.balanceAtoms}:{})};
 }
 export async function handleAnalyticsCommercialOps(request:Request,db:D1Database,operatorId:string):Promise<Response|null>{
  const backfill=await handleAnalyticsBackfillOps(request,db,operatorId);if(backfill)return backfill;
@@ -44,17 +44,19 @@ export async function handleAnalyticsCommercialOps(request:Request,db:D1Database
  const b=await request.json<any>().catch(()=>null);
  if(typeof b?.customerId!=="string"||!b.customerId||b.customerId.length>160)return json({error:"invalid_customer"},400);
  if(path.endsWith("grant")){
+  const kind=b.kind??"allowance",expectedPeriod=b.expectedPeriod??null;
+  if(!["allowance","usage"].includes(kind)||(kind==="usage"&&(!validInt(b.events,1,1000000000)||typeof expectedPeriod!=="string"))||(expectedPeriod!==null&&(typeof expectedPeriod!=="string"||!/^\d{4}-(0[1-9]|1[0-2])$/.test(expectedPeriod))))return json({error:"invalid_analytics_adjustment"},400);
   if(request.method!=="POST"||!validInt(b.events,-1000000000,1000000000)||b.events===0||typeof b.reason!=="string"||!b.reason.trim()||b.reason.length>500||typeof b.requestId!=="string"||! /^[a-zA-Z0-9_-]{16,80}$/.test(b.requestId))return json({error:"invalid_analytics_grant"},400);
   const grantId=b.customerId+":"+b.requestId;
   // Check the idempotency key before attempting a negative adjustment: a replay must
   // not re-evaluate a balance that was already reduced by the original transaction.
   try{
-   await db.prepare(`INSERT OR IGNORE INTO growth_analytics_grants(id,customer_id,period,events,operator_id,reason,created_at)
-    SELECT ?,customer_id,strftime('%Y-%m','now'),?,?,?,? FROM feature_policy WHERE customer_id=? AND growth_analytics_enabled=1
-    AND NOT EXISTS(SELECT 1 FROM growth_analytics_grants WHERE id=?)`).bind(grantId,b.events,operatorId,b.reason.trim(),now(),b.customerId,grantId).run();
+   await db.prepare(`INSERT OR IGNORE INTO growth_analytics_grants(id,customer_id,period,adjustment_kind,events,operator_id,reason,created_at)
+    SELECT ?,customer_id,strftime('%Y-%m','now'),?,?,?,?,? FROM feature_policy WHERE customer_id=? AND growth_analytics_enabled=1
+    AND (? IS NULL OR strftime('%Y-%m','now')=?) AND NOT EXISTS(SELECT 1 FROM growth_analytics_grants WHERE id=?)`).bind(grantId,kind,b.events,operatorId,b.reason.trim(),now(),b.customerId,expectedPeriod,expectedPeriod,grantId).run();
   }catch(e){if(String(e).includes("analytics_adjustment_exceeds_unused"))return json({error:"analytics_adjustment_exceeds_unused"},409);throw e}
-  const grant=await db.prepare("SELECT id,events,period,reason,allowance_before,allowance_after FROM growth_analytics_grants WHERE id=? AND customer_id=?").bind(grantId,b.customerId).first<any>();
-  return grant&&Number(grant.events)===b.events&&grant.reason===b.reason.trim()?json({ok:true,grant}):json({error:"analytics_grant_not_applied"},409);
+  const grant=await db.prepare("SELECT id,events,period,reason,adjustment_kind,allowance_before,allowance_after,used_before,used_after FROM growth_analytics_grants WHERE id=? AND customer_id=?").bind(grantId,b.customerId).first<any>();
+  return grant&&Number(grant.events)===b.events&&grant.reason===b.reason.trim()&&grant.adjustment_kind===kind&&(expectedPeriod===null||grant.period===expectedPeriod)?json({ok:true,grant}):json({error:"analytics_grant_not_applied"},409);
  }
  if(!validInt(b.monthlyLimit,0,1000000000)||!validInt(b.rateMinor,1,1000000)||typeof b.paused!=="boolean"||typeof b.walletEnabled!=="boolean"||(b.sourceLimit!==undefined&&!validInt(b.sourceLimit,0,50))||(b.resourceLimit!==undefined&&!validInt(b.resourceLimit,0,50)))return json({error:"invalid_analytics_policy"},400);
  const at=now(),p=b.paused?1:0,w=b.walletEnabled?1:0;

@@ -7,7 +7,8 @@ ALTER TABLE feature_policy ADD COLUMN growth_analytics_source_limit INTEGER NOT 
 CREATE TABLE growth_analytics_months (
  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
  period TEXT NOT NULL,
- used INTEGER NOT NULL DEFAULT 0 CHECK(used>=0),
+ used INTEGER NOT NULL DEFAULT 0 CHECK(used BETWEEN 0 AND 9007199254740991),
+ manual_used INTEGER NOT NULL DEFAULT 0 CHECK(manual_used>=0 AND manual_used<=used),
  extra INTEGER NOT NULL DEFAULT 0 CHECK(extra BETWEEN -1000000000 AND 9007199254740991),
  PRIMARY KEY(customer_id,period)
 ) WITHOUT ROWID;
@@ -132,30 +133,38 @@ WHEN OLD.purchased_at IS NOT NULL AND (
  OR NEW.request_id IS NOT OLD.request_id OR NEW.rate_minor<>OLD.rate_minor OR NEW.amount_minor<>OLD.amount_minor OR NEW.created_at<>OLD.created_at OR NEW.expires_at<>OLD.expires_at
 )
 BEGIN SELECT RAISE(ABORT,'analytics_purchase_immutable'); END;
--- Signed allowance adjustments are operator-only, never wallet debits/refunds.
+-- Signed allowance and positive-only usage adjustments are operator-only, never wallet debits/refunds.
 CREATE TABLE growth_analytics_grants (
  id TEXT PRIMARY KEY,
  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
  period TEXT NOT NULL,
- events INTEGER NOT NULL CHECK(events BETWEEN -1000000000 AND 1000000000 AND events<>0),
+ adjustment_kind TEXT NOT NULL DEFAULT 'allowance' CHECK(adjustment_kind IN ('allowance','usage')),
+ events INTEGER NOT NULL CHECK(events BETWEEN -1000000000 AND 1000000000 AND events<>0 AND (adjustment_kind='allowance' OR events>0)),
  operator_id TEXT NOT NULL,
  reason TEXT NOT NULL,
  created_at INTEGER NOT NULL,
  allowance_before INTEGER,
- allowance_after INTEGER
+ allowance_after INTEGER,
+ used_before INTEGER,
+ used_after INTEGER
 );
 CREATE INDEX growth_analytics_grants_history ON growth_analytics_grants(customer_id,created_at DESC,id);
 CREATE TRIGGER growth_analytics_grant_guard BEFORE INSERT ON growth_analytics_grants
-WHEN NEW.events<0 AND NOT EXISTS (
+WHEN NEW.adjustment_kind='allowance' AND NEW.events<0 AND NOT EXISTS (
  SELECT 1 FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=NEW.period
  WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_monthly_limit+COALESCE(m.extra,0)+NEW.events>=COALESCE(m.used,0)
 )
 BEGIN SELECT RAISE(ABORT,'analytics_adjustment_exceeds_unused'); END;
+-- Capture both balances in the same transaction. No fabricated analytics observations.
 CREATE TRIGGER growth_analytics_grant_apply AFTER INSERT ON growth_analytics_grants
 BEGIN
- UPDATE growth_analytics_grants SET allowance_before=(SELECT f.growth_analytics_monthly_limit+COALESCE(m.extra,0) FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=NEW.period WHERE f.customer_id=NEW.customer_id),
- allowance_after=(SELECT f.growth_analytics_monthly_limit+COALESCE(m.extra,0)+NEW.events FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=NEW.period WHERE f.customer_id=NEW.customer_id)
+ UPDATE growth_analytics_grants SET
+ allowance_before=(SELECT MAX(0,f.growth_analytics_monthly_limit+COALESCE(m.extra,0)) FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=NEW.period WHERE f.customer_id=NEW.customer_id),
+ allowance_after=(SELECT MAX(0,f.growth_analytics_monthly_limit+COALESCE(m.extra,0)+iif(NEW.adjustment_kind='allowance',NEW.events,0)) FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=NEW.period WHERE f.customer_id=NEW.customer_id),
+ used_before=COALESCE((SELECT used FROM growth_analytics_months WHERE customer_id=NEW.customer_id AND period=NEW.period),0),
+ used_after=COALESCE((SELECT used FROM growth_analytics_months WHERE customer_id=NEW.customer_id AND period=NEW.period),0)+iif(NEW.adjustment_kind='usage',NEW.events,0)
  WHERE id=NEW.id;
- INSERT INTO growth_analytics_months(customer_id,period,extra) VALUES(NEW.customer_id,NEW.period,NEW.events)
- ON CONFLICT(customer_id,period) DO UPDATE SET extra=extra+excluded.extra;
+ INSERT INTO growth_analytics_months(customer_id,period,extra,used,manual_used)
+ VALUES(NEW.customer_id,NEW.period,iif(NEW.adjustment_kind='allowance',NEW.events,0),iif(NEW.adjustment_kind='usage',NEW.events,0),iif(NEW.adjustment_kind='usage',NEW.events,0))
+ ON CONFLICT(customer_id,period) DO UPDATE SET extra=extra+excluded.extra,used=used+excluded.used,manual_used=manual_used+excluded.manual_used;
 END;
