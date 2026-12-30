@@ -56,13 +56,13 @@ test("Telegram group action claim rechecks current user, destination, scope, and
   sqlite.exec(`
     CREATE TABLE human_ops_actions(token_hash TEXT PRIMARY KEY,used_at INTEGER,expires_at INTEGER,customer_id TEXT,approval_id TEXT,assistant_id TEXT,destination_id TEXT,delivery_assistant_id TEXT,action TEXT);
     CREATE TABLE human_ops_destinations(id TEXT,customer_id TEXT,delivery_assistant_id TEXT,chat_id TEXT,status TEXT,allowed_kinds_json TEXT,assistant_scope_json TEXT);
-    CREATE TABLE human_approval_requests(id TEXT,customer_id TEXT,assistant_id TEXT,status TEXT,expires_at INTEGER,kind TEXT);
+    CREATE TABLE human_approval_requests(id TEXT,customer_id TEXT,assistant_id TEXT,status TEXT,expires_at INTEGER,kind TEXT,requested_by TEXT);
     CREATE TABLE customer_users(customer_id TEXT,user_id TEXT,role TEXT);
     CREATE TABLE users(id TEXT,status TEXT,telegram_user_id TEXT);
     CREATE TABLE human_ops_actor_permissions(customer_id TEXT,destination_id TEXT,user_id TEXT,can_reply INTEGER,allowed_kinds_json TEXT);
     INSERT INTO human_ops_actions VALUES ('hash-1',NULL,2000,'cus-1','approval-1','assistant-1','dest-1','bot-1','approved');
     INSERT INTO human_ops_destinations VALUES ('dest-1','cus-1','bot-1','chat-1','active','["verify_payment"]','["assistant-1"]');
-    INSERT INTO human_approval_requests VALUES ('approval-1','cus-1','assistant-1','pending',2000,'verify_payment');
+    INSERT INTO human_approval_requests(id,customer_id,assistant_id,status,expires_at,kind) VALUES('approval-1','cus-1','assistant-1','pending',2000,'verify_payment');
     INSERT INTO customer_users VALUES ('cus-1','user-1','admin');
     INSERT INTO users VALUES ('user-1','active','tg-1');
     INSERT INTO human_ops_actor_permissions VALUES ('cus-1','dest-1','user-1',1,'["verify_payment"]');
@@ -153,7 +153,7 @@ test("human reply approval and customer delivery job commit atomically and only 
     INSERT INTO customer_users VALUES ('cus-1','user-1','admin');
     INSERT INTO users VALUES ('user-1','active','tg-1');
     INSERT INTO human_ops_actor_permissions VALUES ('cus-1','dest-1','user-1',1);
-    INSERT INTO human_approval_requests VALUES ('approval-1','cus-1','assistant-1','pending',NULL,NULL,NULL,1,2000);
+    INSERT INTO human_approval_requests VALUES('approval-1','cus-1','assistant-1','pending',NULL,NULL,NULL,1,2000);
   `);
   const db={
     prepare(sql){const stmt={values:[],bind(...args){this.values=args;return this},async run(){const result=sqlite.prepare(sql).run(...this.values);return{meta:{changes:Number(result.changes)}}}};return stmt},

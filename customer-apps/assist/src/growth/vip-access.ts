@@ -1,3 +1,4 @@
+import {observeGrowthLifecycleSafely} from "./analytics-lifecycle.ts";
 import { vipMessage } from "./vip-messages.ts";
 import { growthTelegramCall } from "./config.ts";
 import { growthTelegramOutcome, telegramMembership } from "./acquisition.ts";
@@ -6,7 +7,7 @@ const seconds=()=>Math.floor(Date.now()/1000);
 const LEASE=90,MAX_ATTEMPTS=5;
 const validUser=(v:unknown)=>/^\d{1,20}$/.test(String(v??""));
 const invitePattern=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/;
-type Deps={getToken:(id:string)=>Promise<string|null>;canDeliver?:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number;perBotLimit?:number};
+type Deps={analyticsEnabled?:boolean;getToken:(id:string)=>Promise<string|null>;canDeliver?:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number;perBotLimit?:number};
 const ACTIVE=`JOIN growth_campaigns g ON g.id=WORK.campaign_id AND g.customer_id=WORK.customer_id AND g.assistant_id=WORK.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -91,20 +92,21 @@ async function processVipJoin(db:D1Database,id:string,deps:Deps){
  const outcome=growthTelegramOutcome(response),retry=(outcome==="retry"||outcome==="unknown")&&Number(row.attempts)<MAX_ATTEMPTS;
  await finishJoin(db,row,clock(),outcome==="unknown"||retry?"unknown":"failed",retry?"vip_approval_retry":"vip_approval_failed",retry?clock()+growthRetrySeconds(response):null);
 }
-async function loadInvite(db:D1Database,id:string){
- return db.prepare(`SELECT app.*,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.vip_membership,g.vip_invite_url,g.vip_chat_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at,ct.first_name,m.instructions,m.require_photo,m.require_reference,m.customer_messages_json
+async function loadInvite(db:D1Database,id:string,analytics=false){
+ return db.prepare(`SELECT app.*,${analytics?'fp.growth_analytics_enabled AS analytics_enabled,fp.growth_analytics_paused AS analytics_paused,':''}ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.vip_membership,g.vip_invite_url,g.vip_chat_id,s.verified_bot_id,s.vip_link_bot_id,s.vip_link_verified_at,ct.first_name,m.instructions,m.require_photo,m.require_reference,m.customer_messages_json
  FROM growth_vip_applications app ${active("app")}
  JOIN growth_vip_methods m ON m.id=app.method_id AND m.customer_id=app.customer_id AND m.assistant_id=app.assistant_id AND m.campaign_id=app.campaign_id
  JOIN growth_contacts ct ON ct.id=app.contact_id AND ct.customer_id=app.customer_id AND ct.assistant_id=app.assistant_id AND ct.campaign_id=app.campaign_id
  WHERE app.id=? AND app.status='approved' AND ${granted("app")} LIMIT 1`).bind(id).first<any>();
 }
 async function finishInvite(db:D1Database,row:any,at:number,status:string,retryAt:number|null){
- await db.prepare("UPDATE growth_vip_applications SET invite_status=?,invite_retry_at=?,invite_claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND invite_status='processing' AND invite_claimed_at=?")
+ const result=await db.prepare("UPDATE growth_vip_applications SET invite_status=?,invite_retry_at=?,invite_claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND invite_status='processing' AND invite_claimed_at=?")
   .bind(status,retryAt,at,row.id,row.customer_id,row.assistant_id,row.invite_claimed_at).run();
+ if(Number(result.meta.changes||0)&&Number(row.analytics_enabled)===1&&Number(row.analytics_paused)===0){const kind=status==='sent'?'vip_invite_sent':status==='failed'?'vip_invite_failed':status==='unknown'?'vip_invite_unknown':null;if(kind)await observeGrowthLifecycleSafely(db,row,kind,row.id,at);}
 }
 async function sendInvite(db:D1Database,id:string,deps:Deps){
  const clock=deps.now??seconds,at=clock(),call=deps.call??growthTelegramCall;
- let row=await loadInvite(db,id);if(!row||row.invite_status!=="pending"||row.invite_retry_at==null||row.invite_retry_at>at)return;
+ let row=await loadInvite(db,id,deps.analyticsEnabled===true);if(!row||row.invite_status!=="pending"||row.invite_retry_at==null||row.invite_retry_at>at)return;
  const claim=await db.prepare("UPDATE growth_vip_applications SET invite_status='processing',invite_claimed_at=?,invite_retry_at=? WHERE id=? AND status='approved' AND invite_status='pending' AND invite_retry_at<=? RETURNING invite_claimed_at").bind(at,at+LEASE,id,at).first<any>();
  if(!claim)return;row={...row,...claim};
  if(row.vip_membership==="joined"){await finishInvite(db,row,clock(),"not_needed",null);return}
@@ -112,12 +114,12 @@ async function sendInvite(db:D1Database,id:string,deps:Deps){
  if(deps.canDeliver&&!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){await finishInvite(db,row,clock(),"failed",null);return}
  const token=await deps.getToken(row.assistant_id);if(!token){await finishInvite(db,row,clock(),"failed",null);return}
  if(!await reserveGrowthSend(db,row.verified_bot_id,clock(),deps.perBotLimit)){await finishInvite(db,row,clock(),"pending",clock()+60);return}
- const fresh=await loadInvite(db,id);
+ const fresh=await loadInvite(db,id,deps.analyticsEnabled===true);
  if(!fresh||fresh.invite_status!=="processing"||fresh.invite_claimed_at!==claim.invite_claimed_at||fresh.verified_bot_id!==row.verified_bot_id||fresh.private_chat_id!==row.private_chat_id||fresh.reachability!=="eligible"||fresh.vip_link_bot_id!==fresh.verified_bot_id||fresh.vip_link_verified_at==null){await finishInvite(db,row,clock(),"failed",null);return}
  if(fresh.vip_membership==="joined"){await finishInvite(db,row,clock(),"not_needed",null);return}
  const attempt=await db.prepare("UPDATE growth_vip_applications SET invite_attempts=invite_attempts+1 WHERE id=? AND invite_status='processing' AND invite_claimed_at=? AND invite_attempts<4 RETURNING invite_attempts").bind(id,row.invite_claimed_at).first<any>();
  if(!attempt){await finishInvite(db,row,clock(),"failed",null);return}
- const final=await loadInvite(db,id);
+ const final=await loadInvite(db,id,deps.analyticsEnabled===true);
  if(!final||final.invite_status!=="processing"||final.invite_claimed_at!==claim.invite_claimed_at||final.verified_bot_id!==row.verified_bot_id||final.private_chat_id!==row.private_chat_id||final.vip_invite_url!==fresh.vip_invite_url||final.vip_link_bot_id!==final.verified_bot_id||final.vip_link_verified_at==null||final.reachability!=="eligible"){await finishInvite(db,row,clock(),"failed",null);return}
  if(final.vip_membership==="joined"){await finishInvite(db,row,clock(),"not_needed",null);return}
  const response=await call(token,"sendMessage",{chat_id:final.private_chat_id,text:vipMessage(final,"invitation"),reply_markup:{inline_keyboard:[[{text:vipMessage(final,"inviteButton"),url:fresh.vip_invite_url}]]}});

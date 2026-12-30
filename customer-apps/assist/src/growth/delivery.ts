@@ -1,3 +1,4 @@
+import {observeGrowthLifecycleSafely} from "./analytics-lifecycle.ts";
 import { growthTelegramCall, type TelegramResult } from "./config.ts";
 import { growthTelegramOutcome, refreshGrowthVipMembership, actionMarkup } from "./acquisition.ts";
 import { growthDeliveryEligible, growthTelegramPayload, type GrowthAudience } from "./telegram.ts";
@@ -13,7 +14,7 @@ function boundedLimit(value:unknown,fallback:number){
 export function growthDeliveryLimits(perBot?:unknown,perTick?:unknown):GrowthDeliveryLimits{
  return {perBot:boundedLimit(perBot,DEFAULT_BOT_PER_MINUTE),perTick:boundedLimit(perTick,DEFAULT_SENDS_PER_TICK)};
 }
-type Deps={getToken:(assistantId:string)=>Promise<string|null>;canDeliver:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number;limits?:GrowthDeliveryLimits};
+type Deps={analyticsEnabled?:boolean;getToken:(assistantId:string)=>Promise<string|null>;canDeliver:(customerId:string,assistantId:string,userId:string,chatId:string)=>Promise<boolean>;call?:typeof growthTelegramCall;now?:()=>number;limits?:GrowthDeliveryLimits};
 const ACTIVE=`JOIN growth_campaigns g ON g.id=WORK.campaign_id AND g.customer_id=WORK.customer_id AND g.assistant_id=WORK.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -73,8 +74,8 @@ async function expandBroadcasts(db:D1Database,now:number){
  const complete=await db.prepare(`SELECT b.id FROM growth_broadcasts b WHERE b.status='processing' AND b.expanded_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM growth_deliveries d WHERE d.broadcast_id=b.id AND d.status IN ('scheduled','processing')) LIMIT 20`).all<any>();
  if(complete.results?.length)await db.batch(complete.results.map(b=>db.prepare("UPDATE growth_broadcasts SET status='completed' WHERE id=? AND status='processing'").bind(b.id)));
 }
-async function loadDelivery(db:D1Database,id:string){
- return db.prepare(`SELECT d.*,ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
+async function loadDelivery(db:D1Database,id:string,analytics=false){
+ return db.prepare(`SELECT d.*,${analytics?'fp.growth_analytics_enabled AS analytics_enabled,fp.growth_analytics_paused AS analytics_paused,':''}ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,ct.vip_membership,ct.vip_membership_at,ct.vip_event_id,
  g.vip_chat_id,s.verified_bot_id,s.verified_bot_username,s.external_consent_enabled,s.consent_attested_at,co.kind,co.text,co.telegram_file_id,co.entities_json,co.source_bot_id,co.studio_archived_at,
  CASE WHEN EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.sequence_key=s.auto_sequence_key AND e.version=s.auto_sequence_version) THEN 1 ELSE 0 END AS automatic_conversion,
  CASE WHEN EXISTS(SELECT 1 FROM growth_vip_entitlements v WHERE v.customer_id=d.customer_id AND v.assistant_id=d.assistant_id AND v.campaign_id=d.campaign_id AND v.contact_id=d.contact_id AND v.status='granted') THEN 'granted'
@@ -86,8 +87,9 @@ async function loadDelivery(db:D1Database,id:string){
  AND (d.enrollment_id IS NULL OR EXISTS(SELECT 1 FROM growth_enrollments e WHERE e.id=d.enrollment_id AND e.customer_id=d.customer_id AND e.assistant_id=d.assistant_id AND e.campaign_id=d.campaign_id AND e.status='active' AND e.next_step=d.step_number)) LIMIT 1`).bind(id).first<any>();
 }
 async function finish(db:D1Database,row:any,at:number,status:string,error:string|null,messageId:string|null=null,dueAt=at){
- await db.prepare("UPDATE growth_deliveries SET status=?,last_error=?,telegram_message_id=?,due_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing' AND claimed_at=?")
+ const result=await db.prepare("UPDATE growth_deliveries SET status=?,last_error=?,telegram_message_id=?,due_at=?,claimed_at=NULL,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND status='processing' AND claimed_at=?")
  .bind(status,error,messageId,dueAt,at,row.id,row.customer_id,row.assistant_id,row.claimed_at).run();
+ if(Number(result.meta.changes||0)&&Number(row.analytics_enabled)===1&&Number(row.analytics_paused)===0){const kind=status==='sent'?'delivery_sent':status==='failed'?'delivery_failed':status==='unknown'?'delivery_unknown':status==='suppressed'?'delivery_suppressed':null;if(kind)await observeGrowthLifecycleSafely(db,row,kind,row.id,at,row.broadcast_id?'broadcast':'sequence');}
 }
 function audienceOf(row:any):GrowthAudience{return Number(row.automatic_conversion)===1?"non_vip":row.audience as GrowthAudience}
 function upstreamQualified(row:any){return Number(row.external_consent_enabled)===1&&row.consent_attested_at!=null}
@@ -104,7 +106,7 @@ async function finishIfConverted(db:D1Database,row:any,at:number){
 type DeliveryTickBudget={reserved:number;exhausted:boolean;limit:number};
 async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTickBudget):Promise<boolean>{
  const clock=deps.now??seconds,call=deps.call??growthTelegramCall,at=clock();
- let row=await loadDelivery(db,id);if(!row||row.status!=="scheduled"||row.due_at>at)return false;
+ let row=await loadDelivery(db,id,deps.analyticsEnabled===true);if(!row||row.status!=="scheduled"||row.due_at>at)return false;
  const claimed=await db.prepare("UPDATE growth_deliveries SET status='processing',claimed_at=?,updated_at=? WHERE id=? AND status='scheduled' AND due_at<=? RETURNING claimed_at").bind(at,at,id,at).first<any>();
  if(!claimed)return false;row={...row,...claimed};
  if(await finishIfConverted(db,row,clock()))return true;
@@ -127,7 +129,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
    await finish(db,row,clock(),retry?"scheduled":"suppressed",check.error,null,retry?retryAt:clock());return true;
   }
  }
- const fresh=await loadDelivery(db,id);
+ const fresh=await loadDelivery(db,id,deps.analyticsEnabled===true);
  if(!fresh||fresh.status!=="processing"||fresh.claimed_at!==claimed.claimed_at||fresh.verified_bot_id!==row.verified_bot_id||fresh.private_chat_id!==row.private_chat_id){await finish(db,row,clock(),"suppressed","campaign_or_delivery_changed");return true}
  row=fresh;
  if(row.studio_archived_at!=null){await finish(db,row,clock(),"suppressed","studio_source_unavailable");return true}
@@ -151,7 +153,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  if(!increment){await finish(db,row,clock(),"failed","attempt_limit");return true}
  // Last read after asynchronous payload preparation and budget reservation. A concurrent pause,
  // opt-out, VIP conversion or transport change must not proceed on the earlier snapshot.
- const final=await loadDelivery(db,id);
+ const final=await loadDelivery(db,id,deps.analyticsEnabled===true);
  if(final&&final.status==="processing"&&final.claimed_at===row.claimed_at&&await finishIfConverted(db,final,clock()))return true;
  if(!final||final.status!=="processing"||final.claimed_at!==row.claimed_at||final.verified_bot_id!==row.verified_bot_id||final.private_chat_id!==row.private_chat_id||!eligible(final)){
   await finish(db,row,clock(),"suppressed","recipient_or_campaign_changed");return true;

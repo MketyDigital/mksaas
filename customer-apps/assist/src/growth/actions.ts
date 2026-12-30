@@ -1,12 +1,14 @@
+import {observeGrowthLifecycleSafely} from "./analytics-lifecycle.ts";
+import { resolveAnalyticsSourceCampaign } from "./analytics-observations.ts";
 import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
 import { growthTelegramCall } from "./config.ts";
 import { ACTIVE_CAMPAIGN_SQL, actionMarkup, growthVipMenuMembership, growthTelegramOutcome, telegramMembership, growthWelcomeChannelMarkup } from "./acquisition.ts";
-import { growthProofCommand, growthDirectResourceUrl, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
+import { growthProofCommand, growthDirectResourceUrl, growthResourceButtonUrl, normalizeGrowthResourceLink, isVipTemplateWelcome, growthStartAction, growthCallbackAction, growthStartLink, growthTelegramPayload, normalizeGrowthAdminUrl, growthActionMarkup } from "./telegram.ts";
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
-type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;onHuman?:(chatId:string,userId:string)=>Promise<boolean>;onVip?:(row:any,methodId:string,chatId:string,userId:string)=>Promise<boolean>};
+type Deps={token:string;analyticsEnabled?:boolean;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;onHuman?:(chatId:string,userId:string)=>Promise<boolean>;onVip?:(row:any,methodId:string,chatId:string,userId:string)=>Promise<boolean>};
 export function isGrowthOptOut(text:string):boolean{
  return /^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing|reminders|follow-?ups)|unsubscribe (?:promotions|marketing|reminders|follow-?ups)|no (?:promotions|follow-?ups))\s*[.!]?$/i.test(text.trim());
 }
@@ -44,7 +46,8 @@ export async function isExplicitOwnerGrowthInteraction(db:D1Database,customerId:
  const text=String(message.text??"").trim(),userId=String(message.from.id),chatId=String(message.chat.id);
  const key=growthStartAction(text);
  if(key)return Boolean((await findAction(db,customerId,assistantId,userId,key,null))?.contact_id);
- const campaignKey=/^\/start (?:gc|gf|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
+ const named=/^\/start gs_([a-f0-9]{32})$/.exec(text)?.[1];
+ const campaignKey=named?await resolveAnalyticsSourceCampaign(db,customerId,assistantId,named):/^\/start (?:gc|gf|gu)_([A-Za-z0-9_-]{1,48})$/.exec(text)?.[1];
  if(campaignKey)return Boolean(await db.prepare(ACTIVE_CAMPAIGN_SQL+" AND g.customer_id=? AND g.assistant_id=? AND g.id=? LIMIT 1").bind(customerId,assistantId,campaignKey).first());
  // A replacement campaign has no old contact row after a hard delete.
  // Let explicit /start reach the normal membership and interaction checks.
@@ -163,6 +166,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return true;
  if(!["content","url","ai","human","sequence","vip","menu"].includes(row.kind))return false;
  const claimed=await claim(db,row,row.contact_id,updateId);if(!claimed)return true;
+ if(deps.analyticsEnabled)await observeGrowthLifecycleSafely(db,row,"action_received",claimed,now(),String(row.id));
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
  try{
@@ -219,7 +223,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const content=await db.prepare("SELECT kind,text,telegram_file_id,entities_json FROM growth_content WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND studio_archived_at IS NULL AND (kind='text' OR source_bot_id=?)")
     .bind(row.customer_id,row.assistant_id,row.campaign_id,String(config.contentId??""),row.verified_bot_id).first<any>();
    if(!content){const unavailable=await call(deps.token,"sendMessage",{chat_id:chatId,text:"This content is no longer available."});await finish(db,row,claimed,growthTelegramOutcome(unavailable)==="sent"?"sent":"failed");return true}
-   const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),menu=mainMenuButton(row);
+   const resource=normalizeGrowthResourceLink(config.resourceLink?.url,config.resourceLink?.label),resourceUrl=resource?growthResourceButtonUrl(row,resource.url):null,menu=mainMenuButton(row);
    // Carry the current inline welcome menu on the content itself. A reply keyboard
    // is already persistent; retain the existing resource/Main Menu fallback for it.
    let follow:any;
@@ -227,7 +231,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
     const current=await actionMarkup(db,row,false,membership);
     if(current?.inline_keyboard){
      const buttons=current.inline_keyboard;
-     const resourceButton=resource&&!buttons.some((r:any[])=>r.some(b=>b.url===resource.url))?[[{text:resource.label,url:resource.url}]]:[];
+     const resourceButton=resource&&!buttons.some((r:any[])=>r.some(b=>b.url===resourceUrl))?[[{text:resource.label,url:resourceUrl}]]:[];
      follow=growthWelcomeChannelMarkup(row,{inline_keyboard:[...resourceButton,...buttons]});
     }
    }catch{/* An invalid or removed welcome action must not block the requested content. */}
@@ -244,7 +248,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
     }
    }
    await sendMenuPrompt();
-   const buttons=[...(resource?[[{text:resource.label,url:resource.url}]]:[]),...(menu?[[menu]]:[])];
+   const buttons=[...(resource?[[{text:resource.label,url:resourceUrl}]]:[]),...(menu?[[menu]]:[])];
    payload=growthTelegramPayload(chatId,{kind:content.kind,text:content.text,fileId:content.telegram_file_id??undefined,entities:JSON.parse(content.entities_json||"[]")},follow??growthWelcomeChannelMarkup(row,buttons.length?{inline_keyboard:buttons}:undefined),row.first_name??null);
   }else if(row.kind==="url"){
    const url=normalizeGrowthAdminUrl(String(config.url??row.admin_chat_url??""));

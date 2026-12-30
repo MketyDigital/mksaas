@@ -450,6 +450,33 @@ jobs:
             echo 'D1 recovery bookmark captured before first Growth migration.'
           fi
 
+      - name: Record analytics migration recovery point
+        id: analytics_preflight
+        working-directory: customer-apps/assist
+        env:
+          D1_TOKEN_SOURCE: ${{ steps.cloudflare.outputs.d1_token_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$CLOUDFLARE_API_TOKEN"
+          if [ "$D1_TOKEN_SOURCE" = "saas" ]; then token="$MKETY_ASSIST_CF_SAAS_TOKEN"; fi
+          CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 execute DB --remote --json --config wrangler.deploy.jsonc \
+            --command "PRAGMA table_info(feature_policy);" > /tmp/assist-analytics-schema.json
+          first_install="$(node - <<'NODE'
+          const fs=require('node:fs');
+          const rows=JSON.parse(fs.readFileSync('/tmp/assist-analytics-schema.json','utf8'))?.[0]?.results;
+          if(!Array.isArray(rows)||!rows.some(x=>x.name==='customer_id'))throw Error('Cannot verify existing Assist feature_policy schema');
+          console.log(rows.some(x=>x.name==='growth_analytics_enabled')?'false':'true');
+          NODE
+          )"
+          echo "first_install=$first_install" >> "$GITHUB_OUTPUT"
+          if [ "$first_install" = "true" ]; then
+            CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 time-travel info DB --config wrangler.deploy.jsonc > /tmp/assist-analytics-bookmark.txt
+            bookmark="$(grep -Eo '[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}' /tmp/assist-analytics-bookmark.txt | sort -u)"
+            [[ "$bookmark" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}$ ]] || { echo "::error::Cannot verify pre-analytics D1 recovery bookmark"; exit 1; }
+            printf '### Assist pre-analytics recovery point\n\nBookmark: `%s` (recorded %s UTC). Never restore automatically over later live writes.\n' "$bookmark" "$(date -u +%FT%TZ)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Apply Assist D1 migrations
         working-directory: customer-apps/assist
         env:
@@ -478,6 +505,25 @@ jobs:
           const row=JSON.parse(fs.readFileSync('/tmp/assist-growth-initial.json','utf8'))?.[0]?.results?.[0];
           if(!row||['entitled','enabled','active'].some(k=>row[k]==null||Number(row[k])!==0))throw Error('Growth initial disabled-state verification failed');
           console.log('Growth initial disabled-state verification passed (0 entitled workspaces, 0 enabled assistants, 0 active campaigns).');
+          NODE
+
+      - name: Verify initial analytics rollout is dormant
+        if: steps.analytics_preflight.outputs.first_install == 'true'
+        working-directory: customer-apps/assist
+        env:
+          D1_TOKEN_SOURCE: ${{ steps.cloudflare.outputs.d1_token_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$CLOUDFLARE_API_TOKEN"
+          if [ "$D1_TOKEN_SOURCE" = "saas" ]; then token="$MKETY_ASSIST_CF_SAAS_TOKEN"; fi
+          CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 execute DB --remote --json --config wrangler.deploy.jsonc \
+            --command "SELECT (SELECT COUNT(*) FROM feature_policy WHERE growth_analytics_enabled<>0 OR growth_analytics_monthly_limit<>0 OR growth_analytics_wallet_enabled<>0) AS enabled, (SELECT COUNT(*) FROM growth_analytics_months) AS usage_rows, (SELECT COUNT(*) FROM growth_analytics_payment_links) AS payment_links, (SELECT COUNT(*) FROM growth_analytics_links) AS tracked_links;" > /tmp/assist-analytics-initial.json
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const row=JSON.parse(fs.readFileSync('/tmp/assist-analytics-initial.json','utf8'))?.[0]?.results?.[0];
+          if(!row||['enabled','usage_rows','payment_links','tracked_links'].some(k=>row[k]==null||Number(row[k])!==0))throw Error('Analytics dormant rollout verification failed');
+          console.log('Analytics initial disabled-state verified: no entitled workspaces, usage, payment offers or tracked links.');
           NODE
 
       - name: Verify Sol removal and Luna route creation before Worker deploy
