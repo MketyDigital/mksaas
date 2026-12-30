@@ -1,3 +1,5 @@
+import {readAnalyticsCohorts} from "./analytics-cohorts.ts";
+import {readAnalyticsContactTimeline,exportAnalyticsSummary} from "./analytics-reports.ts";
 import { listAnalyticsNotices } from "./analytics-notices.ts";
 import { analyticsUsage } from "./analytics-commercial.ts";
 /** Analytics foundation. No dependence on platform DB, no inference or routine logs. */
@@ -59,13 +61,23 @@ type SourceDeps={
 };
 const validLabel=(value:unknown):value is string=>typeof value==="string"&&value.trim().length>0&&value.trim().length<=60&&!/[\x00-\x1f\x7f]/.test(value);
 export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,session:Session,publicHost:string,deps?:SourceDeps):Promise<Response|null>{
- const url=new URL(request.url),m=/^\/api\/growth\/campaigns\/([A-Za-z0-9_-]{1,160})\/analytics(?:\/(links)(?:\/([a-f0-9]{32})(?:\/(invite))?)?)?$/.exec(url.pathname);
+ const url=new URL(request.url),report=/^\/api\/growth\/campaigns\/([A-Za-z0-9_-]{1,160})\/analytics\/(export|contacts\/([A-Za-z0-9_-]{1,160}))$/.exec(url.pathname);
+ const m=/^\/api\/growth\/campaigns\/([A-Za-z0-9_-]{1,160})\/analytics(?:\/(links)(?:\/([a-f0-9]{32})(?:\/(invite))?)?)?$/.exec(url.pathname)??report;
  if(!m)return null;
  if(!["owner","admin"].includes(session.role))return json({error:"forbidden"},403);
  const row=await db.prepare("SELECT "+fields+",g.assistant_id "+joins+" WHERE g.customer_id=? AND g.id=?").bind(session.customerId,m[1]).first<any>();
  if(!row)return json({error:"campaign_not_found"},404);
  if(Number(row.entitled)!==1)return json({error:"growth_analytics_not_entitled"},403);
  const native=analyticsNativeTarget(row);
+ if(report){
+  if(request.method!=="GET")return json({error:"method_not_allowed"},405);
+  const scope:[string,string,string]=[session.customerId,String(row.assistant_id),String(row.campaign_id)];
+  if(report[3])return readAnalyticsContactTimeline(db,scope,report[3],url);
+  const days=Number(url.searchParams.get("days")??30);
+  if(![1,7,30,90,365].includes(days))return json({error:"invalid_analytics_range"},400);
+  const lastDay=Math.floor(now()/86400);
+  return exportAnalyticsSummary(db,scope,lastDay-days+1,lastDay);
+ }
  if(m[2]){
   if(session.role!=="owner")return json({error:"owner_required"},403);
   const scope=[session.customerId,row.assistant_id,row.campaign_id];
@@ -167,12 +179,12 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  }
  if(request.method!=="GET")return json({error:"method_not_allowed"},405);
  // Indexed daily aggregates; never scan the contact roster or raw events for this report.
- const scope=[session.customerId,row.assistant_id,row.campaign_id];
+ const scope:[string,string,string]=[session.customerId,String(row.assistant_id),String(row.campaign_id)];
  const days=Number(url.searchParams.get("days")??30);
  if(![1,7,30,90,365].includes(days))return json({error:"invalid_analytics_range"},400);
  const lastDay=Math.floor(now()/86400),firstDay=lastDay-days+1;
- const daily=await db.prepare("SELECT day,metric,value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? ORDER BY day,metric").bind(...scope,firstDay,lastDay).all<any>();
- const totals:Record<string,number>={};for(const item of daily.results??[])totals[item.metric]=(totals[item.metric]??0)+Number(item.value);
+ const summaries=await db.prepare("SELECT metric,SUM(value) AS value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? GROUP BY metric").bind(...scope,firstDay,lastDay).all<any>();
+ const totals:Record<string,number>={};for(const item of summaries.results??[])totals[item.metric]=Number(item.value);
  const sourceRows=await db.prepare(`SELECT l.id,l.label,l.is_default,l.capture_enabled,
   CASE WHEN l.is_default=0 AND ?='bot_first' THEN 'bot_start' WHEN l.is_default=0 AND l.source_invite_url IS NOT NULL AND l.source_invite_bot_id=? AND l.source_invite_chat_id=? AND ? IS NOT NULL THEN 'distinct_invite' ELSE 'click_only' END AS attribution,
   SUM(v.visits) AS visits FROM growth_analytics_links l LEFT JOIN growth_analytics_link_days v ON v.link_id=l.id AND v.day BETWEEN ? AND ?
@@ -182,11 +194,12 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
   trackedUrl:"https://"+publicHost+"/t/"+s.id,visits:s.visits==null?null:Number(s.visits),
   botStarts:totals["source:"+s.id+":bot_start"]??null,generalRequests:totals["source:"+s.id+":general_request"]??null,generalJoins:totals["source:"+s.id+":general_join"]??null}));
  if(sources.some(s=>s.visits!==null))totals.raw_visits=sources.reduce((sum,s)=>sum+(s.visits??0),0);
+ const cohorts=await readAnalyticsCohorts(db,scope,firstDay,lastDay);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
  const notices=await listAnalyticsNotices(db,session.customerId);
- return json({usage,notices,sources,sourceLimit:Number(row.source_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
-  captureEnabled:Number(row.capture_enabled)===1,daily:daily.results??[],totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
+ return json({usage,notices,sources,cohorts,sourceLimit:Number(row.source_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+  captureEnabled:Number(row.capture_enabled)===1,totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 
 /** One indexed lookup; no synchronous analytics write, no queue, no logs.

@@ -1,3 +1,4 @@
+import {cohortProjectionStatements,purgeAnalyticsCohorts} from "./analytics-cohorts.ts";
 const now=()=>Math.floor(Date.now()/1000);
 const BATCH=5000;
 const MAX_BATCHES=4;
@@ -14,10 +15,11 @@ export async function rollupAnalyticsStream(db:D1Database,stream:"observations",
    SELECT customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),'source:'||source_link_id||':'||kind,COUNT(*) FROM b WHERE source_link_id IS NOT NULL
    GROUP BY customer_id,assistant_id,campaign_id,CAST(occurred_at/86400 AS INTEGER),source_link_id,kind
    ON CONFLICT(customer_id,assistant_id,campaign_id,day,metric) DO UPDATE SET value=value+excluded.value`).bind(limit),
+  ...cohortProjectionStatements(db,limit,at),
   db.prepare(`UPDATE growth_analytics_rollup_cursors SET last_id=(SELECT MAX(id) FROM (${batch})),rolled_up_at=?
    WHERE stream='observations' AND EXISTS(SELECT 1 FROM growth_analytics_observations WHERE id>growth_analytics_rollup_cursors.last_id)`).bind(limit,at)
  ]);
- return Number(results[1]?.meta.changes||0)>0;
+ return Number(results[3]?.meta.changes||0)>0;
 }
 export async function processGrowthAnalyticsRollups(db:D1Database,at=now()):Promise<void>{
  const due=await db.prepare(`SELECT 1 AS due FROM growth_analytics_observations WHERE id>(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='observations') LIMIT 1`).bind().first<any>();
@@ -29,4 +31,5 @@ export async function purgeAnalyticsObservations(db:D1Database,at=now()):Promise
  (SELECT id FROM growth_analytics_observations WHERE occurred_at<? AND id<=(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='observations') ORDER BY occurred_at LIMIT 5000)`).bind(at-90*86400).run();
  await db.prepare(`DELETE FROM growth_analytics_daily WHERE (customer_id,assistant_id,campaign_id,day,metric) IN
  (SELECT customer_id,assistant_id,campaign_id,day,metric FROM growth_analytics_daily WHERE day<? ORDER BY day LIMIT 2000)`).bind(Math.floor(at/86400)-366).run();
+ await purgeAnalyticsCohorts(db,at);
 }

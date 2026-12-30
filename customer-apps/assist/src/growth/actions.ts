@@ -1,3 +1,4 @@
+import {observeGrowthLifecycleSafely} from "./analytics-lifecycle.ts";
 import { resolveAnalyticsSourceCampaign } from "./analytics-observations.ts";
 import { enrollGrowthContact } from "./schedule-config.ts";
 import { growthEnabled } from "./policy.ts";
@@ -7,7 +8,7 @@ import { growthProofCommand, growthDirectResourceUrl, normalizeGrowthResourceLin
 
 const now=()=>Math.floor(Date.now()/1000);
 const validId=(value:unknown)=>/^\d{1,20}$/.test(String(value??""));
-type Deps={token:string;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;onHuman?:(chatId:string,userId:string)=>Promise<boolean>;onVip?:(row:any,methodId:string,chatId:string,userId:string)=>Promise<boolean>};
+type Deps={token:string;analyticsEnabled?:boolean;call?:typeof growthTelegramCall;canInteract?:(userId:string,chatId:string)=>Promise<boolean>;onHuman?:(chatId:string,userId:string)=>Promise<boolean>;onVip?:(row:any,methodId:string,chatId:string,userId:string)=>Promise<boolean>};
 export function isGrowthOptOut(text:string):boolean{
  return /^(?:\/stop|stop|unsubscribe|stop (?:promotions|promotional messages|marketing|reminders|follow-?ups)|unsubscribe (?:promotions|marketing|reminders|follow-?ups)|no (?:promotions|follow-?ups))\s*[.!]?$/i.test(text.trim());
 }
@@ -165,6 +166,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
  if(deps.canInteract&&!await deps.canInteract(userId,chatId))return true;
  if(!["content","url","ai","human","sequence","vip","menu"].includes(row.kind))return false;
  const claimed=await claim(db,row,row.contact_id,updateId);if(!claimed)return true;
+ if(deps.analyticsEnabled)await observeGrowthLifecycleSafely(db,row,"action_received",claimed,now(),String(row.id));
  let config:any={};try{config=JSON.parse(row.config_json||"{}")}catch{}
  const call=deps.call??growthTelegramCall;
  try{

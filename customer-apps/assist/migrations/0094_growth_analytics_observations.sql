@@ -7,8 +7,9 @@ CREATE TABLE growth_analytics_observations (
  bot_id TEXT NOT NULL,
  telegram_update_id TEXT NOT NULL,
  telegram_user_id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('general_request','general_join','general_leave','vip_request','vip_join','vip_leave','bot_start')),
+ kind TEXT NOT NULL CHECK(kind IN ('general_request','general_join','general_leave','vip_request','vip_join','vip_leave','bot_start','action_received','vip_application','vip_evidence','vip_review','vip_approved','vip_rejected','vip_cancelled','vip_invite_sent','vip_invite_failed','vip_invite_unknown','delivery_sent','delivery_failed','delivery_unknown','delivery_suppressed')),
  occurred_at INTEGER NOT NULL,
+ detail_key TEXT,
  source_link_id TEXT REFERENCES growth_analytics_links(id) ON DELETE SET NULL,
  UNIQUE(customer_id,assistant_id,campaign_id,bot_id,telegram_update_id,kind),
  FOREIGN KEY(customer_id,assistant_id,campaign_id) REFERENCES growth_campaigns(customer_id,assistant_id,id) ON DELETE CASCADE

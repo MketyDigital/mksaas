@@ -1,3 +1,4 @@
+import {observeGrowthLifecycleSafely} from "./analytics-lifecycle.ts";
 import { growthProofCommand, growthProofLink, growthTelegramPayload, normalizeGrowthVipOnboarding, isVipTemplateWelcome } from "./telegram.ts";
 import { ACTIVE_CAMPAIGN_SQL } from "./acquisition.ts";
 import { growthEnabled } from "./policy.ts";
@@ -11,7 +12,7 @@ const MAX_EVIDENCE_BYTES=5*1024*1024;
 const invitePattern=/^https:\/\/t\.me\/(?:\+|joinchat\/)[A-Za-z0-9_-]{5,128}$/;
 type Scope={customerId:string;assistantId:string;campaignId:string;contactId:string};
 type Notice={customerId:string;assistantId:string;approvalId:string;kind:string;question:string;summary:string;expiresAt:number;now:number};
-type Deps={getToken:(assistantId:string)=>Promise<string|null>;media:R2Bucket;notify:(input:Notice)=>Promise<void>;call?:typeof growthTelegramCall;now?:()=>number;downloadPhoto?:(token:string,fileId:string)=>Promise<ArrayBuffer>};
+type Deps={analyticsEnabled?:boolean;getToken:(assistantId:string)=>Promise<string|null>;media:R2Bucket;notify:(input:Notice)=>Promise<void>;call?:typeof growthTelegramCall;now?:()=>number;downloadPhoto?:(token:string,fileId:string)=>Promise<ArrayBuffer>};
 const ACTIVE=`JOIN growth_campaigns g ON g.id=app.campaign_id AND g.customer_id=app.customer_id AND g.assistant_id=app.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -61,6 +62,7 @@ export async function beginGrowthVipApplication(db:D1Database,scope:Scope,method
  VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(appId,scope.customerId,scope.assistantId,scope.campaignId,scope.contactId,methodId,conversationId,at,at,at+options.validityDays*86400).run();
  const current=await db.prepare(APP_SELECT+" WHERE app.customer_id=? AND app.assistant_id=? AND app.conversation_id=? AND app.status IN ('awaiting_evidence','capturing','evidence_ready','review') LIMIT 1").bind(scope.customerId,scope.assistantId,conversationId).first<any>();
  if(!current)return false;
+ if(deps.analyticsEnabled&&current.id===appId)await observeGrowthLifecycleSafely(db,current,"vip_application",appId,at,String(methodId));
  if(current.status==="awaiting_evidence"){
   const sameMethod=current.method_id===methodId;
   if(sameMethod&&options.onboardingContentId){
@@ -129,6 +131,7 @@ async function createReview(db:D1Database,id:string,deps:Deps){
   const result=await createHumanApprovalRequest(db,{customerId:app.customer_id,assistantId:app.assistant_id,conversationId:app.conversation_id,requestedBy:"growth:"+app.id,kind,question,summary,evidenceMessageIds:[app.evidence_message_id],idempotencyKey:"growth:"+app.id,now:at,expiresAt:app.expires_at});
   if(!result)throw Error("human_approvals_disabled");
   await linkReview(db,app,result.id,clock());
+  if(deps.analyticsEnabled){const current=await appById(db,app.id).catch(()=>null);if(current?.status==='review'&&current.approval_id===result.id)await observeGrowthLifecycleSafely(db,current,"vip_review",app.id,Number(current.updated_at));}
   return true;
  }catch{
   await db.prepare("UPDATE growth_vip_applications SET review_retry_at=?,updated_at=? WHERE id=? AND status='evidence_ready'").bind(Number(attempt.review_attempts)>=5?null:clock()+60,clock(),id).run();
@@ -163,6 +166,7 @@ export async function handleGrowthVipEvidence(db:D1Database,customerId:string,as
  }
  if(/^\/cancelvip$/i.test(text)){
   const result=await db.prepare("UPDATE growth_vip_applications SET status='cancelled',updated_at=? WHERE id=? AND status='awaiting_evidence'").bind(at,app.id).run();
+  if(deps.analyticsEnabled&&Number(result.meta.changes||0))await observeGrowthLifecycleSafely(db,app,"vip_cancelled",app.id,at);
   await sendText(deps,token,chatId,Number(result.meta.changes||0)?vipMessage(app,"cancelled"):vipMessage(app,"cannotCancel"));return true;
  }
  if(app.status==="review"||app.status==="evidence_ready"){
@@ -187,11 +191,12 @@ export async function handleGrowthVipEvidence(db:D1Database,customerId:string,as
   await sendText(deps,token,chatId,vipMessage(app,"saveFailed"));return true;
  }
  const evidenceId="growth_evidence_"+app.id,done=clock();
- await db.batch([
+ const evidenceResult=await db.batch([
   db.prepare(`INSERT OR IGNORE INTO messages(id,customer_id,assistant_id,conversation_id,role,content,created_at)
    SELECT ?,customer_id,assistant_id,conversation_id,'user','VIP verification evidence submitted. Authorized reviewers can view it in Growth & Campaigns.',? FROM growth_vip_applications WHERE id=? AND status='capturing' AND evidence_update_id=?`).bind(evidenceId,done,app.id,updateId),
   db.prepare("UPDATE growth_vip_applications SET status='evidence_ready',evidence_text=?,evidence_r2_key=?,evidence_message_id=?,capture_started_at=NULL,review_retry_at=?,updated_at=? WHERE id=? AND status='capturing' AND evidence_update_id=?").bind(evidence.reference||null,key,evidenceId,done,done,app.id,updateId)
  ]);
+ if(deps.analyticsEnabled&&Number(evidenceResult[1]?.meta.changes||0))await observeGrowthLifecycleSafely(db,app,"vip_evidence",app.id,done);
  const linked=await createReview(db,app.id,deps);
  if(linked)await notifyReview(db,app.id,deps);
  await sendText(deps,token,chatId,linked?vipMessage(app,"submitted"):vipMessage(app,"reviewPreparing"));

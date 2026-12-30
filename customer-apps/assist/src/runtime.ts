@@ -1,3 +1,4 @@
+import {observeGrowthDecisionSafely} from "./growth/analytics-lifecycle";
 import { processAnalyticsNotices } from "./growth/analytics-notices";
 import { REMINDER_CLAIM_SQL, REMINDER_RECOVER_SQL, REMINDER_DELIVERED_SQL, REMINDER_UNKNOWN_SQL, REMINDER_REJECTED_SQL, REMINDER_PREFLIGHT_FAILED_SQL, isDefiniteReminderRejection } from "./queues/reminder-delivery";
 import { handleGrowthCampaignStart } from "./growth/bot-first";
@@ -436,14 +437,16 @@ export async function handleRuntimeApi(
     const decisionText = typeof body.text === "string" ? body.text.trim().slice(0, 2000) : "";
     if (decision === "answered" && !decisionText) return json({ error: "approval_answer_required" }, 400);
     const approval = await env.DB.prepare(
-      "SELECT id,assistant_id,status,expires_at FROM human_approval_requests WHERE id=? AND customer_id=? LIMIT 1",
+      "SELECT id,assistant_id,status,expires_at,requested_by FROM human_approval_requests WHERE id=? AND customer_id=? LIMIT 1",
     ).bind(parts[2], customer.customerId).first<any>();
     if (!approval) return json({ error: "approval_not_found" }, 404);
+    const decisionAt=unix();
     const decided = await decideHumanApproval(env.DB, {
       customerId: customer.customerId, assistantId: String(approval.assistant_id), approvalId: String(approval.id),
       actorUserId: session.userId, decision: decision as "approved" | "rejected" | "answered",
-      decisionText, now: unix(),
+      decisionText, now: decisionAt,
     });
+    if(decided&&String(approval.requested_by||'').startsWith('growth:'))await observeGrowthDecisionSafely(env.DB,customer.customerId,String(approval.assistant_id),String(approval.id),decisionAt);
     return decided ? json({ ok: true, decision }) : json({ error: Number(approval.expires_at) <= unix() ? "approval_expired" : "approval_already_decided" }, 409);
   }
 
@@ -1770,7 +1773,7 @@ export async function handleAssistantTelegramWebhook(request: Request, env: Assi
     if(subscriptionHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthSubscription:true});}
     const startHandled=await handleGrowthCampaignStart(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
     if(startHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthStart:true});}
-    const vipHandled=await handleGrowthVipEvidence(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthVipDeps(env),token);
+    const vipHandled=await handleGrowthVipEvidence(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthVipDeps(env,Number(assistant.growth_analytics_enabled)===1&&Number(assistant.growth_analytics_paused)===0),token);
     if(vipHandled){await markWebhook(env.DB,assistantId,updateId,"processed");return json({ok:true,growthVipEvidence:true});}
     const handled=await handleGrowthPrivateAction(env.DB,String(assistant.customer_id),assistantId,message,updateId,growthActionDeps(env,assistant,token));
     if (handled) { await markWebhook(env.DB,assistantId,updateId,"processed"); return json({ok:true,growthAction:true}); }
@@ -2280,7 +2283,7 @@ function growthActionDeps(env:AssistEnv,assistant:any,token:string){
     onVip:async(row:any,methodId:string,chatId:string,userId:string)=>{
       const conversation=await upsertConversation(env.DB,customerId,assistantId,chatId);
       await env.DB.prepare("UPDATE conversations SET last_sender_id=?,updated_at=? WHERE id=? AND customer_id=? AND assistant_id=? AND business_connection_id IS NULL").bind(userId,unix(),conversation.id,customerId,assistantId).run();
-      return beginGrowthVipApplication(env.DB,{customerId,assistantId,campaignId:row.campaign_id,contactId:row.contact_id},methodId,conversation.id,userId,chatId,growthVipDeps(env),token,JSON.parse(row.config_json||"{}"),isVipTemplateWelcome(row));
+      return beginGrowthVipApplication(env.DB,{customerId,assistantId,campaignId:row.campaign_id,contactId:row.contact_id},methodId,conversation.id,userId,chatId,growthVipDeps(env,Number(assistant.growth_analytics_enabled)===1&&Number(assistant.growth_analytics_paused)===0),token,JSON.parse(row.config_json||"{}"),isVipTemplateWelcome(row));
     },
     onHuman:async(chatId:string,userId:string)=>{
       if(!assistant.human_handoff_enabled)return false;
@@ -2294,9 +2297,9 @@ function growthActionDeps(env:AssistEnv,assistant:any,token:string){
   };
 }
 
-function growthVipDeps(env:AssistEnv){
+function growthVipDeps(env:AssistEnv,analyticsEnabled=false){
   return {
-    media:env.MEDIA,getToken:(id:string)=>getAssistantSecret(env,id,"telegram_bot_token"),
+    analyticsEnabled,media:env.MEDIA,getToken:(id:string)=>getAssistantSecret(env,id,"telegram_bot_token"),
     notify:async(input:Parameters<typeof notifyHumanApprovalOwners>[1])=>{
       await Promise.all([notifyHumanApprovalOwners(env,input),notifyHumanOpsDestinations(env,input)]);
     },
@@ -2305,7 +2308,7 @@ function growthVipDeps(env:AssistEnv){
 export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
   await processGrowthVipReviews(env.DB,growthVipDeps(env));
   await processGrowthVipAccess(env.DB,{
-    perBotLimit:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK).perBot,
+    analyticsEnabled:true,perBotLimit:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK).perBot,
     getToken:id=>getAssistantSecret(env,id,"telegram_bot_token"),
     canDeliver:(customerId,assistantId,userId,chatId)=>growthActionDeps(env,{customer_id:customerId,id:assistantId},"").canInteract(userId,chatId),
   });
@@ -2313,7 +2316,7 @@ export async function processDueGrowthVipReviews(env:AssistEnv):Promise<void>{
 
 export async function processDueGrowthDeliveries(env: AssistEnv): Promise<void> {
   await processGrowthDeliveries(env.DB, {
-    limits:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK),
+    analyticsEnabled:true,limits:growthDeliveryLimits(env.MKETY_ASSIST_GROWTH_SENDS_PER_BOT_MINUTE,env.MKETY_ASSIST_GROWTH_SENDS_PER_TICK),
     getToken: id => getAssistantSecret(env,id,"telegram_bot_token"),
     canDeliver: async (customerId,assistantId,userId,chatId) => {
       const conversation=await env.DB.prepare("SELECT reminders_opt_out FROM conversations WHERE customer_id=? AND assistant_id=? AND channel='telegram' AND external_conversation_id=? LIMIT 1").bind(customerId,assistantId,chatId).first<any>();
@@ -3340,7 +3343,7 @@ async function processHumanOpsTelegramCallback(env: AssistEnv, deliveryAssistant
     const tokenHash = await sha256Text(opaque);
     const action = await env.DB.prepare(
       `SELECT x.customer_id,x.approval_id,x.assistant_id,x.destination_id,x.action,x.expires_at,d.chat_id,d.status,d.allowed_kinds_json,d.assistant_scope_json,
-              r.kind,r.status AS approval_status
+              r.kind,r.requested_by,r.status AS approval_status
        FROM human_ops_actions x JOIN human_ops_destinations d ON d.id=x.destination_id AND d.customer_id=x.customer_id
        JOIN human_approval_requests r ON r.id=x.approval_id AND r.customer_id=x.customer_id AND r.assistant_id=x.assistant_id
        WHERE x.token_hash=? AND x.delivery_assistant_id=? AND x.expires_at>? AND x.used_at IS NULL LIMIT 1`,
@@ -3394,11 +3397,13 @@ async function processHumanOpsTelegramCallback(env: AssistEnv, deliveryAssistant
           ).bind(id("hor"),action.customer_id,action.destination_id,action.approval_id,actor.user_id,telegramUserId,unix()+300,unix(),action.approval_id,action.customer_id).run();
           responseText = "Reply capture is active. Send one customer-bound reply in this group within five minutes.";
         } else {
+          const decisionAt=unix();
           const decided = await decideHumanApproval(env.DB,{
             customerId:String(action.customer_id),assistantId:String(action.assistant_id),approvalId:String(action.approval_id),
-            actorUserId:String(actor.user_id),decision:String(action.action) as "approved"|"rejected",decisionText:"",now:unix(),
+            actorUserId:String(actor.user_id),decision:String(action.action) as "approved"|"rejected",decisionText:"",now:decisionAt,
             telegramActorId:telegramUserId,destinationId:String(action.destination_id),
           });
+          if(decided&&String(action.requested_by||'').startsWith('growth:'))await observeGrowthDecisionSafely(env.DB,String(action.customer_id),String(action.assistant_id),String(action.approval_id),decisionAt);
           responseText = decided ? `Decision recorded: ${action.action}.` : "This request has already been decided or expired.";
         }
         await telegramEditMessage(token,chatId,String(callback.message?.message_id||""),responseText);
@@ -3574,11 +3579,13 @@ async function processHumanApprovalTelegramCallback(env: AssistEnv, deliveryAssi
          WHERE cu.customer_id=? AND cu.user_id=? AND u.telegram_user_id=? AND cu.role IN ('owner','admin') LIMIT 1`,
       ).bind(action.customer_id, action.user_id, telegramUserId).first<any>();
       if (member) {
+        const decisionAt=unix();
         const decided = await decideHumanApproval(env.DB, {
           customerId: String(action.customer_id), assistantId: String(action.assistant_id),
           approvalId: String(action.approval_id), actorUserId: String(action.user_id),
-          decision: String(action.decision) as "approved" | "rejected", decisionText: "", now: unix(),
+          decision: String(action.decision) as "approved" | "rejected", decisionText: "", now: decisionAt,
         });
+        if(decided&&String(action.requested_by||'').startsWith('growth:'))await observeGrowthDecisionSafely(env.DB,String(action.customer_id),String(action.assistant_id),String(action.approval_id),decisionAt);
         responseText = decided ? "Decision recorded." : "This request has already been decided or expired.";
       } else {
         responseText = "Your linked account is not authorized to decide this request.";

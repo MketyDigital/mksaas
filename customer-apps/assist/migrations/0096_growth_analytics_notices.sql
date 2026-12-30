@@ -26,19 +26,14 @@ CREATE TRIGGER growth_analytics_notice_month_insert AFTER INSERT ON growth_analy
 BEGIN 
  INSERT OR IGNORE INTO growth_analytics_notices(id,customer_id,period,kind,used,total,created_at)
  SELECT lower(hex(randomblob(16))),customer_id,NEW.period,'threshold_'||level,NEW.used,total,unixepoch()
- FROM (SELECT f.customer_id,f.growth_analytics_monthly_limit+NEW.extra AS total,CASE WHEN f.growth_analytics_monthly_limit+NEW.extra<=0 THEN CASE WHEN NEW.used>0 THEN 100 ELSE 0 END
- WHEN NEW.used>=f.growth_analytics_monthly_limit+NEW.extra THEN 100 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95 THEN 95 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80 THEN 80 ELSE 0 END AS level
+ FROM (SELECT f.customer_id,f.growth_analytics_monthly_limit+NEW.extra AS total,iif((f.growth_analytics_monthly_limit+NEW.extra)<=0,iif(NEW.used>0,100,0),iif(NEW.used>=(f.growth_analytics_monthly_limit+NEW.extra),100,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95,95,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80,80,0)))) AS level
        FROM feature_policy f WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1)
  WHERE level>NEW.notice_level;
  UPDATE growth_analytics_months SET notice_level=MAX(notice_level,COALESCE((
-   SELECT CASE WHEN f.growth_analytics_monthly_limit+NEW.extra<=0 THEN CASE WHEN NEW.used>0 THEN 100 ELSE 0 END
- WHEN NEW.used>=f.growth_analytics_monthly_limit+NEW.extra THEN 100 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95 THEN 95 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80 THEN 80 ELSE 0 END FROM feature_policy f WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1
+   SELECT iif((f.growth_analytics_monthly_limit+NEW.extra)<=0,iif(NEW.used>0,100,0),iif(NEW.used>=(f.growth_analytics_monthly_limit+NEW.extra),100,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95,95,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80,80,0)))) FROM feature_policy f WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1
  ),0)) WHERE customer_id=NEW.customer_id AND period=NEW.period;
  UPDATE growth_analytics_months SET next_notice_at=COALESCE((
-  SELECT CASE WHEN f.growth_analytics_enabled=0 OR f.growth_campaigns_enabled=0 OR f.growth_analytics_monthly_limit+NEW.extra<=0 OR notice_level=100 THEN 9007199254740991
-    WHEN notice_level=0 THEN ((f.growth_analytics_monthly_limit+NEW.extra)*80+99)/100
-    WHEN notice_level=80 THEN ((f.growth_analytics_monthly_limit+NEW.extra)*95+99)/100
-    ELSE f.growth_analytics_monthly_limit+NEW.extra END
+  SELECT iif(f.growth_analytics_enabled=0 OR f.growth_campaigns_enabled=0 OR (f.growth_analytics_monthly_limit+NEW.extra)<=0 OR notice_level=100,9007199254740991,iif(notice_level=0,((f.growth_analytics_monthly_limit+NEW.extra)*80+99)/100,iif(notice_level=80,((f.growth_analytics_monthly_limit+NEW.extra)*95+99)/100,(f.growth_analytics_monthly_limit+NEW.extra))))
   FROM feature_policy f WHERE f.customer_id=NEW.customer_id
  ),9007199254740991) WHERE customer_id=NEW.customer_id AND period=NEW.period;
  END;
@@ -47,19 +42,14 @@ WHEN NEW.extra<>OLD.extra OR NEW.next_notice_at=0 OR (NEW.notice_level<100 AND N
 BEGIN 
  INSERT OR IGNORE INTO growth_analytics_notices(id,customer_id,period,kind,used,total,created_at)
  SELECT lower(hex(randomblob(16))),customer_id,NEW.period,'threshold_'||level,NEW.used,total,unixepoch()
- FROM (SELECT f.customer_id,f.growth_analytics_monthly_limit+NEW.extra AS total,CASE WHEN f.growth_analytics_monthly_limit+NEW.extra<=0 THEN CASE WHEN NEW.used>0 THEN 100 ELSE 0 END
- WHEN NEW.used>=f.growth_analytics_monthly_limit+NEW.extra THEN 100 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95 THEN 95 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80 THEN 80 ELSE 0 END AS level
+ FROM (SELECT f.customer_id,f.growth_analytics_monthly_limit+NEW.extra AS total,iif((f.growth_analytics_monthly_limit+NEW.extra)<=0,iif(NEW.used>0,100,0),iif(NEW.used>=(f.growth_analytics_monthly_limit+NEW.extra),100,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95,95,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80,80,0)))) AS level
        FROM feature_policy f WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1)
  WHERE level>NEW.notice_level;
  UPDATE growth_analytics_months SET notice_level=MAX(notice_level,COALESCE((
-   SELECT CASE WHEN f.growth_analytics_monthly_limit+NEW.extra<=0 THEN CASE WHEN NEW.used>0 THEN 100 ELSE 0 END
- WHEN NEW.used>=f.growth_analytics_monthly_limit+NEW.extra THEN 100 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95 THEN 95 WHEN NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80 THEN 80 ELSE 0 END FROM feature_policy f WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1
+   SELECT iif((f.growth_analytics_monthly_limit+NEW.extra)<=0,iif(NEW.used>0,100,0),iif(NEW.used>=(f.growth_analytics_monthly_limit+NEW.extra),100,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*95,95,iif(NEW.used*100>=(f.growth_analytics_monthly_limit+NEW.extra)*80,80,0)))) FROM feature_policy f WHERE f.customer_id=NEW.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1
  ),0)) WHERE customer_id=NEW.customer_id AND period=NEW.period;
  UPDATE growth_analytics_months SET next_notice_at=COALESCE((
-  SELECT CASE WHEN f.growth_analytics_enabled=0 OR f.growth_campaigns_enabled=0 OR f.growth_analytics_monthly_limit+NEW.extra<=0 OR notice_level=100 THEN 9007199254740991
-    WHEN notice_level=0 THEN ((f.growth_analytics_monthly_limit+NEW.extra)*80+99)/100
-    WHEN notice_level=80 THEN ((f.growth_analytics_monthly_limit+NEW.extra)*95+99)/100
-    ELSE f.growth_analytics_monthly_limit+NEW.extra END
+  SELECT iif(f.growth_analytics_enabled=0 OR f.growth_campaigns_enabled=0 OR (f.growth_analytics_monthly_limit+NEW.extra)<=0 OR notice_level=100,9007199254740991,iif(notice_level=0,((f.growth_analytics_monthly_limit+NEW.extra)*80+99)/100,iif(notice_level=80,((f.growth_analytics_monthly_limit+NEW.extra)*95+99)/100,(f.growth_analytics_monthly_limit+NEW.extra))))
   FROM feature_policy f WHERE f.customer_id=NEW.customer_id
  ),9007199254740991) WHERE customer_id=NEW.customer_id AND period=NEW.period;
  END;
@@ -73,7 +63,7 @@ WHEN NEW.growth_analytics_paused<>OLD.growth_analytics_paused AND NEW.growth_ana
 BEGIN
  INSERT INTO growth_analytics_notices(id,customer_id,period,kind,used,total,created_at)
  SELECT lower(hex(randomblob(16))),NEW.customer_id,strftime('%Y-%m','now'),
- CASE WHEN NEW.growth_analytics_paused=1 THEN 'operator_pause' ELSE 'operator_resume' END,
+ iif(NEW.growth_analytics_paused=1,'operator_pause','operator_resume'),
  COALESCE(m.used,0),NEW.growth_analytics_monthly_limit+COALESCE(m.extra,0),unixepoch()
  FROM (SELECT 1) LEFT JOIN growth_analytics_months m ON m.customer_id=NEW.customer_id AND m.period=strftime('%Y-%m','now');
 END;

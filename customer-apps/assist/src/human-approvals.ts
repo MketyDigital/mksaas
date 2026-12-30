@@ -183,7 +183,7 @@ export async function createHumanApprovalAction(db: D1Database, input: {
 export async function findHumanApprovalAction(db: D1Database, tokenHash: string, deliveryAssistantId: string, now: number) {
   return db.prepare(
     `SELECT x.customer_id,x.approval_id,x.assistant_id,x.user_id,x.decision,x.expires_at,
-            r.status AS approval_status
+            r.status AS approval_status,r.requested_by
      FROM human_approval_actions x JOIN human_approval_requests r
        ON r.id=x.approval_id AND r.customer_id=x.customer_id AND r.assistant_id=x.assistant_id
      WHERE x.token_hash=? AND x.delivery_assistant_id=? AND x.expires_at>? LIMIT 1`,

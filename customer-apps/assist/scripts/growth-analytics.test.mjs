@@ -1,3 +1,5 @@
+import {observeGrowthLifecycle,observeGrowthLifecycleSafely} from "../src/growth/analytics-lifecycle.ts";
+import {readAnalyticsCohorts} from "../src/growth/analytics-cohorts.ts";
 import {processAnalyticsNotices,listAnalyticsNotices} from "../src/growth/analytics-notices.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -21,7 +23,7 @@ async function fixture(){
  CREATE TABLE owner_credit_alert_preferences(customer_id TEXT,user_id TEXT,enabled INTEGER);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1,growth_analytics_monthly_limit=1000000;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
@@ -203,4 +205,42 @@ test("thresholds use included plus extra, coalesce small allowance, and no repea
  assert.deepEqual(db.prepare("SELECT kind,used,total FROM growth_analytics_notices").all().map(x=>[x.kind,x.used,x.total]),[["threshold_80",160,200]]);
  await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy","PATCH",{customerId:"c1",monthlyLimit:0,rateMinor:500,paused:false,walletEnabled:true}),adapter,"ops");
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_notices WHERE kind='threshold_100'").get().n,1);
+});
+
+test("cohorts count distinct subjects, move late entries and attribute downstream VIP evidence",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),scope=["c1","a1","g1"];
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_source_limit=2 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ const source=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics/links","POST",{label:"Facebook"}),adapter,owner,host)).json();
+ const contact={customer_id:"c1",assistant_id:"a1",campaign_id:"g1",contact_id:"ct1"};
+ db.prepare("INSERT INTO growth_contacts(id,customer_id,assistant_id,campaign_id,telegram_user_id,created_at,updated_at) VALUES ('ct1','c1','a1','g1','777',?,?)").run(at,at);
+ const insert=db.prepare("INSERT INTO growth_analytics_observations(customer_id,assistant_id,campaign_id,bot_id,telegram_update_id,telegram_user_id,kind,occurred_at,source_link_id) VALUES ('c1','a1','g1','bot1',?,'777',?,?,?)");
+ insert.run("10","general_join",at-100,null);
+ assert.equal(await observeGrowthLifecycle(adapter,contact,"vip_application","app1",at-50),true);
+ assert.equal(await observeGrowthLifecycle(adapter,contact,"vip_application","app1",at-50),false);
+ assert.equal(await observeGrowthLifecycle(adapter,contact,"vip_evidence","app1",at-40),true);
+ assert.equal(await observeGrowthLifecycle(adapter,contact,"vip_approved","app1",at-30),true);
+ insert.run("11","vip_join",at-20,null);
+ assert.equal(await rollupAnalyticsStream(adapter,"observations"),true);
+ const day=Math.floor(at/86400),before=await readAnalyticsCohorts(adapter,scope,day-2,day);
+ assert.equal(before.totals.entered,1);assert.equal(before.totals.vip_join,1);assert.equal(before.sources[0].source_key,"");
+ insert.run("12","general_request",at-200,source.linkId);
+ assert.equal(await rollupAnalyticsStream(adapter,"observations"),true);
+ const after=await readAnalyticsCohorts(adapter,scope,day-2,day);
+ assert.equal(after.totals.entered,1);assert.equal(after.totals.vip_approved,1);assert.equal(after.totals.vip_join,1);
+ assert.equal(after.sources.find(r=>r.source_key===source.linkId).entered,1);
+ assert.equal(after.sources.find(r=>r.source_key===source.linkId).vip_join,1);
+ assert.equal(await rollupAnalyticsStream(adapter,"observations"),false);
+ assert.equal((await readAnalyticsCohorts(adapter,scope,day-2,day)).totals.entered,1);
+ assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,6);
+ db.exec("UPDATE feature_policy SET growth_analytics_paused=1 WHERE customer_id='c1'");
+ assert.equal(await observeGrowthLifecycle(adapter,contact,"action_received","action1",at),false);
+ await observeGrowthLifecycleSafely({prepare(){throw Error("analytics unavailable")}},contact,"action_received","action2",at);
+ const timeline=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics/contacts/ct1"),adapter,owner,host)).json();
+ assert.equal(timeline.events.length,6);assert.equal(timeline.events.find(e=>e.kind==="general_request").source_label,"Facebook");
+ assert.equal((await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics/contacts/ct1"),adapter,{...owner,customerId:"c2"},host)).status,404);
+ const exported=await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics/export?days=7"),adapter,owner,host);
+ assert.equal(exported.status,200);assert.match(exported.headers.get("content-type"),/text\/csv/);
+ assert.match(await exported.text(),/observed_entry_cohort/);
+ db.exec("DELETE FROM growth_contacts WHERE id='ct1'");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_subjects").get().n,0);
 });
