@@ -1,3 +1,5 @@
+import {admitAnalyticsVisit} from "./analytics-admission.ts";
+import {handleAnalyticsInviteReconciliation} from "./analytics-invite-recovery.ts";
 import {analyticsDateRange} from "./analytics-range.ts";
 import {readAnalyticsHistorical} from "./analytics-backfill.ts";
 import {readMembershipSnapshot,refreshMembershipSnapshot} from "./analytics-membership.ts";
@@ -30,7 +32,7 @@ export function analyticsLinkTarget(row:any):string|null{
  return analyticsNativeTarget(row);
 }
 const fields=`g.id AS campaign_id,g.acquisition_mode,g.general_invite_url,g.general_chat_id,g.vip_chat_id,s.verified_bot_username,s.verified_bot_id,s.verified_at,g.status AS campaign_status,
- l.id AS link_id,l.capture_enabled,l.is_default,l.label,l.source_invite_url,l.source_invite_bot_id,l.source_invite_chat_id,fp.growth_analytics_source_limit AS source_limit,fp.growth_analytics_resource_limit AS resource_limit,fp.growth_analytics_paused AS collection_paused,
+ l.id AS link_id,l.capture_enabled,l.is_default,l.label,l.source_invite_url,l.source_invite_bot_id,l.source_invite_chat_id,fp.growth_analytics_source_limit AS source_limit,fp.growth_analytics_resource_limit AS resource_limit,fp.growth_analytics_paused AS collection_paused,fp.growth_analytics_first_enabled_at AS first_enabled_at,
  CASE WHEN fp.growth_analytics_enabled=1 AND fp.growth_campaigns_enabled=1 AND fp.telegram_enabled=1 AND c.status='active' AND p.enabled=1 THEN 1 ELSE 0 END AS entitled`;
 const joinsBase=`FROM growth_campaigns g JOIN customers c ON c.id=g.customer_id
  JOIN feature_policy fp ON fp.customer_id=g.customer_id
@@ -41,6 +43,7 @@ const linkJoin=` LEFT JOIN growth_analytics_links l ON l.customer_id=g.customer_
 const joins=joinsBase+linkJoin+" AND l.is_default=1";
 
 export async function handleAnalyticsOperatorApi(request:Request,db:D1Database,operatorId:string):Promise<Response|null>{
+ const reconcile=await handleAnalyticsInviteReconciliation(request,db,operatorId);if(reconcile)return reconcile;
  if(new URL(request.url).pathname!=="/api/ops/growth-analytics-entitlement")return null;
  if(request.method!=="PATCH")return json({error:"method_not_allowed"},405);
  const body=await request.json<any>().catch(()=>null);
@@ -61,7 +64,7 @@ export async function handleAnalyticsOperatorApi(request:Request,db:D1Database,o
 type SourceDeps={
  readCounts?:(assistantId:string,botId:string,generalChatId:string,vipChatId:string)=>Promise<{general:number|null;vip:number|null}>;
  createGeneralInvite:(assistantId:string,botId:string,chatId:string,label:string)=>Promise<string|null>;
- revokeGeneralInvite?:(assistantId:string,botId:string,chatId:string,url:string)=>Promise<unknown>;
+ revokeGeneralInvite?:(assistantId:string,botId:string,chatId:string,url:string)=>Promise<boolean>;
 };
 const validLabel=(value:unknown):value is string=>typeof value==="string"&&value.trim().length>0&&value.trim().length<=60&&!/[\x00-\x1f\x7f]/.test(value);
 export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,session:Session,publicHost:string,deps?:SourceDeps):Promise<Response|null>{
@@ -119,27 +122,50 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
    if(request.method!=="POST")return json({error:"method_not_allowed"},405);
    if(!Number(row.source_limit)||row.acquisition_mode!=="channel_first"||!row.verified_at||!row.verified_bot_id||row.campaign_status==="archived"||!deps)return json({error:"analytics_source_invite_unavailable"},409);
    if(link.source_invite_url&&link.source_invite_bot_id===row.verified_bot_id&&link.source_invite_chat_id===row.general_chat_id)return json({ok:true});
-   const created=await deps.createGeneralInvite(row.assistant_id,String(row.verified_bot_id),String(row.general_chat_id),String(link.label));
-   if(!created||!invite.test(created))return json({error:"analytics_source_invite_failed"},502);
+   // Never blindly repeat an uncertain external side effect. Claim the exact revision first.
+   const attempt=uid(),at=now(),botId=String(row.verified_bot_id),chatId=String(row.general_chat_id);
+   const claim=await db.prepare(`UPDATE growth_analytics_links SET invite_attempt_id=?,invite_attempt_at=?,invite_attempt_state='creating',invite_attempt_url=NULL,invite_attempt_bot_id=?,invite_attempt_chat_id=?
+     WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND is_default=0 AND source_invite_url IS ?
+     AND (invite_attempt_state IS NULL OR invite_attempt_state IN ('complete','resolved'))
+     AND EXISTS(SELECT 1 FROM feature_policy f JOIN customers c ON c.id=f.customer_id AND c.status='active'
+       JOIN growth_assistant_policies p ON p.customer_id=f.customer_id AND p.assistant_id=growth_analytics_links.assistant_id AND p.enabled=1
+       JOIN growth_campaigns g ON g.customer_id=f.customer_id AND g.assistant_id=p.assistant_id AND g.id=growth_analytics_links.campaign_id AND g.status<>'archived' AND g.acquisition_mode='channel_first'
+       JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id
+       WHERE f.customer_id=growth_analytics_links.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1 AND f.growth_analytics_source_limit>0 AND g.general_chat_id=? AND s.verified_bot_id=? AND s.verified_at IS NOT NULL)`)
+     .bind(attempt,at,botId,chatId,...scope,link.id,link.source_invite_url??null,chatId,botId).run();
+   if(!Number(claim.meta.changes||0))return json({error:"analytics_source_invite_reconciliation_required"},409);
+   const mark=async(state:string,created:string|null)=>db.prepare("UPDATE growth_analytics_links SET invite_attempt_state=?,invite_attempt_url=? WHERE id=? AND customer_id=? AND invite_attempt_id=? AND invite_attempt_state IN ('creating','uncertain','unpublished')").bind(state,created,link.id,scope[0],attempt).run();
+   let created:string|null=null;
+   try{created=await deps.createGeneralInvite(row.assistant_id,botId,chatId,String(link.label))}catch{}
+   if(!created||!invite.test(created)){await mark("uncertain",null).catch(()=>undefined);return json({error:"analytics_source_invite_reconciliation_required"},409)}
    let saved=false,definitelyNotSaved=false;
    try{
     const at=now();
     const result=await db.batch([
-     db.prepare(`UPDATE growth_analytics_links SET source_invite_url=?,source_invite_bot_id=?,source_invite_chat_id=?,updated_at=?
-      WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND is_default=0 AND source_invite_url IS ?
+     db.prepare(`UPDATE growth_analytics_links SET source_invite_url=?,source_invite_bot_id=?,source_invite_chat_id=?,updated_at=?,invite_attempt_state='complete',invite_attempt_url=?
+      WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND id=? AND is_default=0 AND source_invite_url IS ? AND invite_attempt_id=? AND invite_attempt_state='creating'
       AND EXISTS(SELECT 1 FROM growth_campaigns g JOIN growth_campaign_settings s ON s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.campaign_id=g.id
        JOIN feature_policy f ON f.customer_id=g.customer_id AND f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1 AND f.growth_analytics_source_limit>0
        JOIN growth_assistant_policies p ON p.customer_id=g.customer_id AND p.assistant_id=g.assistant_id AND p.enabled=1
        JOIN customers c ON c.id=g.customer_id AND c.status='active'
        WHERE g.customer_id=growth_analytics_links.customer_id AND g.assistant_id=growth_analytics_links.assistant_id AND g.id=growth_analytics_links.campaign_id AND g.acquisition_mode='channel_first' AND g.status<>'archived' AND g.general_chat_id=? AND s.verified_bot_id=? AND s.verified_at IS NOT NULL)`)
-      .bind(created,row.verified_bot_id,row.general_chat_id,at,...scope,link.id,link.source_invite_url??null,row.general_chat_id,row.verified_bot_id),
+      .bind(created,row.verified_bot_id,row.general_chat_id,at,created,...scope,link.id,link.source_invite_url??null,attempt,row.general_chat_id,row.verified_bot_id),
      db.prepare(`INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at)
       SELECT ?,'user',?,?,'growth.analytics.source_invite.created','campaign',?,?,? WHERE changes()>0`).bind(uid(),session.userId,session.customerId,row.campaign_id,JSON.stringify({linkId:link.id}),at)
     ]);
     saved=Number(result[0]?.meta.changes||0)>0;definitelyNotSaved=!saved;
-   }finally{
-    // Revoke only the newly created, unpublished invite if the configuration changed.
-    if(definitelyNotSaved&&deps.revokeGeneralInvite)await deps.revokeGeneralInvite(row.assistant_id,String(row.verified_bot_id),String(row.general_chat_id),created).catch(()=>undefined);
+   }catch{
+    // Ambiguous commit: leave the published revision untouched; retain the known URL for Ops.
+    await mark("uncertain",created).catch(()=>undefined);
+    return json({error:"analytics_source_invite_reconciliation_required"},409);
+   }
+   if(definitelyNotSaved){
+    // Record the unpublished result BEFORE compensation, and never revoke a published URL.
+    const recorded=await mark("unpublished",created).catch(()=>null);
+    if(recorded&&Number(recorded.meta.changes||0)&&deps.revokeGeneralInvite){
+     const revoked=await deps.revokeGeneralInvite(row.assistant_id,botId,chatId,created).catch(()=>false);
+     if(revoked)await mark("resolved",created).catch(()=>undefined);
+    }
    }
    return saved?json({ok:true}):json({error:"growth_analytics_configuration_changed"},409);
   }
@@ -208,7 +234,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
  return json({usage:customerAnalyticsUsage(usage,session.role),workspaceEvents:{otherUncaptured},sources,cohorts,historical,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
-  captureEnabled:Number(row.capture_enabled)===1,totals,range,freshness:freshness.results??[],coverage:"observed_events_only"});
+  captureEnabled:Number(row.capture_enabled)===1,totals,range,freshness:freshness.results??[],coverage:"observed_events_only",firstEnabledAt:row.first_enabled_at??null});
 }
 
 /** One indexed lookup; no synchronous analytics write, no queue, no logs.
@@ -223,7 +249,7 @@ export async function handleGrowthAnalyticsRedirect(request:Request,db:D1Databas
  const target=row&&analyticsLinkTarget(row);
  if(!target)return new Response("Link unavailable",{status:404,headers:baseHeaders});
  const preview=/prefetch|prerender|preview/i.test((request.headers.get("purpose")||"")+" "+(request.headers.get("sec-purpose")||""))||/facebookexternalhit|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|whatsapp|bingbot|googlebot/i.test(request.headers.get("user-agent")||"");
- if(request.method==="GET"&&!preview&&ctx&&Number(row.has_quota)===1&&Number(row.collection_paused)===0&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&(Number(row.is_default)===1||Number(row.source_limit)>0)&&row.campaign_status!=="archived"&&row.verified_at){
+ if(request.method==="GET"&&!preview&&ctx&&Number(row.has_quota)===1&&Number(row.collection_paused)===0&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&(Number(row.is_default)===1||Number(row.source_limit)>0)&&row.campaign_status!=="archived"&&row.verified_at&&admitAnalyticsVisit(request,"t:"+slug)){
   // Atomic recheck prevents delayed writes after owner/Operator revocation.
   // Raw requests, not human or unique counts. Best effort, no retries.
   ctx.waitUntil(db.prepare(`INSERT INTO growth_analytics_link_days(link_id,day,visits)

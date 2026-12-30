@@ -1,3 +1,4 @@
+import {createAnalyticsVisitAdmission} from "../src/growth/analytics-admission.ts";
 import {handleAnalyticsPaymentLinksOps,readAnalyticsPaymentLink,ownerPaymentLinkProjection,analyticsPaymentLinkMethods,purchaseAnalyticsPaymentLink,insertAnalyticsLinkCheckout} from "../src/growth/analytics-payment-links.ts";
 import {analyticsDateRange} from "../src/growth/analytics-range.ts";
 import {handleAnalyticsResourceRedirect,normalizeAnalyticsPublicResource} from "../src/growth/analytics-resources.ts";
@@ -38,7 +39,7 @@ async function fixture(){
  CREATE TABLE growth_vip_join_requests(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,requested_at INTEGER);
  CREATE TABLE growth_vip_applications(id TEXT PRIMARY KEY,customer_id TEXT,assistant_id TEXT,campaign_id TEXT,created_at INTEGER);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql","0100_growth_analytics_backfill.sql","0101_growth_analytics_payment_links.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql","0097_growth_analytics_cohorts.sql","0098_growth_analytics_resources.sql","0099_growth_analytics_membership_snapshots.sql","0100_growth_analytics_backfill.sql","0101_growth_analytics_payment_links.sql","0102_growth_analytics_invite_recovery.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1,growth_analytics_monthly_limit=1000000;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
@@ -485,4 +486,37 @@ test("verified provider checkout grants linked allowance once; revoked and dupli
  db.exec("UPDATE feature_policy SET growth_analytics_enabled=0 WHERE customer_id='c1'");
  pay("pending");assert.equal(balance(),493000000);assert.equal(extra(),5000000);
  assert.equal((await readAnalyticsPaymentLink(adapter,owner,l4)).paid_at,null);
+});
+
+test("bounded burst admission never persists identifiers and refreshes each minute",()=>{
+ let at=0;const admit=createAnalyticsVisitAdmission(4,2,3,()=>at);
+ const req=ip=>new Request("https://example.test/t/example",{headers:{"CF-Connecting-IP":ip}});
+ assert.equal(admit(req("192.0.2.1"),"link"),true);assert.equal(admit(req("192.0.2.1"),"link"),true);
+ assert.equal(admit(req("192.0.2.1"),"link"),false);assert.equal(admit(req("192.0.2.2"),"link"),true);assert.equal(admit(req("192.0.2.3"),"link"),false);
+ at=60000;assert.equal(admit(req("192.0.2.1"),"link"),true);
+});
+test("uncertain source invite cannot be recreated until scoped Ops reconciliation",async()=>{
+ const {db,adapter}=await fixture(),path="/api/growth/campaigns/g1/analytics";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_source_limit=2 WHERE customer_id='c1'");
+ const source=await(await handleGrowthAnalyticsApi(req(path+"/links","POST",{label:"Uncertain"}),adapter,owner,host)).json();
+ assert.ok(source.linkId);
+ let creates=0;const deps={createGeneralInvite:async()=>{creates++;return null}};
+ const create=()=>handleGrowthAnalyticsApi(req(path+"/links/"+source.linkId+"/invite","POST"),adapter,owner,host,deps);
+ assert.equal((await create()).status,409);assert.equal((await create()).status,409);assert.equal(creates,1);
+ const ops="/api/ops/growth-analytics-invite-reconciliation",list=await(await handleAnalyticsOperatorApi(req(ops+"?customerId=c1"),adapter,"ops")).json(),a=list.attempts[0];
+ assert.equal(a.invite_attempt_state,"uncertain");
+ const body={customerId:"c1",linkId:source.linkId,attemptId:a.invite_attempt_id,confirmed:true,reason:"Verified Telegram admin no orphan"};
+ assert.equal((await handleAnalyticsOperatorApi(req(ops,"POST",body),adapter,"ops")).status,409);
+ db.exec("UPDATE growth_analytics_links SET invite_attempt_at=unixepoch()-180 WHERE invite_attempt_state='uncertain'");
+ assert.equal((await handleAnalyticsOperatorApi(req(ops,"POST",{...body,customerId:"c2"}),adapter,"ops")).status,409);
+ assert.equal((await handleAnalyticsOperatorApi(req(ops,"POST",body),adapter,"ops")).status,200);
+ assert.equal((await create()).status,409);assert.equal(creates,2);
+});
+test("repeat tracked visits still forward when analytics admission is shed",async()=>{
+ const {db,adapter}=await fixture(),path="/api/growth/campaigns/g1/analytics";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1 WHERE customer_id='c1'");
+ assert.equal((await handleGrowthAnalyticsApi(req(path,"PATCH",{enabled:true}),adapter,owner,host)).status,200);
+ const d=await(await handleGrowthAnalyticsApi(req(path),adapter,owner,host)).json(),pending=[],ctx={waitUntil(p){pending.push(p)}};
+ for(let i=0;i<35;i++){const res=await handleGrowthAnalyticsRedirect(new Request(d.trackedUrl,{headers:{"CF-Connecting-IP":"192.0.2.55"}}),adapter,ctx);assert.equal(res.status,302);assert.equal(res.headers.get("location"),d.nativeUrl)}
+ await Promise.all(pending);assert.ok(pending.length<=30);assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,pending.length);
 });

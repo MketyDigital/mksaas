@@ -1,3 +1,4 @@
+import {admitAnalyticsVisit} from "./analytics-admission.ts";
 import {analyticsDateRange} from "./analytics-range.ts";
 /** Optional external public resource tracking. Never wraps protected invites, auth/payment or recovery links.
  * No per-send lookup: opted-in action config carries the wrapper, and old issued wrappers still forward.
@@ -73,7 +74,7 @@ export async function handleAnalyticsResources(request:Request,db:D1Database,ses
 }
 export async function handleAnalyticsResourceRedirect(request:Request,db:D1Database,host:string,ctx?:Background):Promise<Response>{
  const url=new URL(request.url),id=url.pathname.slice(3);
- if(!slugPattern.test(id)||url.search)return new Response("Link unavailable",{status:404,headers});
+ if(!slugPattern.test(id))return new Response("Link unavailable",{status:404,headers});
  if(!["GET","HEAD"].includes(request.method))return new Response("Method not allowed",{status:405,headers:{...headers,allow:"GET, HEAD"}});
  const row=await db.prepare(`SELECT l.target_url,l.capture_enabled,
  iif(f.growth_analytics_enabled=1 AND f.growth_campaigns_enabled=1 AND f.telegram_enabled=1 AND f.growth_analytics_paused=0 AND f.growth_analytics_resource_limit>0 AND c.status='active' AND p.enabled=1 AND g.status<>'archived' AND COALESCE(q.used,0)<f.growth_analytics_monthly_limit+COALESCE(q.extra,0) AND EXISTS(SELECT 1 FROM growth_actions a WHERE a.customer_id=l.customer_id AND a.assistant_id=l.assistant_id AND a.campaign_id=l.campaign_id AND a.id=l.action_id AND a.kind='content' AND json_valid(a.config_json) AND json_extract(a.config_json,'$.analyticsTrackedResource.url')=?),1,0) AS entitled
@@ -83,7 +84,7 @@ export async function handleAnalyticsResourceRedirect(request:Request,db:D1Datab
  const target=normalizeAnalyticsPublicResource(row?.target_url,host);
  if(!target)return new Response("Link unavailable",{status:404,headers});
  const preview=/prefetch|prerender|preview/i.test((request.headers.get("purpose")||"")+" "+(request.headers.get("sec-purpose")||""))||/facebookexternalhit|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|whatsapp|bingbot|googlebot/i.test(request.headers.get("user-agent")||"");
- if(request.method==="GET"&&!preview&&ctx&&Number(row.entitled)===1&&Number(row.capture_enabled)===1)
+ if(request.method==="GET"&&!preview&&ctx&&Number(row.entitled)===1&&Number(row.capture_enabled)===1&&admitAnalyticsVisit(request,"r:"+id))
   ctx.waitUntil(db.prepare("INSERT INTO growth_analytics_resource_days(link_id,day,visits) VALUES (?,CAST(unixepoch()/86400 AS INTEGER),1) ON CONFLICT(link_id,day) DO UPDATE SET visits=visits+1").bind(id).run().catch(()=>undefined));
  return new Response(null,{status:302,headers:{...headers,location:target}});
 }
