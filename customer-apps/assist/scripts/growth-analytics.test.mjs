@@ -1,3 +1,4 @@
+import {analyticsDateRange} from "../src/growth/analytics-range.ts";
 import {handleAnalyticsResourceRedirect,normalizeAnalyticsPublicResource} from "../src/growth/analytics-resources.ts";
 import {growthDirectResourceUrl} from "../src/growth/telegram.ts";
 import {observeGrowthLifecycle,observeGrowthLifecycleSafely} from "../src/growth/analytics-lifecycle.ts";
@@ -417,4 +418,13 @@ test("other uncaptured events are workspace-scoped, date-filtered and not billed
  const body=await csv.text();assert.match(body,/"Workspace","other_uncaptured","300"/);assert.equal(body.includes("private reason"),false);
  assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,400);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,0);
+});
+
+test("UTC report filters validate date ranges and calendar boundaries",()=>{
+ const at=Date.parse("2027-01-01T12:00:00Z")/1000,r=q=>analyticsDateRange(new URL("https://example.com/?"+q),at);
+ assert.equal(r("range=today").from,"2027-01-01");assert.equal(r("range=yesterday").from,"2026-12-31");
+ assert.equal(r("range=month").days,1);assert.equal(r("range=previous_month").from,"2026-12-01");assert.equal(r("range=previous_month").to,"2026-12-31");
+ assert.equal(r("range=custom&from=2026-12-23&to=2026-12-31").days,9);
+ assert.equal(r("range=custom&from=2026-02-30&to=2026-12-31"),null);assert.equal(r("range=custom&from=2027-01-01&to=2027-01-02"),null);
+ assert.equal(r("range=custom&from=2025-01-01&to=2027-01-01"),null);assert.equal(r("days=30").days,30);assert.equal(r("days=2"),null);
 });

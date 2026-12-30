@@ -38,6 +38,15 @@ jobs:
       - name: Check Operator browser runtime
         working-directory: customer-apps/assist
         run: npm run check:operator-ui
+      - name: Capture owner analytics in Chrome
+        working-directory: customer-apps/assist
+        run: node --experimental-strip-types scripts/capture-owner-analytics.mjs
+      - name: Upload owner analytics screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: assist-owner-analytics-preview
+          path: customer-apps/assist/analytics-capture/*.png
+          retention-days: 7
       - name: Wrangler dry-run
         working-directory: customer-apps/assist
         shell: bash

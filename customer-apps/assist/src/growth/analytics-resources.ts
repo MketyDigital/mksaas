@@ -1,3 +1,4 @@
+import {analyticsDateRange} from "./analytics-range.ts";
 /** Optional external public resource tracking. Never wraps protected invites, auth/payment or recovery links.
  * No per-send lookup: opted-in action config carries the wrapper, and old issued wrappers still forward.
  */
@@ -23,14 +24,13 @@ function configured(row:any,host:string){if(row.kind!=="content")return null;try
 export async function handleAnalyticsResources(request:Request,db:D1Database,session:Session,scope:Scope,host:string,limit:number):Promise<Response>{
  const url=new URL(request.url);
  if(request.method==="GET"){
-  const days=Number(url.searchParams.get("days")??30);
-  if(![1,7,30,90,365].includes(days))return json({error:"invalid_analytics_range"},400);
-  const day=Math.floor(now()/86400);
+  const range=analyticsDateRange(url);if(!range)return json({error:"invalid_analytics_range"},400);
+  const {firstDay,lastDay}=range;
   const actions=await db.prepare("SELECT id,label,kind,config_json FROM growth_actions WHERE customer_id=? AND assistant_id=? AND campaign_id=? ORDER BY id LIMIT 201").bind(...scope).all<any>();
   const links=await db.prepare(`SELECT l.id,l.action_id,l.label,l.capture_enabled,SUM(d.visits) AS visits
    FROM growth_analytics_resource_links l LEFT JOIN growth_analytics_resource_days d ON d.link_id=l.id AND d.day BETWEEN ? AND ?
-   WHERE l.customer_id=? AND l.assistant_id=? AND l.campaign_id=? GROUP BY l.id ORDER BY l.created_at,l.id`).bind(day-days+1,day,...scope).all<any>();
-  const metrics=await db.prepare("SELECT substr(metric,8) AS action_id,SUM(value) AS actions FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? AND metric LIKE 'action:%' GROUP BY metric").bind(...scope,day-days+1,day).all<any>();
+   WHERE l.customer_id=? AND l.assistant_id=? AND l.campaign_id=? GROUP BY l.id ORDER BY l.created_at,l.id`).bind(firstDay,lastDay,...scope).all<any>();
+  const metrics=await db.prepare("SELECT substr(metric,8) AS action_id,SUM(value) AS actions FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? AND metric LIKE 'action:%' GROUP BY metric").bind(...scope,firstDay,lastDay).all<any>();
   const counts=new Map((metrics.results??[]).map(r=>[String(r.action_id),Number(r.actions)]));
   const candidates=(actions.results??[]).slice(0,200).map(a=>({id:a.id,label:a.label,eligible:Boolean(configured(a,host)),actions:counts.get(String(a.id))??null}));
   return json({limit,candidates,partial:(actions.results??[]).length>200,links:(links.results??[]).map(l=>({...l,trackedUrl:"https://"+host+"/r/"+l.id}))});
