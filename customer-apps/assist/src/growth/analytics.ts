@@ -121,7 +121,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
    if(link.source_invite_url&&link.source_invite_bot_id===row.verified_bot_id&&link.source_invite_chat_id===row.general_chat_id)return json({ok:true});
    const created=await deps.createGeneralInvite(row.assistant_id,String(row.verified_bot_id),String(row.general_chat_id),String(link.label));
    if(!created||!invite.test(created))return json({error:"analytics_source_invite_failed"},502);
-   let saved=false;
+   let saved=false,definitelyNotSaved=false;
    try{
     const at=now();
     const result=await db.batch([
@@ -136,10 +136,10 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
      db.prepare(`INSERT INTO audit_events(id,actor_type,actor_id,customer_id,action,target_type,target_id,metadata_json,created_at)
       SELECT ?,'user',?,?,'growth.analytics.source_invite.created','campaign',?,?,? WHERE changes()>0`).bind(uid(),session.userId,session.customerId,row.campaign_id,JSON.stringify({linkId:link.id}),at)
     ]);
-    saved=Number(result[0]?.meta.changes||0)>0;
+    saved=Number(result[0]?.meta.changes||0)>0;definitelyNotSaved=!saved;
    }finally{
     // Revoke only the newly created, unpublished invite if the configuration changed.
-    if(!saved&&deps.revokeGeneralInvite)await deps.revokeGeneralInvite(row.assistant_id,String(row.verified_bot_id),String(row.general_chat_id),created).catch(()=>undefined);
+    if(definitelyNotSaved&&deps.revokeGeneralInvite)await deps.revokeGeneralInvite(row.assistant_id,String(row.verified_bot_id),String(row.general_chat_id),created).catch(()=>undefined);
    }
    return saved?json({ok:true}):json({error:"growth_analytics_configuration_changed"},409);
   }
@@ -217,7 +217,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  */
 export async function handleGrowthAnalyticsRedirect(request:Request,db:D1Database,ctx?:Background):Promise<Response>{
  const url=new URL(request.url),slug=url.pathname.slice(3);
- if(!opaque.test(slug)||url.search)return new Response("Link unavailable",{status:404,headers:baseHeaders});
+ if(!opaque.test(slug))return new Response("Link unavailable",{status:404,headers:baseHeaders});
  if(!["GET","HEAD"].includes(request.method))return new Response("Method not allowed",{status:405,headers:{...baseHeaders,allow:"GET, HEAD"}});
  const row=await db.prepare("SELECT "+fields+",iif(COALESCE(q.used,0)<fp.growth_analytics_monthly_limit+COALESCE(q.extra,0),1,0) AS has_quota "+joinsBase+linkJoin+" LEFT JOIN growth_analytics_months q ON q.customer_id=g.customer_id AND q.period=strftime(\'%Y-%m\',\'now\') WHERE l.id=?").bind(slug).first<any>();
  const target=row&&analyticsLinkTarget(row);

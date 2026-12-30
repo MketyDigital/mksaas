@@ -119,6 +119,11 @@ export async function handleRuntimeApi(
         const count=async(chatId:string)=>{try{const r=await growthTelegramCall(token,"getChatMemberCount",{chat_id:chatId});return r.ok&&typeof r.result==='number'&&Number.isSafeInteger(r.result)&&r.result>=0?r.result:null}catch{return null}};
         const [general,vip]=await Promise.all([count(generalChatId),count(vipChatId)]);return {general,vip};
       },
+      revokeGeneralInvite:async(assistantId,botId,chatId,url)=>{
+        const token=await getAssistantSecret(env,assistantId,"telegram_bot_token");if(!token)return;
+        const me=await growthTelegramCall(token,"getMe");if(!me.ok||String(me.result?.id)!==botId)return;
+        await growthTelegramCall(token,"revokeChatInviteLink",{chat_id:chatId,invite_link:url});
+      },
       createGeneralInvite:async(assistantId,botId,chatId,label)=>{
         const token=await getAssistantSecret(env,assistantId,"telegram_bot_token");if(!token)return null;
         const me=await growthTelegramCall(token,"getMe");if(!me.ok||String(me.result?.id)!==botId)return null;

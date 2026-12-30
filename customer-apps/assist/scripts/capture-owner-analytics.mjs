@@ -52,7 +52,16 @@ const fixture=`
   if(!dialog.textContent.includes("385,420"))throw Error("Allowance changed with report range");
   if(!dialog.textContent.includes("Other events (uncaptured)"))throw Error("Uncaptured metric missing");
   if(dialog.innerText.includes("private adjustment reason"))throw Error("Internal fields exposed");
-  if(new URLSearchParams(location.search).get("view")==="month")await openGrowthAnalytics("demo","month");
+  const before=calls.length;
+  byId("analyticsCategory").value="vip";byId("analyticsCategory").onchange();
+  if([...dialog.querySelectorAll("[data-event-category]")].some(el=>el.hidden!==(el.dataset.eventCategory!=="vip")))throw Error("VIP category filter failed");
+  byId("analyticsSourceFilter").value="fb";byId("analyticsSourceFilter").onchange();
+  if([...dialog.querySelectorAll("[data-analytics-source]")].some(el=>el.hidden!==(el.dataset.analyticsSource!=="fb")))throw Error("Source comparison filter failed");
+  if(calls.length!==before)throw Error("Local filters made requests");
+  const view=new URLSearchParams(location.search).get("view");
+  if(view==="month")await openGrowthAnalytics("demo","month");
+  else if(view==="custom"){byId("analyticsCategory").value="all";byId("analyticsCategory").onchange();byId("analyticsSourceFilter").value="all";byId("analyticsSourceFilter").onchange();}
+
   document.body.dataset.analyticsCapture="passed";
  }catch(e){document.body.dataset.analyticsCapture="failed";document.body.dataset.captureError=e.message}
 })();
@@ -74,5 +83,6 @@ try{
  if(!dom.includes('data-analytics-capture="passed"'))throw Error("Browser analytics filter check failed: "+(dom.match(/data-capture-error="([^"]*)"/)?.[1]||"no completion marker"));
  run(["--screenshot="+path.join(out,"owner-analytics-custom.png")],"custom");
  run(["--screenshot="+path.join(out,"owner-analytics-month.png")],"month");
+ run(["--screenshot="+path.join(out,"owner-analytics-vip.png")],"vip");
  console.log("Owner analytics date filters, preserved allowance, CSV query and screenshot capture passed.");
 }finally{fs.rmSync(tmp,{recursive:true,force:true})}
