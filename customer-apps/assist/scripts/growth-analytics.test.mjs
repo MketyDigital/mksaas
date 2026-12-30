@@ -1,3 +1,4 @@
+import {processAnalyticsNotices,listAnalyticsNotices} from "../src/growth/analytics-notices.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
@@ -9,16 +10,18 @@ import {analyticsNativeTarget,handleAnalyticsOperatorApi,handleGrowthAnalyticsAp
 async function fixture(){
  const db=new DatabaseSync(":memory:");db.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE customers(id TEXT PRIMARY KEY,status TEXT); INSERT INTO customers VALUES ('c1','active'),('c2','active');
- CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT); INSERT INTO assistants VALUES ('a1','c1'),('a2','c2');
+ CREATE TABLE assistants(id TEXT PRIMARY KEY,customer_id TEXT,status TEXT); INSERT INTO assistants VALUES ('a1','c1','active'),('a2','c2','active');
  CREATE TABLE feature_policy(customer_id TEXT PRIMARY KEY,telegram_enabled INTEGER,updated_at INTEGER); INSERT INTO feature_policy VALUES ('c1',1,1),('c2',1,1);
  CREATE TABLE assistant_channels(customer_id TEXT,assistant_id TEXT,channel TEXT,status TEXT,external_id TEXT); INSERT INTO assistant_channels VALUES ('c1','a1','telegram','active','bot1'),('c2','a2','telegram','active','bot2');
  CREATE TABLE credit_accounts(customer_id TEXT PRIMARY KEY,balance INTEGER,lifetime_granted INTEGER,lifetime_consumed INTEGER,updated_at INTEGER);
  INSERT INTO credit_accounts VALUES ('c1',100000000,100000000,0,1),('c2',0,0,0,1);
  CREATE TABLE credit_ledger(id TEXT PRIMARY KEY,customer_id TEXT,delta INTEGER,kind TEXT,reference_id TEXT,balance_after INTEGER,metadata_json TEXT,created_at INTEGER);
- CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');
+ CREATE TABLE users(id TEXT PRIMARY KEY,status TEXT,telegram_user_id TEXT,telegram_recovery_assistant_id TEXT); INSERT INTO users VALUES ('owner','active','9001','a1'),('other','active','9002','a2');
+ CREATE TABLE customer_users(customer_id TEXT,user_id TEXT,role TEXT); INSERT INTO customer_users VALUES ('c1','owner','owner'),('c2','other','owner');
+ CREATE TABLE owner_credit_alert_preferences(customer_id TEXT,user_id TEXT,enabled INTEGER);
  CREATE TABLE human_approval_requests(id TEXT PRIMARY KEY);
  CREATE TABLE audit_events(id TEXT PRIMARY KEY,actor_type TEXT,actor_id TEXT,customer_id TEXT,action TEXT,target_type TEXT,target_id TEXT,metadata_json TEXT,created_at INTEGER);`);
- for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["0060_growth_campaigns.sql","0061_growth_entitlement.sql","0062_growth_campaign_settings.sql","0093_growth_analytics_foundation.sql","0094_growth_analytics_observations.sql","0095_growth_analytics_commercial.sql","0096_growth_analytics_notices.sql"])db.exec(await readFile(new URL("../migrations/"+name,import.meta.url),"utf8"));
  db.exec(`UPDATE feature_policy SET growth_campaigns_enabled=1,growth_analytics_monthly_limit=1000000;
  INSERT INTO growth_assistant_policies(assistant_id,customer_id,enabled,updated_at) VALUES ('a1','c1',1,1),('a2','c2',1,1);
  INSERT INTO growth_campaigns(id,customer_id,assistant_id,name,acquisition_mode,general_chat_id,vip_chat_id,general_invite_url,created_at,updated_at) VALUES ('g1','c1','a1','Test','channel_first','-1001','-1002','https://t.me/+example123',1,1),('g2','c2','a2','Other','bot_first','-1003','-1004',NULL,1,1);
@@ -167,4 +170,37 @@ test("named bot alias resolves only its own campaign and preserves forwarding af
  assert.equal(await resolveAnalyticsSourceCampaign(adapter,"c2","a2",source.linkId),"g2");
  await observeAnalyticsBotStartSafely(adapter,{...start,updateId:"502"});
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,1);
+});
+
+test("quota notices are threshold-only, tenant scoped, persistent, and not redelivered",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_monthly_limit=100 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ for(let n=1;n<=100;n++){
+  const update={update_id:n,chat_join_request:{chat:{id:-1001,type:"channel"},from:{id:777},date:at}};
+  assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",update),true);
+ }
+ assert.deepEqual(db.prepare("SELECT kind,used,total FROM growth_analytics_notices ORDER BY used").all().map(x=>[x.kind,x.used,x.total]),[["threshold_80",80,100],["threshold_95",95,100],["threshold_100",100,100]]);
+ assert.equal(db.prepare("SELECT notice_level FROM growth_analytics_months").get().notice_level,100);
+ assert.equal((await listAnalyticsNotices(adapter,"c2")).length,0);
+ const sent=[];
+ assert.equal((await processAnalyticsNotices(adapter,async(r,m)=>{sent.push([r,m]);return true},at)).processed,3);
+ assert.equal(sent.length,3);assert.ok(sent.every(([r])=>r.assistantId==="a1"&&r.telegramUserId==="9001"));
+ assert.equal((await processAnalyticsNotices(adapter,async()=>{throw Error("unexpected replay")},at+1)).processed,0);
+ assert.ok((await listAnalyticsNotices(adapter,"c1")).every(x=>x.status==="sent"));
+ await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy","PATCH",{customerId:"c1",monthlyLimit:200,rateMinor:500,paused:true,walletEnabled:true}),adapter,"ops");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_notices WHERE kind='operator_pause'").get().n,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_notices WHERE kind LIKE 'threshold_%'").get().n,3);
+ db.exec("INSERT INTO owner_credit_alert_preferences VALUES ('c1','owner',0)");
+ await processAnalyticsNotices(adapter,async()=>{throw Error("opted out")},at+2);
+ assert.equal(db.prepare("SELECT status FROM growth_analytics_notices WHERE kind='operator_pause'").get().status,"skipped");
+});
+test("thresholds use included plus extra, coalesce small allowance, and no repeat after grants",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_monthly_limit=100 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ const grant={customerId:"c1",events:100,reason:"Test grant",requestId:"grant_threshold_12345"};
+ await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-grant","POST",grant),adapter,"ops");
+ for(let n=1;n<=160;n++)await observeAnalyticsMembership(adapter,"c1","a1",{update_id:n,chat_join_request:{chat:{id:-1001,type:"channel"},from:{id:777},date:at}});
+ assert.deepEqual(db.prepare("SELECT kind,used,total FROM growth_analytics_notices").all().map(x=>[x.kind,x.used,x.total]),[["threshold_80",160,200]]);
+ await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy","PATCH",{customerId:"c1",monthlyLimit:0,rateMinor:500,paused:false,walletEnabled:true}),adapter,"ops");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_notices WHERE kind='threshold_100'").get().n,1);
 });

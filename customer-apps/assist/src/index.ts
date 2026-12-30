@@ -5,7 +5,7 @@ import { handleAnalyticsCommercialOps, purgeAnalyticsQuotes } from "./growth/ana
 import { processGrowthAnalyticsRollups, purgeAnalyticsObservations } from "./growth/analytics-rollups";
 import { shouldSyncTelegramCapabilities } from "./queues/recovery";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueGrowthStudio, processDueGrowthJoins, processDueGrowthDeliveries, processDueGrowthVipReviews, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
+import { handleApiKeyInference, handleAssistantTelegramWebhook, handleRuntimeApi, inspectStaleAttemptProjections, invokeProviderModel, processDueReminders, processDueGrowthStudio, processDueGrowthJoins, processDueGrowthDeliveries, processDueGrowthVipReviews, processDueFollowUps, processFollowUpCandidates, processInboundQueue, processOwnerCreditAlertOutbox, processGrowthAnalyticsNotices, processReplyQueue, recoverReplyJobs, runtimeErrorResponse, syncTelegramBusinessWebhookCapabilities } from "./runtime";
 import { finishOperatorOidc, startOperatorOidc } from "./operator-oidc";
 import { renderCustomerPortal, renderOperatorPortal } from "./ui";
 import { customerUsageProjection } from "./billing/metering";
@@ -187,6 +187,7 @@ export default {
       ...(Math.floor(_controller.scheduledTime/60000)%1440===0?[purgeAnalyticsQuotes(env.DB).catch(()=>{console.error("growth analytics quote cleanup failed");})]:[]),
       processDueFollowUps(env),
       processOwnerCreditAlertOutbox(env).catch(() => { console.error("owner credit alert delivery failed"); }),
+      ...(Math.floor(_controller.scheduledTime/60000)%5===0?[processGrowthAnalyticsNotices(env).catch(()=>{console.error("growth analytics notice delivery failed");})]:[]),
       recoverReplyJobs(env,_controller.scheduledTime),
       inspectStaleAttemptProjections(env),
       ...(shouldSyncTelegramCapabilities(_controller.scheduledTime) ? [syncTelegramBusinessWebhookCapabilities(env)] : []),

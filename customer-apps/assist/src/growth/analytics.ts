@@ -1,3 +1,4 @@
+import { listAnalyticsNotices } from "./analytics-notices.ts";
 import { analyticsUsage } from "./analytics-commercial.ts";
 /** Analytics foundation. No dependence on platform DB, no inference or routine logs. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
@@ -183,7 +184,8 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  if(sources.some(s=>s.visits!==null))totals.raw_visits=sources.reduce((sum,s)=>sum+(s.visits??0),0);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
- return json({usage,sources,sourceLimit:Number(row.source_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+ const notices=await listAnalyticsNotices(db,session.customerId);
+ return json({usage,notices,sources,sourceLimit:Number(row.source_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
   captureEnabled:Number(row.capture_enabled)===1,daily:daily.results??[],totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 

@@ -1,3 +1,4 @@
+import { processAnalyticsNotices } from "./growth/analytics-notices";
 import { REMINDER_CLAIM_SQL, REMINDER_RECOVER_SQL, REMINDER_DELIVERED_SQL, REMINDER_UNKNOWN_SQL, REMINDER_REJECTED_SQL, REMINDER_PREFLIGHT_FAILED_SQL, isDefiniteReminderRejection } from "./queues/reminder-delivery";
 import { handleGrowthCampaignStart } from "./growth/bot-first";
 import { ingestGrowthVipJoin, processGrowthVipAccess } from "./growth/vip-access";
@@ -3111,6 +3112,15 @@ function followUpOwnerReasonLabel(reason:string) {
   if(reason==="recipient_opted_out") return "The recipient opted out of reminders and follow-ups.";
   if(reason==="sender_suspended"||reason==="sender_banned"||reason==="sender_paused") return "The recipient’s sender controls currently prevent delivery.";
   return "The follow-up needs an owner review before delivery.";
+}
+
+export async function processGrowthAnalyticsNotices(env:AssistEnv){
+  return processAnalyticsNotices(env.DB,async(recipient,message)=>{
+    const token=await getAssistantSecret(env,recipient.assistantId,"telegram_bot_token");
+    if(!token)return false;
+    const result=await telegramSend(token,recipient.telegramUserId,message);
+    return result?.ok===true;
+  });
 }
 
 export async function processOwnerCreditAlertOutbox(env: AssistEnv) {
