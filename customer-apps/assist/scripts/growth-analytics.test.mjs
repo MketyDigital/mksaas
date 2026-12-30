@@ -310,6 +310,28 @@ test("owner requests and custom Ops quote settle through the same atomic wallet 
  assert.equal(db.prepare("SELECT growth_analytics_paused FROM feature_policy WHERE customer_id='c1'").get().growth_analytics_paused,1);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger").get().n,1);
  const history=await(await ownerCall(ownerPath,"GET")).json();
- assert.equal(history.requests[0].status,"purchased");assert.equal(history.purchases[0].amount_minor,125);
+ assert.equal(history.requests.length,0);assert.equal(history.purchases,undefined);assert.equal(history.grants,undefined);
+ const adminHistory=await(await handleAnalyticsCommercialOps(req(opsPath+"?customerId=c1"),adapter,"ops")).json();assert.equal(adminHistory.requests[0].status,"purchased");assert.equal(adminHistory.purchases[0].amount_minor,125);
  assert.equal((await ops({...offer,decision:"decline"})).status,409);
+});
+
+test("signed Ops adjustments cannot remove used events; history is Ops-only",async()=>{
+ const {db,adapter}=await fixture();
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_monthly_limit=1000 WHERE customer_id='c1'; INSERT INTO growth_analytics_months(customer_id,period,used) VALUES ('c1',strftime('%Y-%m','now'),400)");
+ const path="/api/ops/growth-analytics-grant",adjust=(events,requestId,reason="internal reason")=>handleAnalyticsCommercialOps(req(path,"POST",{customerId:"c1",events,requestId,reason}),adapter,"ops");
+ const id1="adjust_minus_123456789";
+ assert.equal((await adjust(-600,id1)).status,200);
+ assert.equal((await adjust(-600,id1)).status,200);
+ assert.equal((await adjust(-1,"adjust_reject_123456789")).status,409);
+ assert.equal((await adjust(-600,id1,"different reason")).status,409);
+ assert.equal((await adjust(250,"adjust_plus_123456789")).status,200);
+ assert.equal(db.prepare("SELECT used FROM growth_analytics_months").get().used,400);
+ assert.equal(db.prepare("SELECT extra FROM growth_analytics_months").get().extra,-350);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger").get().n,0);
+ const opsHistory=await(await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-allowance-requests?customerId=c1"),adapter,"ops")).json();
+ assert.equal(opsHistory.grants.length,2);
+ const minus=opsHistory.grants.find(g=>g.events===-600);assert.equal(minus.allowance_before,1000);assert.equal(minus.allowance_after,400);assert.equal(minus.operator_id,"ops");
+ const u=await(await handleAnalyticsWalletApi(req("/api/growth/analytics/usage"),adapter,owner)).json();assert.equal(u.usage.total,650);assert.equal(u.usage.remaining,250);assert.equal(u.usage.extra,undefined);
+ const history=await(await handleAnalyticsWalletApi(req("/api/growth/analytics/allowance-requests"),adapter,owner)).json();assert.equal(history.grants,undefined);assert.equal(history.purchases,undefined);assert.equal(history.notices,undefined);
+ const report=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics"),adapter,owner,host)).json();assert.equal(report.notices,undefined);assert.equal(report.usage.extra,undefined);
 });

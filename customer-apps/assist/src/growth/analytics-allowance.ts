@@ -1,3 +1,4 @@
+import {listAnalyticsNotices} from "./analytics-notices.ts";
 /** Operator-issued custom allowance offers, using the existing exact MKredit settlement.
  * No direct external checkout or unverified external payment acknowledgement. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
@@ -12,9 +13,9 @@ export async function analyticsAllowanceHistory(db:D1Database,customerId:string)
   FROM growth_analytics_allowance_requests r LEFT JOIN growth_analytics_quotes q ON q.request_id=r.id
   WHERE r.customer_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 30`).bind(customerId),
   db.prepare("SELECT id,request_id,period,events,amount_minor,atoms,purchased_at,balance_after FROM growth_analytics_quotes WHERE customer_id=? AND purchased_at IS NOT NULL ORDER BY created_at DESC LIMIT 30").bind(customerId),
-  db.prepare("SELECT id,period,events,reason,created_at FROM growth_analytics_grants WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 30").bind(customerId)
+  db.prepare("SELECT id,period,events,reason,operator_id,allowance_before,allowance_after,created_at FROM growth_analytics_grants WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 30").bind(customerId)
  ]);
- return {requests:requests.results??[],purchases:quotes.results??[],grants:grants.results??[],limit:30};
+ return {requests:requests.results??[],purchases:quotes.results??[],grants:grants.results??[],notices:await listAnalyticsNotices(db,customerId),limit:30};
 }
 export async function handleAnalyticsAllowanceOwner(request:Request,db:D1Database,session:Session):Promise<Response|null>{
  const path=new URL(request.url).pathname;
@@ -23,7 +24,15 @@ export async function handleAnalyticsAllowanceOwner(request:Request,db:D1Databas
  if(request.method==="GET"){
   const f=await db.prepare("SELECT growth_analytics_enabled AS enabled FROM feature_policy WHERE customer_id=?").bind(session.customerId).first<any>();
   if(Number(f?.enabled)!==1)return json({error:"growth_analytics_not_entitled"},403);
-  return json(await analyticsAllowanceHistory(db,session.customerId));
+  // Owner sees only their current request/active offer, not internal history, actors,
+  // reasons for adjustments, past transactions or Telegram delivery diagnostics.
+  if(session.role!=="owner")return json({error:"owner_required"},403);
+  const result=await db.prepare(`SELECT r.id,r.period,r.events,r.status,r.note,q.id AS quote_id,q.amount_minor,q.atoms,q.expires_at
+   FROM growth_analytics_allowance_requests r LEFT JOIN growth_analytics_quotes q ON q.request_id=r.id
+   WHERE r.customer_id=? AND r.owner_id=? AND r.period=strftime('%Y-%m','now')
+   AND (r.status='requested' OR (r.status='quoted' AND q.purchased_at IS NULL AND q.expires_at>unixepoch()))
+   ORDER BY r.created_at DESC,r.id DESC LIMIT 10`).bind(session.customerId,session.userId).all<any>();
+  return json({requests:result.results??[]});
  }
  if(session.role!=="owner")return json({error:"owner_required"},403);
  if(request.method!=="POST")return json({error:"method_not_allowed"},405);

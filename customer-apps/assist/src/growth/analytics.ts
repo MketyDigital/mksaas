@@ -2,8 +2,7 @@ import {readMembershipSnapshot,refreshMembershipSnapshot} from "./analytics-memb
 import {handleAnalyticsResources,purgeAnalyticsResourceDays} from "./analytics-resources.ts";
 import {readAnalyticsCohorts} from "./analytics-cohorts.ts";
 import {readAnalyticsContactTimeline,exportAnalyticsSummary} from "./analytics-reports.ts";
-import { listAnalyticsNotices } from "./analytics-notices.ts";
-import { analyticsUsage } from "./analytics-commercial.ts";
+import { analyticsUsage,customerAnalyticsUsage } from "./analytics-commercial.ts";
 /** Analytics foundation. No dependence on platform DB, no inference or routine logs. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
 type Background={waitUntil(promise:Promise<unknown>):void};
@@ -207,8 +206,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const cohorts=await readAnalyticsCohorts(db,scope,firstDay,lastDay);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
- const notices=await listAnalyticsNotices(db,session.customerId);
- return json({usage,notices,sources,cohorts,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+ return json({usage:customerAnalyticsUsage(usage,session.role),sources,cohorts,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
   captureEnabled:Number(row.capture_enabled)===1,totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 

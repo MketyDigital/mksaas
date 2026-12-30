@@ -21,8 +21,14 @@ export async function analyticsUsage(db:D1Database,customerId:string){
  FROM feature_policy f LEFT JOIN growth_analytics_months m ON m.customer_id=f.customer_id AND m.period=strftime('%Y-%m','now')
  LEFT JOIN credit_accounts a ON a.customer_id=f.customer_id WHERE f.customer_id=?`).bind(customerId).first<any>();
  if(!r)return null;
- const total=Number(r.included)+Number(r.extra),remaining=Math.max(0,total-Number(r.used));
+ const total=Math.max(0,Number(r.included)+Number(r.extra)),remaining=Math.max(0,total-Number(r.used));
  return {...r,total,remaining,state:!r.entitled?"disabled":r.paused?"operator_paused":remaining===0?"quota_exhausted":"active"};
+}
+/** Customer projection intentionally omits included/adjustment breakdown and Ops controls. */
+export function customerAnalyticsUsage(usage:any,role:string){
+ if(!usage)return null;
+ const {period,used,total,remaining,state,rateMinor,walletEnabled}=usage;
+ return {period,used,total,remaining,state,rateMinor,walletEnabled:role==="owner"?walletEnabled:0,...(role==="owner"?{balanceAtoms:usage.balanceAtoms}:{})};
 }
 export async function handleAnalyticsCommercialOps(request:Request,db:D1Database,operatorId:string):Promise<Response|null>{
  const allowance=await handleAnalyticsAllowanceOps(request,db,operatorId);if(allowance)return allowance;
@@ -36,12 +42,17 @@ export async function handleAnalyticsCommercialOps(request:Request,db:D1Database
  const b=await request.json<any>().catch(()=>null);
  if(typeof b?.customerId!=="string"||!b.customerId||b.customerId.length>160)return json({error:"invalid_customer"},400);
  if(path.endsWith("grant")){
-  if(request.method!=="POST"||!validInt(b.events,1,1000000000)||typeof b.reason!=="string"||!b.reason.trim()||b.reason.length>500||typeof b.requestId!=="string"||! /^[a-zA-Z0-9_-]{16,80}$/.test(b.requestId))return json({error:"invalid_analytics_grant"},400);
+  if(request.method!=="POST"||!validInt(b.events,-1000000000,1000000000)||b.events===0||typeof b.reason!=="string"||!b.reason.trim()||b.reason.length>500||typeof b.requestId!=="string"||! /^[a-zA-Z0-9_-]{16,80}$/.test(b.requestId))return json({error:"invalid_analytics_grant"},400);
   const grantId=b.customerId+":"+b.requestId;
-  await db.prepare(`INSERT OR IGNORE INTO growth_analytics_grants(id,customer_id,period,events,operator_id,reason,created_at)
-   SELECT ?,customer_id,strftime('%Y-%m','now'),?,?,?,? FROM feature_policy WHERE customer_id=? AND growth_analytics_enabled=1`).bind(grantId,b.events,operatorId,b.reason.trim(),now(),b.customerId).run();
-  const grant=await db.prepare("SELECT id,events,period FROM growth_analytics_grants WHERE id=? AND customer_id=?").bind(grantId,b.customerId).first<any>();
-  return grant&&Number(grant.events)===b.events?json({ok:true,grant}):json({error:"analytics_grant_not_applied"},409);
+  // Check the idempotency key before attempting a negative adjustment: a replay must
+  // not re-evaluate a balance that was already reduced by the original transaction.
+  try{
+   await db.prepare(`INSERT OR IGNORE INTO growth_analytics_grants(id,customer_id,period,events,operator_id,reason,created_at)
+    SELECT ?,customer_id,strftime('%Y-%m','now'),?,?,?,? FROM feature_policy WHERE customer_id=? AND growth_analytics_enabled=1
+    AND NOT EXISTS(SELECT 1 FROM growth_analytics_grants WHERE id=?)`).bind(grantId,b.events,operatorId,b.reason.trim(),now(),b.customerId,grantId).run();
+  }catch(e){if(String(e).includes("analytics_adjustment_exceeds_unused"))return json({error:"analytics_adjustment_exceeds_unused"},409);throw e}
+  const grant=await db.prepare("SELECT id,events,period,reason,allowance_before,allowance_after FROM growth_analytics_grants WHERE id=? AND customer_id=?").bind(grantId,b.customerId).first<any>();
+  return grant&&Number(grant.events)===b.events&&grant.reason===b.reason.trim()?json({ok:true,grant}):json({error:"analytics_grant_not_applied"},409);
  }
  if(!validInt(b.monthlyLimit,0,1000000000)||!validInt(b.rateMinor,1,1000000)||typeof b.paused!=="boolean"||typeof b.walletEnabled!=="boolean"||(b.sourceLimit!==undefined&&!validInt(b.sourceLimit,0,50))||(b.resourceLimit!==undefined&&!validInt(b.resourceLimit,0,50)))return json({error:"invalid_analytics_policy"},400);
  const at=now(),p=b.paused?1:0,w=b.walletEnabled?1:0;
@@ -63,7 +74,7 @@ export async function handleAnalyticsWalletApi(request:Request,db:D1Database,ses
   if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   const usage=await analyticsUsage(db,session.customerId);
   if(!usage?.entitled)return json({error:"growth_analytics_not_entitled"},403);
-  return json({usage});
+  return json({usage:customerAnalyticsUsage(usage,session.role)});
  }
  if(session.role!=="owner")return json({error:"owner_required"},403);
  if(request.method!=="POST")return json({error:"method_not_allowed"},405);
