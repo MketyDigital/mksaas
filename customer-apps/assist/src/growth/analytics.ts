@@ -2,7 +2,7 @@ import {readAnalyticsHistorical} from "./analytics-backfill.ts";
 import {readMembershipSnapshot,refreshMembershipSnapshot} from "./analytics-membership.ts";
 import {handleAnalyticsResources,purgeAnalyticsResourceDays} from "./analytics-resources.ts";
 import {readAnalyticsCohorts} from "./analytics-cohorts.ts";
-import {readAnalyticsContactTimeline,exportAnalyticsSummary} from "./analytics-reports.ts";
+import {readAnalyticsContactTimeline,exportAnalyticsSummary,workspaceUncapturedSql} from "./analytics-reports.ts";
 import { analyticsUsage,customerAnalyticsUsage } from "./analytics-commercial.ts";
 /** Analytics foundation. No dependence on platform DB, no inference or routine logs. */
 type Session={customerId:string;userId:string;role:"owner"|"admin"|"member"};
@@ -193,8 +193,9 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const days=Number(url.searchParams.get("days")??30);
  if(![1,7,30,90,365].includes(days))return json({error:"invalid_analytics_range"},400);
  const lastDay=Math.floor(now()/86400),firstDay=lastDay-days+1;
- const summaries=await db.prepare("SELECT metric,SUM(value) AS value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? GROUP BY metric").bind(...scope,firstDay,lastDay).all<any>();
- const totals:Record<string,number>={};for(const item of summaries.results??[])totals[item.metric]=Number(item.value);
+ const summaries=await db.prepare("SELECT metric,SUM(value) AS value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? GROUP BY metric UNION ALL "+workspaceUncapturedSql).bind(...scope,firstDay,lastDay,scope[0],firstDay*86400,(lastDay+1)*86400).all<any>();
+ const totals:Record<string,number>={};let otherUncaptured=0;
+ for(const item of summaries.results??[]){if(item.metric==="workspace_other_uncaptured")otherUncaptured=Number(item.value);else totals[item.metric]=Number(item.value);}
  const sourceRows=await db.prepare(`SELECT l.id,l.label,l.is_default,l.capture_enabled,
   CASE WHEN l.is_default=0 AND ?='bot_first' THEN 'bot_start' WHEN l.is_default=0 AND l.source_invite_url IS NOT NULL AND l.source_invite_bot_id=? AND l.source_invite_chat_id=? AND ? IS NOT NULL THEN 'distinct_invite' ELSE 'click_only' END AS attribution,
   SUM(v.visits) AS visits FROM growth_analytics_links l LEFT JOIN growth_analytics_link_days v ON v.link_id=l.id AND v.day BETWEEN ? AND ?
@@ -208,7 +209,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const historical=await readAnalyticsHistorical(db,scope,firstDay,lastDay);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
- return json({usage:customerAnalyticsUsage(usage,session.role),sources,cohorts,historical,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
+ return json({usage:customerAnalyticsUsage(usage,session.role),workspaceEvents:{otherUncaptured},sources,cohorts,historical,sourceLimit:Number(row.source_limit),resourceLimit:Number(row.resource_limit),nativeUrl:native,trackedUrl:row.link_id?"https://"+publicHost+"/t/"+row.link_id:null,
   captureEnabled:Number(row.capture_enabled)===1,totals,range:{days,firstDay,lastDay,timezone:"UTC"},freshness:freshness.results??[],coverage:"observed_events_only"});
 }
 

@@ -378,6 +378,8 @@ test("Ops usage reconciliation increases used only, preserves analytics, dedupli
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,1);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM credit_ledger").get().n,0);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_notices WHERE kind='threshold_100'").get().n,1);
+ const report=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics?days=1"),adapter,owner,host)).json();
+ assert.equal(report.workspaceEvents.otherUncaptured,1050);assert.equal(report.totals.workspace_other_uncaptured,undefined);
 });
 test("UTC month rollover ignores prior usage, purchased extras and adjustments; manual pause persists",async()=>{
  const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),old=db.prepare("SELECT strftime('%Y-%m','now','start of month','-1 month') AS p").get().p;
@@ -396,4 +398,23 @@ test("UTC month rollover ignores prior usage, purchased extras and adjustments; 
  assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",update),true);
  u=await usage();assert.equal(u.used,1);assert.equal(u.remaining,999999);
  assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1' AND period=?").get(old).used,1500000);
+});
+
+test("other uncaptured events are workspace-scoped, date-filtered and not billed again",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),period=new Date().toISOString().slice(0,7),day=Math.floor(at/86400)*86400;
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1 WHERE customer_id IN ('c1','c2')");
+ const insert=db.prepare("INSERT INTO growth_analytics_grants(id,customer_id,period,adjustment_kind,events,operator_id,reason,created_at) VALUES (?,?,?,?,?,'ops','private reason',?)");
+ insert.run("u1","c1",period,"usage",300,at);
+ insert.run("u2","c1",period,"usage",100,day-1);
+ insert.run("g1","c1",period,"allowance",500,at);
+ insert.run("u3","c2",period,"usage",900,at);
+ const report=async(n,session=owner,id="g1")=>(await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/"+id+"/analytics?days="+n),adapter,session,host)).json());
+ const today=await report(1);assert.equal(today.workspaceEvents.otherUncaptured,300);assert.equal(today.usage.used,400);assert.equal(today.totals.workspace_other_uncaptured,undefined);assert.equal(today.usage.manualUsed,undefined);
+ assert.equal((await report(7)).workspaceEvents.otherUncaptured,400);
+ assert.equal((await report(1,{...owner,customerId:"c2"},"g2")).workspaceEvents.otherUncaptured,900);
+ assert.equal(JSON.stringify(today).includes("private reason"),false);
+ const csv=await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics/export?days=1"),adapter,owner,host);
+ const body=await csv.text();assert.match(body,/"Workspace","other_uncaptured","300"/);assert.equal(body.includes("private reason"),false);
+ assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,400);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,0);
 });

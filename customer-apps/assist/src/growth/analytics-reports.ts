@@ -1,5 +1,9 @@
 import {readAnalyticsCohorts} from "./analytics-cohorts.ts";
 type Scope=[string,string,string];
+// Reuse the existing customer/created_at adjustment index. Only positive usage
+// adjustments, scoped to the workspace and selected UTC range; not campaign facts.
+// Shared by dashboard UNION and CSV; no new meter, projection, index or event writes.
+export const workspaceUncapturedSql="SELECT 'workspace_other_uncaptured' AS metric,COALESCE(SUM(events),0) AS value FROM growth_analytics_grants WHERE customer_id=? AND created_at>=? AND created_at<? AND adjustment_kind='usage'";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
 const csvCell=(value:unknown)=>{
  let s=String(value??"");
@@ -27,6 +31,7 @@ export async function exportAnalyticsSummary(db:D1Database,scope:Scope,firstDay:
  WHERE l.customer_id=? AND l.assistant_id=? AND l.campaign_id=? AND v.day BETWEEN ? AND ? ORDER BY v.day,l.id LIMIT 20001`).bind(...scope,firstDay,lastDay).all<any>();
  if((visits.results??[]).length>20000)return json({error:'analytics_export_choose_shorter_range'},400);
  const cohorts=await readAnalyticsCohorts(db,scope,firstDay,lastDay);
+ const uncaptured=await db.prepare(workspaceUncapturedSql).bind(scope[0],firstDay*86400,(lastDay+1)*86400).first<any>();
  const labels=await db.prepare("SELECT id,label FROM growth_analytics_links WHERE customer_id=? AND assistant_id=? AND campaign_id=?").bind(...scope).all<any>();
  const names=new Map((labels.results??[]).map(r=>[String(r.id),String(r.label)]));
  const out=[["report","utc_day_or_range","source","metric","value"]];
@@ -36,6 +41,7 @@ export async function exportAnalyticsSummary(db:D1Database,scope:Scope,firstDay:
   out.push(["observed_events",day(r.day),m?(names.get(m[1])??"Unknown link"):"All",m?m[2]:r.metric,String(r.value)]);
  }
  for(const r of visits.results??[])out.push(["observed_visits",day(r.day),String(r.label),"raw_visits",String(r.visits)]);
+ out.push(["workspace_events",day(firstDay)+" to "+day(lastDay),"Workspace","other_uncaptured",String(uncaptured?.value??0)]);
  for(const r of cohorts.sources)for(const [key,value] of Object.entries(r))if(key!=="source_key")out.push(["observed_entry_cohort",day(firstDay)+" to "+day(lastDay),names.get(String(r.source_key))??"Unknown",key,String(value)]);
  return new Response(out.map(r=>r.map(csvCell).join(",")).join("\r\n")+"\r\n",{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":'attachment; filename="growth-analytics.csv"',"cache-control":"no-store","x-content-type-options":"nosniff"}});
 }

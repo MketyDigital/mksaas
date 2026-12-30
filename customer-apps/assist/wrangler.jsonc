@@ -5,7 +5,7 @@
   "compatibility_date": "2026-09-30",
   "workers_dev": true,
   "preview_urls": true,
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 1 }, "traces": { "enabled": false } },
   "ai": { "binding": "AI" },
   "durable_objects": {
     "bindings": [
