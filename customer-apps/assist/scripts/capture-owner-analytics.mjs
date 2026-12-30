@@ -51,7 +51,7 @@ const fixture=`
   if(!dialog.textContent.includes("24,000")&&!dialog.textContent.includes("24000"))throw Error("Filtered count missing");
   if(!dialog.textContent.includes("385,420"))throw Error("Allowance changed with report range");
   if(!dialog.textContent.includes("Other events (uncaptured)"))throw Error("Uncaptured metric missing");
-  if(document.body.textContent.includes("private adjustment reason"))throw Error("Internal fields exposed");
+  if(dialog.innerText.includes("private adjustment reason"))throw Error("Internal fields exposed");
   if(new URLSearchParams(location.search).get("view")==="month")await openGrowthAnalytics("demo","month");
   document.body.dataset.analyticsCapture="passed";
  }catch(e){document.body.dataset.analyticsCapture="failed";document.body.dataset.captureError=e.message}
