@@ -12,7 +12,7 @@ import {readFile} from "node:fs/promises";
 import {DatabaseSync} from "node:sqlite";
 import {analyticsPurchasePrice,handleAnalyticsCommercialOps,handleAnalyticsWalletApi} from "../src/growth/analytics-commercial.ts";
 import {observeAnalyticsMembership,observeAnalyticsBotStartSafely,resolveAnalyticsSourceCampaign} from "../src/growth/analytics-observations.ts";
-import {rollupAnalyticsStream} from "../src/growth/analytics-rollups.ts";
+import {rollupAnalyticsStream,purgeAnalyticsObservations} from "../src/growth/analytics-rollups.ts";
 import {analyticsNativeTarget,handleAnalyticsOperatorApi,handleGrowthAnalyticsApi,handleGrowthAnalyticsRedirect,purgeGrowthAnalyticsVisits} from "../src/growth/analytics.ts";
 async function fixture(){
  const db=new DatabaseSync(":memory:");db.exec(`PRAGMA foreign_keys=ON;
@@ -519,4 +519,65 @@ test("repeat tracked visits still forward when analytics admission is shed",asyn
  const d=await(await handleGrowthAnalyticsApi(req(path),adapter,owner,host)).json(),pending=[],ctx={waitUntil(p){pending.push(p)}};
  for(let i=0;i<35;i++){const res=await handleGrowthAnalyticsRedirect(new Request(d.trackedUrl,{headers:{"CF-Connecting-IP":"192.0.2.55"}}),adapter,ctx);assert.equal(res.status,302);assert.equal(res.headers.get("location"),d.nativeUrl)}
  await Promise.all(pending);assert.ok(pending.length<=30);assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,pending.length);
+});
+
+test("stale provider checkout may be reconciled without losing late verified settlement",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),path="/api/ops/growth-analytics-payment-links",linkId="f".repeat(32);
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1 WHERE customer_id='c1'");
+ const b={customerId:"c1",linkId,events:2500000,amountMinor:1310,method:"flutterwave",validHours:24};
+ assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"POST",b),adapter,"ops")).status,201);
+ const input={id:"checkout-old",customerId:"c1",userId:"owner",reference:"old-ref",provider:"flutterwave",credits:131000000,amountMinor:1310,linkId,at};
+ assert.equal(await insertAnalyticsLinkCheckout(adapter,input),true);
+ const reconcile={customerId:"c1",linkId,reference:input.reference,action:"release_pending",confirmed:true,reason:"Verified provider expired"};
+ assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"PATCH",reconcile),adapter,"ops")).status,409);
+ db.exec("UPDATE payment_checkouts SET created_at=unixepoch()-1000 WHERE id='checkout-old'");
+ assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"PATCH",{...reconcile,customerId:"c2"}),adapter,"ops")).status,409);
+ assert.equal((await handleAnalyticsPaymentLinksOps(req(path,"PATCH",reconcile),adapter,"ops")).status,200);
+ assert.equal(await insertAnalyticsLinkCheckout(adapter,{...input,id:"checkout-new",reference:"new-ref"}),true);
+ db.exec("UPDATE payment_checkouts SET status='paid' WHERE id='checkout-new'; UPDATE payment_checkouts SET status='paid' WHERE id='checkout-old'");
+ assert.equal(db.prepare("SELECT extra FROM growth_analytics_months WHERE customer_id='c1'").get().extra,2500000);
+ assert.equal(db.prepare("SELECT balance FROM credit_accounts WHERE customer_id='c1'").get().balance,231000000);
+ assert.equal(ownerPaymentLinkProjection(await readAnalyticsPaymentLink(adapter,owner,linkId),[]).fundedAsMkredit,true);
+});
+test("resource and historical metrics remain distinct in reports and exports",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),day=Math.floor(at/86400),path="/api/growth/campaigns/g1/analytics";
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_resource_limit=5 WHERE customer_id='c1'");
+ db.prepare("INSERT INTO growth_analytics_resource_links(id,customer_id,assistant_id,campaign_id,action_id,label,target_url,capture_enabled,created_at,updated_at) VALUES ('res','c1','a1','g1','demo','Test resource','https://example.com/lesson',1,?,?)").run(at,at);
+ db.prepare("INSERT INTO growth_analytics_resource_days(link_id,day,visits) VALUES ('res',?,1)").run(day);
+ db.prepare("INSERT INTO growth_analytics_backfill_daily(customer_id,assistant_id,campaign_id,day,metric,value) VALUES ('c1','a1','g1',?,'bot_start',9)").run(day);
+ const d=await(await handleGrowthAnalyticsApi(req(path+"?days=1"),adapter,owner,host)).json();
+ assert.equal(d.totals.resource_visits,1);assert.equal(d.totals.bot_start,undefined);
+ const csv=await(await handleGrowthAnalyticsApi(req(path+"/export?days=1"),adapter,owner,host)).text();
+ assert.match(csv,/"observed_resource_visits"[^\n]*"resource_visits","1"/);assert.match(csv,/"historical_operational_records"[^\n]*"bot_start","9"/);
+});
+test("synthetic analytics logical write amplification and retention budget",async()=>{
+ const {db,adapter}=await fixture(),at=Math.floor(Date.now()/1000),path="/api/growth/campaigns/g1/analytics",n=200;
+ db.exec("UPDATE feature_policy SET growth_analytics_enabled=1,growth_analytics_monthly_limit=1000000 WHERE customer_id='c1'; UPDATE growth_campaigns SET status='active' WHERE id='g1'");
+ assert.equal((await handleGrowthAnalyticsApi(req(path,"PATCH",{enabled:true}),adapter,owner,host)).status,200);
+ const d=await(await handleGrowthAnalyticsApi(req(path),adapter,owner,host)).json();
+ const changes=()=>Number(db.prepare("SELECT total_changes() n").get().n);
+ const pageBytes=()=>Number(db.prepare("PRAGMA page_count").get().page_count)*Number(db.prepare("PRAGMA page_size").get().page_size);
+ const startBytes=pageBytes(),before=changes(),pending=[],ctx={waitUntil(p){pending.push(p)}};
+ for(let i=0;i<n;i++)await handleGrowthAnalyticsRedirect(new Request(d.trackedUrl),adapter,ctx);
+ await Promise.all(pending);
+ const clickWrites=changes()-before,afterClicks=changes();
+ for(let i=0;i<n;i++)assert.equal(await observeAnalyticsMembership(adapter,"c1","a1",{update_id:10000+i,chat_join_request:{chat:{id:-1001,type:"channel"},from:{id:2000+i},date:at}}),true);
+ const observationWrites=changes()-afterClicks,afterObservations=changes();
+ await rollupAnalyticsStream(adapter,"observations",at);
+ const rollupWrites=changes()-afterObservations,retainedBytes=pageBytes()-startBytes,afterRollup=changes();
+ await purgeAnalyticsObservations(adapter,at+91*86400);
+ const rawExpiryWrites=changes()-afterRollup,afterRawExpiry=changes();
+ await purgeAnalyticsObservations(adapter,at+367*86400);
+ const subjectExpiryWrites=changes()-afterRawExpiry;
+ assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,2*n);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_observations").get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM growth_analytics_subjects").get().n,0);
+ assert.ok(clickWrites>=2*n&&clickWrites<=2*n+10);assert.equal(observationWrites,2*n);
+ const observationIndexes=db.prepare("PRAGMA index_list('growth_analytics_observations')").all().length;
+ // Illustrative modeled index amplification for inserted/deleted observations and subjects;
+ // not actual Cloudflare meta.rows_written, read/CPU/log/storage invoices, or a price guarantee.
+ const logicalWrites=clickWrites+observationWrites+rollupWrites+rawExpiryWrites+subjectExpiryWrites;
+ const approximateIndexWrites=2*n*observationIndexes+2*n;
+ const model={events:2*n,clicks:n,observations:n,clickWrites,observationWrites,rollupWrites,rawExpiryWrites,subjectExpiryWrites,observationIndexes,logicalWrites,approximateIndexWrites,retainedBytes,modeledWriteCostUsdPerMillion:(logicalWrites+approximateIndexWrites)/(2*n)};
+ console.log("ANALYTICS_COST_MODEL "+JSON.stringify(model));
 });

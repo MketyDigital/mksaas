@@ -174,22 +174,6 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Reject known dependency advisories
         run: pnpm audit --audit-level low
-      # Temporary remediation evidence for GHSA-p9q2-3w37-w9wr; does not change the audit result.
-      - name: Resolve patched minimatch lockfile candidate
-        if: failure() && github.head_ref == 'docs/assist-growth-analytics-plan'
-        run: |
-          node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json","utf8")); delete p.pnpm.overrides["minimatch@>=9.0.0 <11.0.10"]; p.pnpm.overrides["minimatch@>=9.0.0 <11.0.25"]="11.0.25"; fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
-          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
-          git diff -- package.json pnpm-lock.yaml
-      - name: Upload patched lockfile candidate
-        if: failure() && github.head_ref == 'docs/assist-growth-analytics-plan'
-        uses: actions/upload-artifact@v4
-        with:
-          name: minimatch-lockfile-candidate
-          path: |
-            package.json
-            pnpm-lock.yaml
-          retention-days: 2
 
   component-preview:
     name: Component preview build

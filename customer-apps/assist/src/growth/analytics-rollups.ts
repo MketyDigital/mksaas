@@ -31,8 +31,12 @@ export async function processGrowthAnalyticsRollups(db:D1Database,at=now()):Prom
  for(let n=0;n<MAX_BATCHES;n++)if(!await rollupAnalyticsStream(db,"observations",at))break;
 }
 export async function purgeAnalyticsObservations(db:D1Database,at=now()):Promise<void>{
- await db.prepare(`DELETE FROM growth_analytics_observations WHERE id IN
+ // Match the maximum hourly rollup capacity, but stop immediately after a short batch.
+ for(let n=0;n<MAX_BATCHES;n++){
+  const removed=await db.prepare(`DELETE FROM growth_analytics_observations WHERE id IN
  (SELECT id FROM growth_analytics_observations WHERE occurred_at<? AND id<=(SELECT last_id FROM growth_analytics_rollup_cursors WHERE stream='observations') ORDER BY occurred_at LIMIT 5000)`).bind(at-90*86400).run();
+  if(Number(removed.meta.changes||0)<BATCH)break;
+ }
  await db.prepare(`DELETE FROM growth_analytics_daily WHERE (customer_id,assistant_id,campaign_id,day,metric) IN
  (SELECT customer_id,assistant_id,campaign_id,day,metric FROM growth_analytics_daily WHERE day<? ORDER BY day LIMIT 2000)`).bind(Math.floor(at/86400)-366).run();
  await purgeAnalyticsCohorts(db,at);

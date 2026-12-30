@@ -217,7 +217,7 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
  const scope:[string,string,string]=[session.customerId,String(row.assistant_id),String(row.campaign_id)];
  const range=analyticsDateRange(url);if(!range)return json({error:"invalid_analytics_range"},400);
  const {firstDay,lastDay}=range;
- const summaries=await db.prepare("SELECT metric,SUM(value) AS value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? GROUP BY metric UNION ALL "+workspaceUncapturedSql).bind(...scope,firstDay,lastDay,scope[0],firstDay*86400,(lastDay+1)*86400).all<any>();
+ const summaries=await db.prepare("SELECT metric,SUM(value) AS value FROM growth_analytics_daily WHERE customer_id=? AND assistant_id=? AND campaign_id=? AND day BETWEEN ? AND ? GROUP BY metric UNION ALL SELECT 'resource_visits' AS metric,SUM(d.visits) AS value FROM growth_analytics_resource_links l JOIN growth_analytics_resource_days d ON d.link_id=l.id WHERE l.customer_id=? AND l.assistant_id=? AND l.campaign_id=? AND d.day BETWEEN ? AND ? HAVING COUNT(*)>0 UNION ALL "+workspaceUncapturedSql).bind(...scope,firstDay,lastDay,...scope,firstDay,lastDay,scope[0],firstDay*86400,(lastDay+1)*86400).all<any>();
  const totals:Record<string,number>={};let otherUncaptured=0;
  for(const item of summaries.results??[]){if(item.metric==="workspace_other_uncaptured")otherUncaptured=Number(item.value);else totals[item.metric]=Number(item.value);}
  const sourceRows=await db.prepare(`SELECT l.id,l.label,l.is_default,l.capture_enabled,
