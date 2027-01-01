@@ -1,0 +1,53 @@
+name: Assist NOWPayments incident evidence
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mkety-assist-nowpayments-incident.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      NOWPAYMENTS_API_KEY: ${{ secrets.NOWPAYMENTS_API_KEY }}
+    steps:
+      - name: Inspect only recent sanitized Assist invoice errors
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const token=process.env.CLOUDFLARE_API_TOKEN;
+          const headers={authorization:'Bearer '+token,'content-type':'application/json'};
+          const zone=await fetch('https://api.cloudflare.com/client/v4/zones?name=mkety.app&status=active',{headers}).then(r=>r.json());
+          const account=zone.result?.[0]?.account?.id||process.env.CLOUDFLARE_ACCOUNT_ID;
+          if(!/^[a-f0-9]{32}$/i.test(account||''))throw Error('Account unavailable');
+          const to=Date.now();
+          const query={queryId:'assist-nowpayments-incident',timeframe:{from:to-3*3600000,to},view:'events',limit:30,dry:true,parameters:{needle:{value:'assist_nowpayments_invoice_failed',isRegex:false,matchCase:true}}};
+          const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/observability/telemetry/query',{method:'POST',headers,body:JSON.stringify(query)});
+          const data=await r.json();
+          console.log(JSON.stringify({telemetryHttp:r.status,success:data.success,errorCodes:(data.errors||[]).map(e=>e.code).filter(Number.isFinite)}));
+          const rows=data.result?.events||[];
+          console.log('matching events: '+rows.length);
+          for(const event of rows){
+            const raw=JSON.stringify(event);
+            if(!raw.includes('assist_nowpayments_invoice_failed')||!raw.includes('mkety-assist'))continue;
+            const fields={};
+            const walk=(x)=>{if(!x||typeof x!=='object')return;for(const [k,v] of Object.entries(x)){if(k==='status'&&Number.isInteger(v))fields.status=v;if(k==='providerCode'&&typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(v))fields.providerCode=v;if(['hasInvoiceId','hasHostedUrl','currencyPreselected'].includes(k)&&typeof v==='boolean')fields[k]=v;walk(v)}};
+            walk(event);
+            console.log(JSON.stringify({invoiceError:fields}));
+          }
+          NODE
+      - name: Test historical payload at reported USD 30 without charging
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {randomUUID} from 'node:crypto';
+          const reference='ASSIST-DIAG-'+randomUUID().replaceAll('-','').slice(0,20);
+          const origin='https://mkety-assist.mkety.app';
+          const r=await fetch('https://api.nowpayments.io/v1/invoice',{method:'POST',headers:{'content-type':'application/json','x-api-key':process.env.NOWPAYMENTS_API_KEY.trim()},body:JSON.stringify({price_amount:30,price_currency:'usd',order_id:reference,order_description:'Mkety Assist unpaid checkout diagnostic',ipn_callback_url:origin+'/api/payment/nowpayments/webhook',success_url:origin+'/payment/return?reference='+reference,cancel_url:origin+'/payment/return?reference='+reference}),signal:AbortSignal.timeout(20000)});
+          const d=await r.json().catch(()=>null);
+          console.log(JSON.stringify({directInvoiceHttp:r.status,hasId:Boolean(d?.id||d?.invoice_id),hasUrl:typeof d?.invoice_url==='string'&&d.invoice_url.startsWith('https://'),code:typeof d?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(d.code)?d.code:null}));
+          NODE
