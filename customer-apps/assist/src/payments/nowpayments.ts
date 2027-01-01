@@ -43,6 +43,7 @@ export function chooseDefaultNowPaymentsCurrency(currencies: string[]): string {
 export function buildNowPaymentsInvoicePayload(input: {
   amountUsd: number;
   currency?: string;
+  useProviderDefaults?: boolean;
   reference: string;
   description: string;
   callbackUrl: string;
@@ -53,8 +54,7 @@ export function buildNowPaymentsInvoicePayload(input: {
     price_amount: input.amountUsd,
     price_currency: "usd",
     ...(input.currency ? { pay_currency: input.currency.trim().toLowerCase() } : {}),
-    is_fixed_rate: true,
-    is_fee_paid_by_user: true,
+    ...(input.useProviderDefaults ? {} : { is_fixed_rate: true, is_fee_paid_by_user: true }),
     order_id: input.reference,
     order_description: input.description,
     ipn_callback_url: input.callbackUrl,

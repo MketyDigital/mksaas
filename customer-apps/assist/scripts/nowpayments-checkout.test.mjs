@@ -123,10 +123,12 @@ test("ordinary Assist funding leaves currency selection to NOWPayments, includin
     assert.ok(ui.includes("Choose your cryptocurrency and network on the secure NOWPayments checkout."));
   }
   assert.doesNotMatch(ui, /(?:plan|topup)Crypto\.value/);
-  const payload = buildNowPaymentsInvoicePayload({amountUsd: 10, currency: "", reference: "ASSIST-MKA-test", description: "Assist funding", callbackUrl: "https://assist.example/webhook", successUrl: "https://assist.example/return", cancelUrl: "https://assist.example/return"});
+  const payload = buildNowPaymentsInvoicePayload({amountUsd: 10, currency: "", useProviderDefaults: true, reference: "ASSIST-MKA-test", description: "Assist funding", callbackUrl: "https://assist.example/webhook", successUrl: "https://assist.example/return", cancelUrl: "https://assist.example/return"});
   assert.equal(payload.price_amount, 10);
   assert.equal(payload.price_currency, "usd");
   assert.equal(Object.hasOwn(payload, "pay_currency"), false);
-  assert.equal(payload.is_fixed_rate, true);
-  assert.equal(payload.is_fee_paid_by_user, true);
+  assert.equal(Object.hasOwn(payload, "is_fixed_rate"), false);
+  assert.equal(Object.hasOwn(payload, "is_fee_paid_by_user"), false);
+  assert.match(start, /useProviderDefaults: !input\.analyticsLinkId/);
+  assert.deepEqual(payload, {price_amount: 10, price_currency: "usd", order_id: "ASSIST-MKA-test", order_description: "Assist funding", ipn_callback_url: "https://assist.example/webhook", success_url: "https://assist.example/return", cancel_url: "https://assist.example/return"});
 });

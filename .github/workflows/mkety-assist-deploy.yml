@@ -69,6 +69,46 @@ jobs:
         working-directory: customer-apps/assist
         run: npm run type-check
 
+      - name: Focused NOWPayments regression tests
+        working-directory: customer-apps/assist
+        run: node --experimental-strip-types --test scripts/nowpayments-checkout.test.mjs
+
+      - name: One-time unpaid NOWPayments invoice diagnostic
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[assist-nowpayments-probe]')
+        continue-on-error: true
+        working-directory: customer-apps/assist
+        shell: bash
+        run: |
+          node --experimental-strip-types --input-type=module <<'NODE'
+          import { buildNowPaymentsInvoicePayload } from './src/payments/nowpayments.ts';
+          import { randomUUID } from 'node:crypto';
+          const reference = 'ASSIST-DIAG-' + randomUUID().replaceAll('-', '').slice(0, 20);
+          const origin = 'https://mkety-assist.mkety.app';
+          const payload = buildNowPaymentsInvoicePayload({
+            amountUsd: 10, useProviderDefaults: true, reference,
+            description: 'Mkety Assist unpaid checkout diagnostic',
+            callbackUrl: origin + '/api/payment/nowpayments/webhook',
+            successUrl: origin + '/payment/return?reference=' + reference,
+            cancelUrl: origin + '/payment/return?reference=' + reference,
+          });
+          try {
+            const response = await fetch('https://api.nowpayments.io/v1/invoice', {
+              method: 'POST',
+              headers: {'content-type': 'application/json', 'x-api-key': process.env.NOWPAYMENTS_API_KEY.trim()},
+              body: JSON.stringify(payload), signal: AbortSignal.timeout(20000),
+            });
+            const data = await response.json().catch(() => null);
+            const code = typeof data?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(data.code) ? data.code : null;
+            const hasId = Boolean(data?.id || data?.invoice_id);
+            const hasUrl = typeof data?.invoice_url === 'string' && data.invoice_url.startsWith('https://');
+            console.log(JSON.stringify({status: response.status, code, hasId, hasUrl, providerChoice: data?.pay_currency == null, request: 'historical-october', amountUsd: 10}));
+            if (!response.ok || !hasId || !hasUrl) process.exitCode = 1;
+          } catch (error) {
+            console.error('NOWPayments diagnostic transport failed:', error?.name || 'Error');
+            process.exitCode = 1;
+          }
+          NODE
+
       - name: Ensure Assist Operator OIDC application
         id: zitadel_ops
         shell: bash

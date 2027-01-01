@@ -2919,8 +2919,8 @@ async function startAssistNowPaymentsCheckout(input: {
   payCurrency: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, purchaseType } = input;
-  const apiKey = String(env.NOWPAYMENTS_API_KEY || "");
-  const ipnSecret = String(env.NOWPAYMENTS_IPN_SECRET || "");
+  const apiKey = String(env.NOWPAYMENTS_API_KEY || "").trim();
+  const ipnSecret = String(env.NOWPAYMENTS_IPN_SECRET || "").trim();
   if (!apiKey || !ipnSecret) return json({ error: "payment_provider_not_configured" }, 503);
 
   // Standard funding always lets NOWPayments choose crypto on its own invoice.
@@ -2952,6 +2952,7 @@ async function startAssistNowPaymentsCheckout(input: {
     body: JSON.stringify(buildNowPaymentsInvoicePayload({
       amountUsd: canonicalAmountMinor / 100,
       currency: selectedCurrency,
+      useProviderDefaults: !input.analyticsLinkId,
       reference,
       description: `Mkety Assist ${reference}`,
       callbackUrl: `https://${env.PORTAL_CNAME_TARGET}/api/payment/nowpayments/webhook`,
@@ -2964,8 +2965,9 @@ async function startAssistNowPaymentsCheckout(input: {
   const hostedUrl = String(payload?.invoice_url || "");
   if (!response.ok || !providerInvoiceId || !hostedUrl.startsWith("https://")) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
-    console.warn("assist_nowpayments_invoice_failed", { reference, status: response.status, currencyPreselected: Boolean(selectedCurrency), providerCode: typeof payload?.code === "string" && /^[A-Z0-9_]{1,64}$/i.test(payload.code) ? payload.code : undefined });
-    return json({ error: "nowpayments_checkout_failed", message: "NOWPayments checkout could not be prepared. Please try again or choose another payment method." }, 502);
+    const providerCode = typeof payload?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(payload.code) ? payload.code : undefined;
+    console.warn("assist_nowpayments_invoice_failed", { reference, status: response.status, currencyPreselected: Boolean(selectedCurrency), providerCode, hasInvoiceId: Boolean(providerInvoiceId), hasHostedUrl: hostedUrl.startsWith("https://") });
+    return json({ error: "nowpayments_checkout_failed", message: `NOWPayments checkout could not be prepared (HTTP ${response.status}${providerCode ? `, ${providerCode}` : ""}). Reference: ${reference}.`, providerStatus: response.status, providerCode, reference }, 502);
   }
 
   await env.DB.prepare(
@@ -2987,8 +2989,8 @@ async function startAssistNowPaymentsCheckout(input: {
     checkoutAmount: canonicalAmountMinor / 100,
     checkoutCurrency: "USD",
     payCurrency: selectedCurrency || null,
-    isFixedRate: true,
-    feePaidByUser: true,
+    ...(typeof payload?.is_fixed_rate === "boolean" ? { isFixedRate: payload.is_fixed_rate } : {}),
+    ...(typeof payload?.is_fee_paid_by_user === "boolean" ? { feePaidByUser: payload.is_fee_paid_by_user } : {}),
   }, 201);
 }
 
