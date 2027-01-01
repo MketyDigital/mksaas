@@ -53,7 +53,7 @@ nav.onclick=e=>{const b=e.target.closest('button[data-s]');if(b)go(b.dataset.s)}
 logout.onclick=async()=>{await fetch('/api/auth/logout',{method:'POST'});location.reload()};
 function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
 function toastMsg(s){toast.textContent=s;toast.classList.add('show');setTimeout(()=>toast.classList.remove('show'),2400)}
-async function api(path,opt){const r=await fetch(path,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
+async function api(path,opt){const r=await fetch(path,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j.error==='nowpayments_checkout_failed'&&typeof j.message==='string'?j.message:j.error||('HTTP '+r.status));return j}
 function openModal(html){dialog.innerHTML=html;bindIds(dialog);modal.classList.add('open')}
 function closeModal(){modal.classList.remove('open');dialog.innerHTML=''}
 modal.onclick=e=>{if(e.target===modal)closeModal()}

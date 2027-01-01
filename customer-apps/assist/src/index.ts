@@ -18,7 +18,7 @@ import { buildCreditActivityQuery, normalizeCreditActivityFilters } from "./bill
 import { writePublishedPromptSnapshot } from "./conversation/context-cache";
 import { projectDomainStatus, verifyDomainEvidence } from "./domains/verification";
 import { defaultPaymentMethod, listPaymentMethods, verifyNowPaymentsSignature } from "./payments/service";
-import { buildNowPaymentsInvoicePayload, canApproveNowPaymentsPartial, chooseDefaultNowPaymentsCurrency, normalizeNowPaymentsCurrencies } from "./payments/nowpayments";
+import { buildNowPaymentsInvoicePayload, describeNowPaymentsResponse, canApproveNowPaymentsPartial, chooseDefaultNowPaymentsCurrency, normalizeNowPaymentsCurrencies } from "./payments/nowpayments";
 import { validateProviderConnection } from "./providers/validation";
 import { reasoningCapabilities } from "./providers/reasoning";
 import { evaluateMediaReadiness, evaluateRouteReadiness, routeTargetMediaSupported, routeTargetPricingConfigured, routeTargetValidated } from "./providers/route-readiness";
@@ -116,6 +116,9 @@ export default {
       }
       if (url.pathname === "/api/internal/inference-acceptance" && request.method === "POST") {
         return handleInferenceAcceptance(request, env);
+      }
+      if (host === env.PORTAL_CNAME_TARGET && url.pathname === "/api/internal/nowpayments-acceptance" && request.method === "POST") {
+        return handleNowPaymentsAcceptance(request, env);
       }
 
       if (host === env.OPS_HOST) {
@@ -218,6 +221,26 @@ function requireDeployProbe(request: Request, env: Env) {
   const auth = request.headers.get("authorization") || "";
   const supplied = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!expected || !supplied || !constantTimeEqual(supplied, expected)) throw new HttpError(404, "not_found");
+}
+
+// Deployment-only, fixed-value unpaid diagnostic. Never binds to a customer or grants credits.
+async function handleNowPaymentsAcceptance(request: Request, env: Env): Promise<Response> {
+  requireDeployProbe(request, env);
+  const apiKey = String(env.NOWPAYMENTS_API_KEY || "").trim();
+  if (!apiKey) return json({ ok: false, error: "payment_provider_not_configured" }, 503);
+  const reference = "ASSIST-DIAG-" + crypto.randomUUID().replace(/-/g, "").slice(0, 20);
+  const origin = "https://" + env.PORTAL_CNAME_TARGET;
+  const response = await fetch("https://api.nowpayments.io/v1/invoice", {
+    method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey },
+    body: JSON.stringify(buildNowPaymentsInvoicePayload({ amountUsd: 30, useProviderDefaults: true, reference,
+      description: "Mkety Assist " + reference, callbackUrl: origin + "/api/payment/nowpayments/webhook",
+      successUrl: origin + "/payment/return?reference=" + reference, cancelUrl: origin + "/payment/return?reference=" + reference })),
+  });
+  const raw = await response.text();
+  let payload: unknown = null;
+  try { payload = JSON.parse(raw); } catch {}
+  const evidence = describeNowPaymentsResponse(response, raw, payload);
+  return json({ ok: response.ok && evidence.hasInvoiceId && evidence.hasHostedUrl, evidence, amountUsd: 30, callbackOriginExpected: origin === "https://mkety-assist.mkety.app" }, 200, {"cache-control":"no-store"});
 }
 
 async function upsertManagedProvider(env: Env, input: {
@@ -2960,13 +2983,16 @@ async function startAssistNowPaymentsCheckout(input: {
       cancelUrl: `https://${env.PORTAL_CNAME_TARGET}/payment/return?reference=${encodeURIComponent(reference)}`,
     })),
   });
-  const payload = await response.json<any>().catch(() => null);
+  const raw = await response.text();
+  let payload: any = null;
+  try { payload = JSON.parse(raw); } catch {}
   const providerInvoiceId = String(payload?.id || payload?.invoice_id || "").trim();
   const hostedUrl = String(payload?.invoice_url || "");
   if (!response.ok || !providerInvoiceId || !hostedUrl.startsWith("https://")) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
-    const providerCode = typeof payload?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(payload.code) ? payload.code : undefined;
-    console.warn("assist_nowpayments_invoice_failed", { reference, status: response.status, currencyPreselected: Boolean(selectedCurrency), providerCode, hasInvoiceId: Boolean(providerInvoiceId), hasHostedUrl: hostedUrl.startsWith("https://") });
+    const evidence = describeNowPaymentsResponse(response, raw, payload);
+    const providerCode = evidence.providerCode;
+    console.warn("assist_nowpayments_invoice_failed", { reference, currencyPreselected: Boolean(selectedCurrency), ...evidence });
     return json({ error: "nowpayments_checkout_failed", message: `NOWPayments checkout could not be prepared (HTTP ${response.status}${providerCode ? `, ${providerCode}` : ""}). Reference: ${reference}.`, providerStatus: response.status, providerCode, reference }, 502);
   }
 

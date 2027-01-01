@@ -87,3 +87,24 @@ export function canApproveNowPaymentsPartial(payment: unknown, checkout: {
   const receivedFiatMinor = amountMinor(row.actually_paid_fiat);
   return receivedFiatMinor !== null && receivedFiatMinor >= checkout.canonical_amount_minor;
 }
+
+
+// Diagnostics never expose the upstream body, checkout URL, credentials or invoice ID.
+export function describeNowPaymentsResponse(response: Response, raw: string, payload: unknown) {
+  const item = record(payload);
+  const type = (response.headers.get("content-type") || "").toLowerCase();
+  const server = (response.headers.get("server") || "").toLowerCase();
+  const code = typeof item?.code === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(item.code) ? item.code : undefined;
+  const ray = response.headers.get("cf-ray") || "";
+  return {
+    status: response.status, providerCode: code,
+    contentKind: type.includes("json") ? "json" : type.includes("html") ? "html" : type.includes("text") ? "text" : "other",
+    serverKind: server.includes("cloudflare") ? "cloudflare" : server.includes("nginx") ? "nginx" : "other",
+    hasInvoiceId: Boolean(item?.id || item?.invoice_id),
+    hasHostedUrl: typeof item?.invoice_url === "string" && item.invoice_url.startsWith("https://"),
+    bodyKind: !raw ? "empty" : item ? "json-object" : /<html|<!doctype html/i.test(raw) ? "html" : "other",
+    errorKind: /cannot post \/v1\/invoice/i.test(raw) ? "route-not-found" : /cloudflare|attention required|access denied|error 10[0-9]{2}/i.test(raw) ? "edge-or-access-error" : /not found/i.test(raw) ? "not-found" : /invalid api key|unauthori[sz]ed/i.test(raw) ? "authentication" : "unclassified",
+    redirected: response.redirected, route: response.url === "https://api.nowpayments.io/v1/invoice" ? "expected" : response.url ? "other" : "unavailable",
+    cfRay: /^[a-f0-9]{12,32}-[A-Z]{3}$/.test(ray) ? ray : undefined,
+  };
+}

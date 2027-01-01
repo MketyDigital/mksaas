@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   buildNowPaymentsInvoicePayload,
+  describeNowPaymentsResponse,
   canApproveNowPaymentsPartial,
   chooseDefaultNowPaymentsCurrency,
   normalizeNowPaymentsCurrencies,
@@ -131,4 +132,15 @@ test("ordinary Assist funding leaves currency selection to NOWPayments, includin
   assert.equal(Object.hasOwn(payload, "is_fee_paid_by_user"), false);
   assert.match(start, /useProviderDefaults: !input\.analyticsLinkId/);
   assert.deepEqual(payload, {price_amount: 10, price_currency: "usd", order_id: "ASSIST-MKA-test", order_description: "Assist funding", ipn_callback_url: "https://assist.example/webhook", success_url: "https://assist.example/return", cancel_url: "https://assist.example/return"});
+});
+
+
+test("provider incident evidence is redacted and distinguishes route errors", () => {
+  const response = new Response("not found", {status:404,headers:{"content-type":"text/html","server":"cloudflare"}});
+  const evidence=describeNowPaymentsResponse(response,"<html>Cannot POST /v1/invoice</html>",null);
+  assert.equal(evidence.status,404);
+  assert.equal(evidence.errorKind,"route-not-found");
+  assert.equal(evidence.contentKind,"html");
+  assert.equal(evidence.hasInvoiceId,false);
+  assert.equal(Object.hasOwn(evidence,"raw"),false);
 });
