@@ -77,6 +77,10 @@ jobs:
         working-directory: customer-apps/assist
         run: node --experimental-strip-types --test scripts/growth-campaigns.test.mjs scripts/growth-delivery.test.mjs scripts/customer-payment-errors.test.mjs scripts/funding-links.test.mjs
 
+      - name: Parse and initialize both Assist portal browser scripts
+        working-directory: customer-apps/assist
+        run: npm run check:operator-ui
+
       - name: One-time unpaid NOWPayments invoice diagnostic
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[assist-nowpayments-probe]')
         continue-on-error: true
@@ -519,6 +523,33 @@ jobs:
             bookmark="$(grep -Eo '[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}' /tmp/assist-analytics-bookmark.txt | sort -u)"
             [[ "$bookmark" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}$ ]] || { echo "::error::Cannot verify pre-analytics D1 recovery bookmark"; exit 1; }
             printf '### Assist pre-analytics recovery point\n\nBookmark: `%s` (recorded %s UTC). Never restore automatically over later live writes.\n' "$bookmark" "$(date -u +%FT%TZ)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Record funding migration recovery point
+        id: funding_preflight
+        working-directory: customer-apps/assist
+        env:
+          D1_TOKEN_SOURCE: ${{ steps.cloudflare.outputs.d1_token_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$CLOUDFLARE_API_TOKEN"
+          if [ "$D1_TOKEN_SOURCE" = "saas" ]; then token="$MKETY_ASSIST_CF_SAAS_TOKEN"; fi
+          CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 execute DB --remote --json --config wrangler.deploy.jsonc \
+            --command "PRAGMA table_info(payment_checkouts);" > /tmp/assist-funding-schema.json
+          first_install="$(node - <<'NODE'
+          const fs=require('node:fs');
+          const rows=JSON.parse(fs.readFileSync('/tmp/assist-funding-schema.json','utf8'))?.[0]?.results;
+          if(!Array.isArray(rows)||!rows.some(x=>x.name==='id'))throw Error('Cannot verify existing Assist payment_checkouts schema');
+          console.log(rows.some(x=>x.name==='funding_link_id')?'false':'true');
+          NODE
+          )"
+          echo "first_install=$first_install" >> "$GITHUB_OUTPUT"
+          if [ "$first_install" = "true" ]; then
+            CLOUDFLARE_API_TOKEN="$token" npx wrangler d1 time-travel info DB --config wrangler.deploy.jsonc > /tmp/assist-funding-bookmark.txt
+            bookmark="$(grep -Eo '[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}' /tmp/assist-funding-bookmark.txt | sort -u)"
+            [[ "$bookmark" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{32}$ ]] || { echo "::error::Cannot verify pre-funding D1 recovery bookmark"; exit 1; }
+            printf '### Assist pre-funding recovery point\n\nBookmark: `%s` (recorded %s UTC). Never restore automatically over later live writes.\n' "$bookmark" "$(date -u +%FT%TZ)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Apply Assist D1 migrations

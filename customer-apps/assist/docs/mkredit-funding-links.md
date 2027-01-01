@@ -1,0 +1,7 @@
+# Ops-generated MKredit funding links
+
+Separate from analytics allowance links. In the authenticated Operator customer management dialog, select **MKredit funding payment link**, enter exact USD (USD 1 to 100,000), select an external payment provider or allow the owner to choose, set a 1–168 hour expiry, and copy the generated workspace-specific link.
+
+The owner signs in and confirms the fixed amount. The link respects existing customer top-up policy and active status. Link creation never grants credit or starts an invoice. Only the established provider checkout flow and verified existing payment ledger transition grant MKredit (1 USD = 1,000 MKredit). Link amounts cannot be edited; revoke and issue a new link if needed. One pending invoice is reserved per link; reuse resumes the same invoice for its initiating owner. The link stops offering new payments after any verified payment, expiry or revocation. Previously created invoices can still settle and must not be presumed cancelled. Ops can reconcile stale pending invoices only after checking the exact provider invoice and recording evidence. No automatic reset or ledger adjustment.
+
+The normal owner funding and analytics purchase paths are unchanged. No new external payment account, service, or schedule. NOWPayments connectivity incident is independent: links may be created during the incident, but successful checkout remains subject to the selected provider. No real payment is needed for deployment verification.
