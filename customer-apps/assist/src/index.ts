@@ -2,6 +2,7 @@ import {handleAnalyticsResourceRedirect} from "./growth/analytics-resources";
 import { processGrowthEvidenceRetention } from "./growth/retention";
 import { handleGrowthOperatorApi } from "./growth/policy";
 import { handleAnalyticsOperatorApi, handleGrowthAnalyticsRedirect, purgeGrowthAnalyticsVisits } from "./growth/analytics";
+import { handleFundingLinksOps, readFundingLink, fundingLinkProjection, fundingLinkMethods, insertFundingLinkCheckout } from "./payments/funding-links";
 import { handleAnalyticsPaymentLinksOps,readAnalyticsPaymentLink,analyticsPaymentLinkAvailable,analyticsPaymentLinkMethods,ownerPaymentLinkProjection,purchaseAnalyticsPaymentLink,insertAnalyticsLinkCheckout } from "./growth/analytics-payment-links";
 import { handleAnalyticsCommercialOps, purgeAnalyticsQuotes } from "./growth/analytics-commercial";
 import { processGrowthAnalyticsRollups, purgeAnalyticsObservations } from "./growth/analytics-rollups";
@@ -756,6 +757,7 @@ async function handleOps(request: Request, env: Env): Promise<Response> {
     return operatorLoginPage();
   }
 
+  const fundingLinksResponse=await handleFundingLinksOps(request,env.DB,operator.operatorUserId);if(fundingLinksResponse)return fundingLinksResponse;
   const analyticsLinksResponse=await handleAnalyticsPaymentLinksOps(request,env.DB,operator.operatorUserId);if(analyticsLinksResponse)return analyticsLinksResponse;
   const analyticsCommercialResponse=await handleAnalyticsCommercialOps(request,env.DB,operator.operatorUserId);
   if(analyticsCommercialResponse)return analyticsCommercialResponse;
@@ -2432,6 +2434,35 @@ async function handleTelegramAuthBotWebhook(request: Request, env: Env): Promise
 async function handleCustomerApi(request: Request, env: Env, customer: CustomerContext, session: Session): Promise<Response> {
   const url = new URL(request.url);
 
+  const fundingOfferPath=/^\/api\/billing\/funding-links\/([a-f0-9]{32})(?:\/(pay))?$/.exec(url.pathname);
+  if(fundingOfferPath){
+    if(session.role!=="owner")return json({error:"owner_required"},403);
+    const linkId=fundingOfferPath[1],offer=await readFundingLink(env.DB,{...session,customerId:customer.customerId},linkId);
+    if(!offer)return json({error:"funding_link_not_found"},404);
+    const available=await assistAvailablePaymentMethods(env);
+    if(request.method==="GET"&&!fundingOfferPath[2])return json({offer:fundingLinkProjection(offer,available)});
+    if(request.method!=="POST"||!fundingOfferPath[2])return json({error:"method_not_allowed"},405);
+    const body=await readJson(request);
+    if(body.confirmed!==true||typeof body.paymentMethod!=="string")return json({error:"funding_confirmation_required"},400);
+    if(Number(offer.paid)===1)return json({ok:true,offer:fundingLinkProjection(offer,available)});
+    if(!fundingLinkMethods(offer,available).includes(body.paymentMethod))return json({error:"funding_link_unavailable"},409);
+    if(offer.pending_reference){
+      if(offer.pending_user_id===session.userId&&offer.pending_json){
+        try{return json(JSON.parse(offer.pending_json))}catch{}
+      }
+      return json({error:"funding_payment_pending"},409);
+    }
+    const input={env,customer,session,credits:creditAtomsFromUsdMinor(Number(offer.amount_minor)),canonicalAmountMinor:Number(offer.amount_minor),purchaseType:"topup" as const,fundingLinkId:linkId};
+    const response=body.paymentMethod==="nowpayments"?await startAssistNowPaymentsCheckout({...input,payCurrency:""}):
+      body.paymentMethod==="flutterwave"?await startAssistFlutterwaveCheckout({...input,paymentCurrency:String(body.paymentCurrency||"USD").toUpperCase()}):
+      body.paymentMethod==="kora"?await startAssistKoraCheckout(input):null;
+    if(!response)return json({error:"payment_method_unavailable"},503);
+    if(!response.ok)return response;
+    const data=await response.json<any>();data.fundingLinkId=linkId;
+    await env.DB.prepare("UPDATE payment_checkouts SET funding_checkout_json=? WHERE id=? AND customer_id=? AND funding_link_id=? AND status='pending'").bind(JSON.stringify(data),data.checkoutId,customer.customerId,linkId).run();
+    return json(data,201);
+  }
+
   const analyticsOfferPath=/^\/api\/growth\/analytics\/payment-links\/([a-f0-9]{32})(?:\/(pay))?$/.exec(url.pathname);
   if(analyticsOfferPath){
     if(session.role!=="owner")return json({error:"owner_required"},403);
@@ -2943,8 +2974,9 @@ async function resolveRequestedPaymentMethod(env: Env, requested: unknown) {
   return selected ? (available.includes(selected as any) ? selected : null) : (available[0] ?? null);
 }
 
-async function reserveAssistCheckout(input:{env:Env;customer:CustomerContext;session:Session;credits:number;canonicalAmountMinor:number;purchaseType:"plan"|"topup";analyticsLinkId?:string},checkoutId:string,reference:string,provider:string,at:number){
+async function reserveAssistCheckout(input:{env:Env;customer:CustomerContext;session:Session;credits:number;canonicalAmountMinor:number;purchaseType:"plan"|"topup";analyticsLinkId?:string;fundingLinkId?:string},checkoutId:string,reference:string,provider:string,at:number){
   const {env,customer,session,credits,canonicalAmountMinor,purchaseType}=input;
+  if(input.fundingLinkId)return insertFundingLinkCheckout(env.DB,{id:checkoutId,customerId:customer.customerId,userId:session.userId,reference,provider,credits,amountMinor:canonicalAmountMinor,linkId:input.fundingLinkId,at});
   if(input.analyticsLinkId)return insertAnalyticsLinkCheckout(env.DB,{id:checkoutId,customerId:customer.customerId,userId:session.userId,reference,provider,credits,amountMinor:canonicalAmountMinor,linkId:input.analyticsLinkId,at});
   await env.DB.prepare(`INSERT INTO payment_checkouts
      (id,customer_id,user_id,reference,provider,credits,canonical_amount_minor,canonical_currency,status,created_at,purchase_type)
@@ -2960,6 +2992,7 @@ async function startAssistNowPaymentsCheckout(input: {
   canonicalAmountMinor: number;
   purchaseType: "plan" | "topup";
   analyticsLinkId?: string;
+  fundingLinkId?: string;
   payCurrency: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, purchaseType } = input;
@@ -2988,7 +3021,7 @@ async function startAssistNowPaymentsCheckout(input: {
   const checkoutId = id("chk");
   const reference = `ASSIST-MKA-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const now = unix();
-  if(!await reserveAssistCheckout(input,checkoutId,reference,"nowpayments",now))return json({error:"analytics_payment_already_pending_or_unavailable"},409);
+  if(!await reserveAssistCheckout(input,checkoutId,reference,"nowpayments",now))return json({error:input.fundingLinkId?"funding_payment_pending":"analytics_payment_already_pending_or_unavailable"},409);
 
   const response = await fetch("https://api.nowpayments.io/v1/invoice", {
     method: "POST",
@@ -3049,13 +3082,14 @@ async function startAssistKoraCheckout(input: {
   canonicalAmountMinor: number;
   purchaseType: "plan" | "topup";
   analyticsLinkId?: string;
+  fundingLinkId?: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, purchaseType } = input;
   if (!env.FLUTTERWAVE_CHECKOUT_BROKER_SECRET) return json({ error: "payment_provider_not_configured" }, 503);
   const checkoutId = id("chk");
   const reference = `ASSIST-MKA-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const now = unix();
-  if(!await reserveAssistCheckout(input,checkoutId,reference,"kora",now))return json({error:"analytics_payment_already_pending_or_unavailable"},409);
+  if(!await reserveAssistCheckout(input,checkoutId,reference,"kora",now))return json({error:input.fundingLinkId?"funding_payment_pending":"analytics_payment_already_pending_or_unavailable"},409);
 
   const response = await fetch("https://mkety.com/api/payments/kora/start", {
     method: "POST",
@@ -3099,6 +3133,7 @@ async function startAssistFlutterwaveCheckout(input: {
   paymentCurrency: string;
   purchaseType: "plan" | "topup";
   analyticsLinkId?: string;
+  fundingLinkId?: string;
 }) {
   const { env, customer, session, credits, canonicalAmountMinor, paymentCurrency, purchaseType } = input;
   const allowedCurrencies = new Set(["USD","NGN","GHS","KES","GBP","EUR","ZAR","XAF","XOF","UGX","RWF","TZS","MWK","EGP"]);
@@ -3106,7 +3141,7 @@ async function startAssistFlutterwaveCheckout(input: {
   const checkoutId = id("chk");
   const reference = `ASSIST-MKA-${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const now = unix();
-  if(!await reserveAssistCheckout(input,checkoutId,reference,"flutterwave",now))return json({error:"analytics_payment_already_pending_or_unavailable"},409);
+  if(!await reserveAssistCheckout(input,checkoutId,reference,"flutterwave",now))return json({error:input.fundingLinkId?"funding_payment_pending":"analytics_payment_already_pending_or_unavailable"},409);
 
   const requestBroker = async (experience: "inline" | "hosted") => {
     const brokerUrl = String(env.FLUTTERWAVE_CHECKOUT_BROKER_URL || "https://mkety.com/api/payments/flutterwave/start");
@@ -3397,7 +3432,7 @@ async function handlePaymentReturn(url: URL, env: Env): Promise<Response> {
   const reference = String(url.searchParams.get("reference") || "");
   const checkout = reference
     ? await env.DB.prepare(
-        `SELECT pc.customer_id,pc.status,pc.analytics_payment_link_id,d.hostname
+        `SELECT pc.customer_id,pc.status,pc.analytics_payment_link_id,pc.funding_link_id,d.hostname
          FROM payment_checkouts pc
          JOIN customer_domains d ON d.customer_id=pc.customer_id AND d.is_primary=1
          WHERE pc.reference=? LIMIT 1`,
@@ -3406,7 +3441,7 @@ async function handlePaymentReturn(url: URL, env: Env): Promise<Response> {
   const destination = checkout?.hostname
     ? `https://${checkout.hostname}/?payment=${encodeURIComponent(reference)}&status=${encodeURIComponent(String(checkout.status || "pending"))}`
     : `https://${env.PORTAL_CNAME_TARGET}/`;
-  const target=new URL(destination);if(checkout?.hostname&&checkout.analytics_payment_link_id)target.searchParams.set("analyticsPay",String(checkout.analytics_payment_link_id));
+  const target=new URL(destination);if(checkout?.hostname&&checkout.analytics_payment_link_id)target.searchParams.set("analyticsPay",String(checkout.analytics_payment_link_id));if(checkout?.hostname&&checkout.funding_link_id)target.searchParams.set("fundingPay",String(checkout.funding_link_id));
   return Response.redirect(target.toString(), 302);
 }
 

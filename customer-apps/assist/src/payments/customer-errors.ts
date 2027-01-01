@@ -25,6 +25,10 @@ const safeMessages: Record<string, string> = {
   analytics_payment_link_not_found: "We couldn't find this payment offer.",
   analytics_confirmation_required: "Please confirm the payment to continue.",
   analytics_insufficient_balance: "There is not enough MKredit in your balance.",
+  funding_link_not_found: "We couldn't find this funding offer.",
+  funding_link_unavailable: "This funding offer is no longer available. Please contact support.",
+  funding_payment_pending: "A payment for this funding offer is already pending. Please check your payment history.",
+  funding_confirmation_required: "Please confirm the funding payment to continue.",
   owner_required: "Only the workspace owner can complete this payment.",
 };
 export function customerPaymentErrorMessage(path: string, code: unknown, status: number): string {
