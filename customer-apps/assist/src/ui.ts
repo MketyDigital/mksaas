@@ -53,7 +53,9 @@ nav.onclick=e=>{const b=e.target.closest('button[data-s]');if(b)go(b.dataset.s)}
 logout.onclick=async()=>{await fetch('/api/auth/logout',{method:'POST'});location.reload()};
 function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
 function toastMsg(s){toast.textContent=s;toast.classList.add('show');setTimeout(()=>toast.classList.remove('show'),2400)}
-async function api(path,opt){const r=await fetch(path,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j.error==='nowpayments_checkout_failed'&&typeof j.message==='string'?j.message:j.error||('HTTP '+r.status));return j}
+function customerPaymentPath(path){return path.startsWith('/api/billing/')||path.startsWith('/api/growth/analytics/payment-links/')}
+function fallbackPaymentMessage(path){return path.includes('/verify')?"We couldn't verify your payment right now. Please try again shortly.":path.includes('quote')||path.endsWith('/credit-offer')?"We couldn't calculate your funding amount right now. Please try again shortly.":path.includes('/checkouts')?"We couldn't load your payment history right now. Please try again shortly.":"We're unable to open the payment checkout right now. Please try again shortly or select another payment method."}
+async function api(path,opt){const payment=customerPaymentPath(path);let r;try{r=await fetch(path,opt)}catch(e){if(payment)throw new Error(fallbackPaymentMessage(path));throw e}let j={};try{j=await r.json()}catch{}if(!r.ok){if(payment)throw new Error(typeof j.message==='string'&&j.message===j.error?j.message:fallbackPaymentMessage(path));throw new Error(j.error||('HTTP '+r.status))}return j}
 function openModal(html){dialog.innerHTML=html;bindIds(dialog);modal.classList.add('open')}
 function closeModal(){modal.classList.remove('open');dialog.innerHTML=''}
 modal.onclick=e=>{if(e.target===modal)closeModal()}

@@ -18,6 +18,7 @@ import { buildCreditActivityQuery, normalizeCreditActivityFilters } from "./bill
 import { writePublishedPromptSnapshot } from "./conversation/context-cache";
 import { projectDomainStatus, verifyDomainEvidence } from "./domains/verification";
 import { defaultPaymentMethod, listPaymentMethods, verifyNowPaymentsSignature } from "./payments/service";
+import { isCustomerPaymentPath, protectCustomerPaymentResponse, customerPaymentErrorMessage } from "./payments/customer-errors";
 import { buildNowPaymentsInvoicePayload, nowPaymentsRequestHeaders, describeNowPaymentsResponse, canApproveNowPaymentsPartial, chooseDefaultNowPaymentsCurrency, normalizeNowPaymentsCurrencies } from "./payments/nowpayments";
 import { validateProviderConnection } from "./providers/validation";
 import { reasoningCapabilities } from "./providers/reasoning";
@@ -170,6 +171,18 @@ export default {
 
       const session = await requireSession(request, env, customer.customerId);
       if (url.pathname.startsWith("/api/")) {
+        if (isCustomerPaymentPath(url.pathname)) {
+          if (!session) return protectCustomerPaymentResponse(url.pathname, json({ error: "unauthorized" }, 401));
+          try {
+            return await protectCustomerPaymentResponse(url.pathname, await handleCustomerApi(request, env, customer, session));
+          } catch (error) {
+            const status = error instanceof HttpError ? error.status : 500;
+            const code = error instanceof HttpError ? error.message : "unclassified";
+            console.warn("assist_customer_payment_exception", {status, kind: error instanceof HttpError ? "http_error" : "internal_error"});
+            const message = customerPaymentErrorMessage(url.pathname, code, status);
+            return json({error:message,message}, status, {"cache-control":"no-store"});
+          }
+        }
         if (!session) return json({ error: "unauthorized" }, 401);
         return handleCustomerApi(request, env, customer, session);
       }
@@ -3000,9 +3013,8 @@ async function startAssistNowPaymentsCheckout(input: {
   if (!response.ok || !providerInvoiceId || !hostedUrl.startsWith("https://")) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
     const evidence = describeNowPaymentsResponse(response, raw, payload);
-    const providerCode = evidence.providerCode;
     console.warn("assist_nowpayments_invoice_failed", { reference, currencyPreselected: Boolean(selectedCurrency), ...evidence });
-    return json({ error: "nowpayments_checkout_failed", message: `NOWPayments checkout could not be prepared (HTTP ${response.status}${providerCode ? `, ${providerCode}` : ""}). Reference: ${reference}.`, providerStatus: response.status, providerCode, reference }, 502);
+    return json({ error: "nowpayments_checkout_failed" }, 502);
   }
 
   await env.DB.prepare(
@@ -3064,7 +3076,8 @@ async function startAssistKoraCheckout(input: {
   const checkoutUrl = String(payload?.checkout_url || "");
   if (!response.ok || !payload?.success || !checkoutUrl.startsWith("https://mkety.com/")) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
-    return json({ error: "kora_checkout_failed", message: String(payload?.message || "Kora checkout could not be prepared.") }, 502);
+    console.warn("assist_kora_checkout_failed", {reference,status:response.status});
+    return json({ error: "kora_checkout_failed" }, 502);
   }
   await env.DB.prepare(
     "UPDATE payment_checkouts SET provider_amount_minor=?,provider_currency=? WHERE id=? AND status='pending'",
@@ -3135,7 +3148,8 @@ async function startAssistFlutterwaveCheckout(input: {
   const checkoutAmount = Number(payload?.amount ?? payload?.checkout_amount ?? NaN);
   if (!response.ok || !payload?.success || (!inlineReady && !checkoutUrl) || !allowedCurrencies.has(checkoutCurrency) || !Number.isFinite(checkoutAmount) || checkoutAmount <= 0) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
-    return json({ error: "flutterwave_checkout_failed", message: String(payload?.message || "Flutterwave checkout could not be prepared.") }, 502);
+    console.warn("assist_flutterwave_checkout_failed", {reference,status:response.status});
+    return json({ error: "flutterwave_checkout_failed" }, 502);
   }
   if (checkoutCurrency !== paymentCurrency) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
