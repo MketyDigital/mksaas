@@ -98,7 +98,7 @@ function eligible(row:any){
 }
 // Keep separate broadcasts independent of automatic conversion sequences.
 async function finishIfConverted(db:D1Database,row:any,at:number){
- if(Number(row.automatic_conversion)!==1||!row.enrollment_id||!(row.vip_membership==="joined"||row.verification==="granted"))return false;
+ if(Number(row.automatic_conversion)!==1||!row.enrollment_id||row.vip_membership!=="joined")return false;
  await finish(db,row,at,"suppressed","vip_converted");
  await db.prepare("UPDATE growth_enrollments SET status='converted' WHERE id=? AND customer_id=? AND assistant_id=? AND campaign_id=? AND contact_id=? AND status='active' AND next_step=?").bind(row.enrollment_id,row.customer_id,row.assistant_id,row.campaign_id,row.contact_id,row.step_number).run();
  return true;
@@ -109,10 +109,9 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  let row=await loadDelivery(db,id,deps.analyticsEnabled===true);if(!row||row.status!=="scheduled"||row.due_at>at)return false;
  const claimed=await db.prepare("UPDATE growth_deliveries SET status='processing',claimed_at=?,updated_at=? WHERE id=? AND status='scheduled' AND due_at<=? RETURNING claimed_at").bind(at,at,id,at).first<any>();
  if(!claimed)return false;row={...row,...claimed};
- if(await finishIfConverted(db,row,clock()))return true;
  if(row.studio_archived_at!=null){await finish(db,row,clock(),"suppressed","studio_source_unavailable");return true}
  if(row.kind!=="text"&&row.source_bot_id!==row.verified_bot_id){await finish(db,row,clock(),"failed","media_bot_changed");return true}
- const preflightError=row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)!=="all"&&row.verification==="pending"?"vip_verification_pending":audienceOf(row)==="non_vip"&&row.verification==="granted"?"vip_member_excluded":null;
+ const preflightError=row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":null;
  if(preflightError){await finish(db,row,clock(),"suppressed",preflightError);return true}
  const token=await deps.getToken(row.assistant_id);
  if(!token){await finish(db,row,clock(),"failed","bot_token_unavailable");return true}
@@ -135,7 +134,7 @@ async function sendOne(db:D1Database,id:string,deps:Deps,tickBudget:DeliveryTick
  if(row.studio_archived_at!=null){await finish(db,row,clock(),"suppressed","studio_source_unavailable");return true}
  if(await finishIfConverted(db,row,clock()))return true;
  if(!eligible(row)){
-  const reason=audienceOf(row)!=="all"&&row.verification==="pending"?"vip_verification_pending":row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)==="non_vip"&&(row.vip_membership==="joined"||row.verification==="granted")?"vip_member_excluded":audienceOf(row)==="vip"&&row.vip_membership!=="joined"?"non_vip_member_excluded":"recipient_or_automation_ineligible";
+  const reason=row.consent_state==="withdrawn"?"recipient_opted_out":row.consent_state!=="granted"&&!upstreamQualified(row)?"recipient_not_qualified":row.reachability!=="eligible"||!row.private_chat_id?"recipient_private_access_unavailable":audienceOf(row)==="non_vip"&&row.vip_membership==="joined"?"vip_member_excluded":audienceOf(row)==="vip"&&row.vip_membership!=="joined"?"non_vip_member_excluded":"recipient_or_automation_ineligible";
   await finish(db,row,clock(),"suppressed",reason);return true;
  }
  if(!await deps.canDeliver(row.customer_id,row.assistant_id,row.telegram_user_id,row.private_chat_id)){

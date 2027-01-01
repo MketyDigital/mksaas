@@ -91,10 +91,10 @@ export function growthDeliveryEligible(input: {
 }): boolean {
   if (!input.campaignActive || input.paused || (input.consent === "withdrawn" || (input.consent !== "granted" && !input.upstreamQualified)) ||
       input.reachability !== "eligible" || !input.privateChatId) return false;
-  if (input.audience !== "all" && input.verification === "pending") return false;
+  // Verification and entitlements are not membership. A pending or approved applicant
+  // who has not joined VIP is still in the non-VIP audience.
   if (input.audience === "vip") return input.vipMembership === "joined";
-  if (input.audience === "non_vip") return input.verification !== "granted" &&
-    ["not_member","left","requested"].includes(input.vipMembership);
+  if (input.audience === "non_vip") return ["not_member","left","requested"].includes(input.vipMembership);
   return input.audience === "all";
 }
 

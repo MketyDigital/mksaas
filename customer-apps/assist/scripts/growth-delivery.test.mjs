@@ -459,7 +459,7 @@ test("broadcast reuse creates a new schedule; active deletion is limited to safe
  db.close();
 });
 
-test("awaiting proof remains eligible for conversion messages but submitted proof does not",async()=>{
+test("all non-VIP application states remain eligible for broadcasts and conversion sequences until actual VIP join",async()=>{
  for(const state of ["awaiting_evidence","capturing","evidence_ready","review","rejected","expired","cancelled"]){
   const {db,adapter}=await fixture(),calls=[];
   db.exec("INSERT INTO conversations VALUES ('conv','c','a','telegram','456',NULL); INSERT INTO growth_vip_methods(id,customer_id,assistant_id,campaign_id,kind,name,instructions,require_photo,require_reference,created_at) VALUES ('method','c','a','g','partner_signup','New account','Send screenshot',1,0,1); UPDATE growth_contacts SET vip_membership='not_member',vip_membership_at=1000; UPDATE growth_campaign_settings SET auto_sequence_key='welcome',auto_sequence_version=1;");
@@ -468,12 +468,11 @@ test("awaiting proof remains eligible for conversion messages but submitted proo
   db.exec("INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('nonvip','c','a','g','content','non_vip',1000,'scheduled',1),('all','c','a','g','content','all',1000,'scheduled',1)");
   const deps={now:()=>1000,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:{message_id:9}}}};
   await processGrowthDeliveries(adapter,deps);
-  const pending=["capturing","evidence_ready","review"].includes(state);
-  assert.equal(calls.filter(x=>x[0]==="sendMessage").length,pending?1:3,state);
+  assert.equal(calls.filter(x=>x[0]==="sendMessage").length,3,state);
   const deliveries=db.prepare("SELECT audience,status,last_error FROM growth_deliveries ORDER BY audience").all();
   assert.equal(deliveries.length,3,state);
   assert.equal(deliveries.find(x=>x.audience==="all").status,"sent",state);
-  assert.ok(deliveries.filter(x=>x.audience==="non_vip").every(x=>pending?x.status==="suppressed"&&x.last_error==="vip_verification_pending":x.status==="sent"),state);
+  assert.ok(deliveries.filter(x=>x.audience==="non_vip").every(x=>x.status==="sent"),state);
   db.close();
  }
 });
@@ -485,5 +484,20 @@ test("archived Studio content is suppressed before any Telegram request",async()
  assert.equal(calls.length,0);
  assert.equal(db.prepare("SELECT status FROM growth_deliveries").get().status,"suppressed");
  assert.equal(db.prepare("SELECT last_error FROM growth_deliveries").get().last_error,"studio_source_unavailable");
+ db.close();
+});
+
+
+test("identical content in a new broadcast sends again to the still eligible non-VIP recipient only once per schedule",async()=>{
+ const {db,adapter}=await fixture(),calls=[];let at=1000;
+ db.exec("UPDATE growth_contacts SET vip_membership='requested',vip_membership_at=1000; INSERT INTO growth_broadcasts(id,customer_id,assistant_id,campaign_id,content_id,audience,due_at,status,created_at) VALUES ('first','c','a','g','content','non_vip',1000,'scheduled',1),('second','c','a','g','content','non_vip',1060,'scheduled',2),('third','c','a','g','content','non_vip',1120,'scheduled',3)");
+ const deps={now:()=>at,getToken:async()=>"token",canDeliver:async()=>true,call:async(_t,m,b)=>{calls.push(m);return {ok:true,result:{message_id:9}}}};
+ await processGrowthDeliveries(adapter,deps);await processGrowthDeliveries(adapter,deps);
+ at=1060;await processGrowthDeliveries(adapter,deps);await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual(calls,["sendMessage","sendMessage"]);
+ db.exec("UPDATE growth_contacts SET vip_membership='joined',vip_membership_at=1120");
+ at=1120;await processGrowthDeliveries(adapter,deps);await processGrowthDeliveries(adapter,deps);
+ assert.deepEqual(calls,["sendMessage","sendMessage"]);
+ assert.deepEqual(db.prepare("SELECT broadcast_id,status FROM growth_deliveries ORDER BY broadcast_id").all().map(r=>[r.broadcast_id,r.status]),[["first","sent"],["second","sent"],["third","suppressed"]]);
  db.close();
 });

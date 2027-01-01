@@ -73,6 +73,10 @@ jobs:
         working-directory: customer-apps/assist
         run: node --experimental-strip-types --test scripts/nowpayments-checkout.test.mjs
 
+      - name: Focused Growth audience and payment privacy tests
+        working-directory: customer-apps/assist
+        run: node --experimental-strip-types --test scripts/growth-campaigns.test.mjs scripts/growth-delivery.test.mjs scripts/customer-payment-errors.test.mjs
+
       - name: One-time unpaid NOWPayments invoice diagnostic
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[assist-nowpayments-probe]')
         continue-on-error: true

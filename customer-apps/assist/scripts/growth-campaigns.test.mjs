@@ -41,10 +41,14 @@ test("temporary join access never becomes eligible from callback or approval",()
 test("promotional eligibility fails closed on consent, reachability, pause and VIP membership",()=>{
  const input={campaignActive:true,paused:false,consent:"granted",reachability:"eligible",privateChatId:"123",vipMembership:"not_member",verification:"none",audience:"non_vip"};
  assert.equal(growthDeliveryEligible(input),true);
- for(const patch of [{campaignActive:false},{paused:true},{consent:"withdrawn"},{consent:"unknown"},{reachability:"temporary"},{reachability:"blocked"},{privateChatId:null},{vipMembership:"unknown"},{vipMembership:"joined"},{verification:"pending"},{verification:"granted"}]){
+ for(const patch of [{campaignActive:false},{paused:true},{consent:"withdrawn"},{consent:"unknown"},{reachability:"temporary"},{reachability:"blocked"},{privateChatId:null},{vipMembership:"unknown"},{vipMembership:"joined"}]){
   assert.equal(growthDeliveryEligible({...input,...patch}),false);
  }
  assert.equal(growthDeliveryEligible({...input,audience:"vip",vipMembership:"joined"}),true);
+ for(const verification of ["pending","granted","rejected"])for(const vipMembership of ["not_member","left","requested"]){
+  assert.equal(growthDeliveryEligible({...input,verification,vipMembership}),true);
+  assert.equal(growthDeliveryEligible({...input,verification,vipMembership:"joined"}),false);
+ }
 });
 
 test("Telegram media is sent using existing file IDs and caption entities",()=>{
