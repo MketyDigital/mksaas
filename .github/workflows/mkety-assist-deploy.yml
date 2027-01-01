@@ -75,7 +75,7 @@ jobs:
 
       - name: Focused Growth audience and payment privacy tests
         working-directory: customer-apps/assist
-        run: node --experimental-strip-types --test scripts/growth-campaigns.test.mjs scripts/growth-delivery.test.mjs scripts/customer-payment-errors.test.mjs scripts/funding-links.test.mjs
+        run: node --experimental-strip-types --test scripts/growth-campaigns.test.mjs scripts/growth-delivery.test.mjs scripts/customer-payment-errors.test.mjs scripts/funding-links.test.mjs scripts/growth-analytics.test.mjs
 
       - name: Parse and initialize both Assist portal browser scripts
         working-directory: customer-apps/assist

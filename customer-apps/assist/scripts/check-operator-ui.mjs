@@ -137,6 +137,7 @@ const customerMatch = customerHtml.match(/<script>([\s\S]*?)<\/script>/);
 if (!customerMatch) throw new Error("Customer page script not found");
 const customerScript = customerMatch[1];
 new Function(customerScript);
+for(const marker of ["Individual acquisition link performance","Attributed people · entry cohort","Clicks / visits","s.entryCohort","Joined VIP","Clicks only (shared invite)"])if(!customerScript.includes(marker))throw Error("Missing per-link analytics: "+marker);
 if (!customerScript.includes("const byId=id=>document.getElementById(id);")) throw new Error("Customer API settings lookup helper missing");
 
 const customerIds = ["brand","who","host","nav","logout","modal","dialog","toast","content","topTitle"];

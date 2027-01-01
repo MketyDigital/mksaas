@@ -168,6 +168,8 @@ test("named links preserve default, compact visits, source evidence and cap",asy
  await rollupAnalyticsStream(adapter,"observations");
  const report=await(await call()).json(),named=report.sources.find(s=>s.id===source.linkId);
  assert.equal(named.generalRequests,1);assert.equal(report.totals.general_request,2);assert.equal(named.visits,3);
+ assert.equal(named.entryCohort.entered,1);assert.equal(named.entryCohort.vip_join,0);
+ assert.equal(report.sources.find(s=>s.isDefault).entryCohort,null);
  await handleAnalyticsCommercialOps(req("/api/ops/growth-analytics-policy","PATCH",{customerId:"c1",monthlyLimit:10,rateMinor:500,paused:false,walletEnabled:true,sourceLimit:0}),adapter,"ops");
  assert.equal((await handleGrowthAnalyticsRedirect(new Request(source.trackedUrl),adapter,ctx)).status,302);assert.equal(pending.length,0);
 });
@@ -245,6 +247,12 @@ test("cohorts count distinct subjects, move late entries and attribute downstrea
  assert.equal(after.totals.entered,1);assert.equal(after.totals.vip_approved,1);assert.equal(after.totals.vip_join,1);
  assert.equal(after.sources.find(r=>r.source_key===source.linkId).entered,1);
  assert.equal(after.sources.find(r=>r.source_key===source.linkId).vip_join,1);
+ const second=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics/links","POST",{label:"TikTok"}),adapter,owner,host)).json();
+ const sourceReport=await(await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics?days=7"),adapter,owner,host)).json();
+ assert.equal(sourceReport.sources.find(s=>s.id===source.linkId).entryCohort.vip_join,1);
+ assert.equal(sourceReport.sources.find(s=>s.id===source.linkId).entryCohort.general_join,1);
+ assert.equal(sourceReport.sources.find(s=>s.id===second.linkId).entryCohort,null);
+ assert.equal((await handleGrowthAnalyticsApi(req("/api/growth/campaigns/g1/analytics"),adapter,{...owner,customerId:"c2"},host)).status,404);
  assert.equal(await rollupAnalyticsStream(adapter,"observations"),false);
  assert.equal((await readAnalyticsCohorts(adapter,scope,day-2,day)).totals.entered,1);
  assert.equal(db.prepare("SELECT used FROM growth_analytics_months WHERE customer_id='c1'").get().used,6);

@@ -225,11 +225,13 @@ export async function handleGrowthAnalyticsApi(request:Request,db:D1Database,ses
   SUM(v.visits) AS visits FROM growth_analytics_links l LEFT JOIN growth_analytics_link_days v ON v.link_id=l.id AND v.day BETWEEN ? AND ?
   WHERE l.customer_id=? AND l.assistant_id=? AND l.campaign_id=? GROUP BY l.id ORDER BY l.is_default DESC,l.created_at,l.id`)
   .bind(row.acquisition_mode,row.verified_bot_id??null,row.general_chat_id,row.verified_at??null,firstDay,lastDay,...scope).all<any>();
+ const cohorts=await readAnalyticsCohorts(db,scope,firstDay,lastDay);
+ const cohortByLink=new Map(cohorts.sources.map((s:any)=>[String(s.source_key),s]));
  const sources=(sourceRows.results??[]).map((s:any)=>({id:s.id,label:s.label,isDefault:Number(s.is_default)===1,captureEnabled:Number(s.capture_enabled)===1,attribution:s.attribution,
   trackedUrl:"https://"+publicHost+"/t/"+s.id,visits:s.visits==null?null:Number(s.visits),
-  botStarts:totals["source:"+s.id+":bot_start"]??null,generalRequests:totals["source:"+s.id+":general_request"]??null,generalJoins:totals["source:"+s.id+":general_join"]??null}));
+  botStarts:totals["source:"+s.id+":bot_start"]??null,generalRequests:totals["source:"+s.id+":general_request"]??null,generalJoins:totals["source:"+s.id+":general_join"]??null,
+  entryCohort:cohortByLink.get(String(s.id))??null}));
  if(sources.some(s=>s.visits!==null))totals.raw_visits=sources.reduce((sum,s)=>sum+(s.visits??0),0);
- const cohorts=await readAnalyticsCohorts(db,scope,firstDay,lastDay);
  const historical=await readAnalyticsHistorical(db,scope,firstDay,lastDay);
  const freshness=await db.prepare("SELECT stream,rolled_up_at FROM growth_analytics_rollup_cursors").bind().all<any>();
  const usage=await analyticsUsage(db,session.customerId);
