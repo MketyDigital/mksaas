@@ -108,3 +108,8 @@ export function describeNowPaymentsResponse(response: Response, raw: string, pay
     cfRay: /^[a-f0-9]{12,32}-[A-Z]{3}$/.test(ray) ? ray : undefined,
   };
 }
+
+// Identify our integration honestly and explicitly request the documented JSON representation.
+export function nowPaymentsRequestHeaders(apiKey: string, jsonBody = false): Record<string, string> {
+  return { "x-api-key": apiKey.trim(), accept: "application/json", "user-agent": "Mkety-Assist/1.0", ...(jsonBody ? {"content-type": "application/json"} : {}) };
+}

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   buildNowPaymentsInvoicePayload,
   describeNowPaymentsResponse,
+  nowPaymentsRequestHeaders,
   canApproveNowPaymentsPartial,
   chooseDefaultNowPaymentsCurrency,
   normalizeNowPaymentsCurrencies,
@@ -143,4 +144,12 @@ test("provider incident evidence is redacted and distinguishes route errors", ()
   assert.equal(evidence.contentKind,"html");
   assert.equal(evidence.hasInvoiceId,false);
   assert.equal(Object.hasOwn(evidence,"raw"),false);
+});
+
+
+test("NOWPayments transport requests JSON and identifies Assist without forwarding credentials on redirects", async () => {
+  assert.deepEqual(nowPaymentsRequestHeaders(" test-key ", true), {"x-api-key":"test-key",accept:"application/json","user-agent":"Mkety-Assist/1.0","content-type":"application/json"});
+  const index=await readFile(new URL("../src/index.ts",import.meta.url),"utf8");
+  const start=index.slice(index.indexOf("async function startAssistNowPaymentsCheckout"),index.indexOf("async function startAssistKoraCheckout"));
+  assert.match(start,/headers: nowPaymentsRequestHeaders\(apiKey, true\),\s+redirect: "manual"/);
 });

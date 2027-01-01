@@ -753,10 +753,10 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          curl --silent --show-error --max-time 30 -X POST https://mkety-assist.mkety.app/api/internal/nowpayments-acceptance -H "Authorization: Bearer $MKETY_ASSIST_DEPLOY_PROBE_SECRET" -H 'Content-Type: application/json' --data '{}' > /tmp/assist-nowpayments-runtime-evidence.json
+          curl --silent --show-error --max-time 45 -X POST https://mkety-assist.mkety.app/api/internal/nowpayments-acceptance -H "Authorization: Bearer $MKETY_ASSIST_DEPLOY_PROBE_SECRET" -H 'Content-Type: application/json' --data '{}' > /tmp/assist-nowpayments-runtime-evidence.json
           node - <<'NODE'
           const d=JSON.parse(require('node:fs').readFileSync('/tmp/assist-nowpayments-runtime-evidence.json','utf8'));
-          console.log(JSON.stringify({runtimeInvoiceEvidence:d.evidence||null,ok:d.ok===true,amountUsd:d.amountUsd,callbackOriginExpected:d.callbackOriginExpected}));
+          console.log(JSON.stringify({runtimeInvoiceEvidence:d.evidence||null,readOnly:d.readOnly||[],ok:d.ok===true,amountUsd:d.amountUsd,callbackOriginExpected:d.callbackOriginExpected}));
           if(d.ok!==true)process.exitCode=1;
           NODE
 

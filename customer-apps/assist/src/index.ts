@@ -18,7 +18,7 @@ import { buildCreditActivityQuery, normalizeCreditActivityFilters } from "./bill
 import { writePublishedPromptSnapshot } from "./conversation/context-cache";
 import { projectDomainStatus, verifyDomainEvidence } from "./domains/verification";
 import { defaultPaymentMethod, listPaymentMethods, verifyNowPaymentsSignature } from "./payments/service";
-import { buildNowPaymentsInvoicePayload, describeNowPaymentsResponse, canApproveNowPaymentsPartial, chooseDefaultNowPaymentsCurrency, normalizeNowPaymentsCurrencies } from "./payments/nowpayments";
+import { buildNowPaymentsInvoicePayload, nowPaymentsRequestHeaders, describeNowPaymentsResponse, canApproveNowPaymentsPartial, chooseDefaultNowPaymentsCurrency, normalizeNowPaymentsCurrencies } from "./payments/nowpayments";
 import { validateProviderConnection } from "./providers/validation";
 import { reasoningCapabilities } from "./providers/reasoning";
 import { evaluateMediaReadiness, evaluateRouteReadiness, routeTargetMediaSupported, routeTargetPricingConfigured, routeTargetValidated } from "./providers/route-readiness";
@@ -228,10 +228,18 @@ async function handleNowPaymentsAcceptance(request: Request, env: Env): Promise<
   requireDeployProbe(request, env);
   const apiKey = String(env.NOWPAYMENTS_API_KEY || "").trim();
   if (!apiKey) return json({ ok: false, error: "payment_provider_not_configured" }, 503);
+  const readOnly = await Promise.all(["status","currencies"].map(async endpoint => {
+    try {
+      const response = await fetch("https://api.nowpayments.io/v1/" + endpoint, {headers: nowPaymentsRequestHeaders(apiKey), redirect:"manual", signal:AbortSignal.timeout(10000)});
+      const raw = await response.text();
+      let payload: unknown = null; try { payload = JSON.parse(raw); } catch {}
+      return {endpoint, ...describeNowPaymentsResponse(response, raw, payload)};
+    } catch { return {endpoint, error:"transport_error"}; }
+  }));
   const reference = "ASSIST-DIAG-" + crypto.randomUUID().replace(/-/g, "").slice(0, 20);
   const origin = "https://" + env.PORTAL_CNAME_TARGET;
   const response = await fetch("https://api.nowpayments.io/v1/invoice", {
-    method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey },
+    method: "POST", headers: nowPaymentsRequestHeaders(apiKey, true), redirect:"manual", signal:AbortSignal.timeout(15000),
     body: JSON.stringify(buildNowPaymentsInvoicePayload({ amountUsd: 30, useProviderDefaults: true, reference,
       description: "Mkety Assist " + reference, callbackUrl: origin + "/api/payment/nowpayments/webhook",
       successUrl: origin + "/payment/return?reference=" + reference, cancelUrl: origin + "/payment/return?reference=" + reference })),
@@ -240,7 +248,7 @@ async function handleNowPaymentsAcceptance(request: Request, env: Env): Promise<
   let payload: unknown = null;
   try { payload = JSON.parse(raw); } catch {}
   const evidence = describeNowPaymentsResponse(response, raw, payload);
-  return json({ ok: response.ok && evidence.hasInvoiceId && evidence.hasHostedUrl, evidence, amountUsd: 30, callbackOriginExpected: origin === "https://mkety-assist.mkety.app" }, 200, {"cache-control":"no-store"});
+  return json({ ok: response.ok && evidence.hasInvoiceId && evidence.hasHostedUrl, evidence, readOnly, amountUsd: 30, callbackOriginExpected: origin === "https://mkety-assist.mkety.app" }, 200, {"cache-control":"no-store"});
 }
 
 async function upsertManagedProvider(env: Env, input: {
@@ -2971,7 +2979,8 @@ async function startAssistNowPaymentsCheckout(input: {
 
   const response = await fetch("https://api.nowpayments.io/v1/invoice", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": apiKey },
+    headers: nowPaymentsRequestHeaders(apiKey, true),
+    redirect: "manual",
     body: JSON.stringify(buildNowPaymentsInvoicePayload({
       amountUsd: canonicalAmountMinor / 100,
       currency: selectedCurrency,
