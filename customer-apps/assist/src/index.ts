@@ -2824,7 +2824,7 @@ async function handleCustomerApi(request: Request, env: Env, customer: CustomerC
     const paymentMethod = await resolveRequestedPaymentMethod(env, body.paymentMethod);
     if (!paymentMethod) return json({ error: "payment_method_unavailable" }, 503);
     if (paymentMethod === "nowpayments") {
-      return startAssistNowPaymentsCheckout({ env, customer, session, credits, canonicalAmountMinor, purchaseType: "plan", payCurrency: String(body.payCurrency || "") });
+      return startAssistNowPaymentsCheckout({ env, customer, session, credits, canonicalAmountMinor, purchaseType: "plan", payCurrency: "" });
     }
     if (paymentMethod === "flutterwave") {
       return startAssistFlutterwaveCheckout({
@@ -2860,7 +2860,7 @@ async function handleCustomerApi(request: Request, env: Env, customer: CustomerC
     const paymentMethod = await resolveRequestedPaymentMethod(env, body.paymentMethod);
     if (!paymentMethod) return json({ error: "payment_method_unavailable" }, 503);
     if (paymentMethod === "nowpayments") {
-      return startAssistNowPaymentsCheckout({ env, customer, session, credits, canonicalAmountMinor, purchaseType: "topup", payCurrency: String(body.payCurrency || "") });
+      return startAssistNowPaymentsCheckout({ env, customer, session, credits, canonicalAmountMinor, purchaseType: "topup", payCurrency: "" });
     }
     if (paymentMethod === "flutterwave") {
       return startAssistFlutterwaveCheckout({
@@ -2923,7 +2923,9 @@ async function startAssistNowPaymentsCheckout(input: {
   const ipnSecret = String(env.NOWPAYMENTS_IPN_SECRET || "");
   if (!apiKey || !ipnSecret) return json({ error: "payment_provider_not_configured" }, 503);
 
-  const selectedCurrency = String(input.payCurrency || "").trim().toLowerCase();
+  // Standard funding always lets NOWPayments choose crypto on its own invoice.
+  // Only an explicitly linked offer can request a network ahead of checkout.
+  const selectedCurrency = input.analyticsLinkId ? String(input.payCurrency || "").trim().toLowerCase() : "";
   if (selectedCurrency) {
     let availableCurrencies: string[];
     try {
@@ -2962,7 +2964,8 @@ async function startAssistNowPaymentsCheckout(input: {
   const hostedUrl = String(payload?.invoice_url || "");
   if (!response.ok || !providerInvoiceId || !hostedUrl.startsWith("https://")) {
     await env.DB.prepare("UPDATE payment_checkouts SET status='failed' WHERE id=? AND status='pending'").bind(checkoutId).run();
-    return json({ error: "nowpayments_checkout_failed", message: "NOWPayments checkout could not be prepared." }, 502);
+    console.warn("assist_nowpayments_invoice_failed", { reference, status: response.status, currencyPreselected: Boolean(selectedCurrency), providerCode: typeof payload?.code === "string" && /^[A-Z0-9_]{1,64}$/i.test(payload.code) ? payload.code : undefined });
+    return json({ error: "nowpayments_checkout_failed", message: "NOWPayments checkout could not be prepared. Please try again or choose another payment method." }, 502);
   }
 
   await env.DB.prepare(

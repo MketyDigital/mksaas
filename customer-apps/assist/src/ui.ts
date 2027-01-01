@@ -712,24 +712,6 @@ async function saveBranding(){try{await api('/api/settings',{method:'PATCH',head
 function paymentCurrencyOptions(){
  return '<option>USD</option><option>NGN</option><option>GHS</option><option>KES</option><option>GBP</option><option>EUR</option><option>ZAR</option><option>XAF</option><option>XOF</option><option>UGX</option><option>RWF</option><option>TZS</option><option>MWK</option><option>EGP</option>';
 }
-function cryptoCurrencyLabel(code){
- const labels={usdtton:'USDT · TON (recommended)',usdttrc20:'USDT · TRON',usdterc20:'USDT · Ethereum',usdtbsc:'USDT · BNB Smart Chain',usdtsol:'USDT · Solana'};
- return labels[String(code||'').toLowerCase()]||String(code||'').toUpperCase();
-}
-async function loadNowPaymentsCurrencyChoices(select,note){
- try{
-  const data=await api('/api/billing/nowpayments/currencies');
-  const currencies=Array.isArray(data.currencies)?data.currencies.map(x=>String(x).toLowerCase()):[];
-  const preferred=String(data.defaultCurrency||'').toLowerCase();
-  const ordered=preferred&&currencies.includes(preferred)?[preferred,...currencies.filter(x=>x!==preferred)]:currencies;
-  select.innerHTML=ordered.length?ordered.map(code=>'<option value="'+esc(code)+'">'+esc(cryptoCurrencyLabel(code))+'</option>').join(''):'<option value="">Choose crypto on NOWPayments</option>';
-  if(preferred&&ordered.includes(preferred))select.value=preferred;
-  note.textContent=ordered.length?'Select any crypto enabled for this NOWPayments account. USDT · TON is selected by default when available.':'Currency list is temporarily unavailable; NOWPayments will show its available crypto choices at checkout.';
- }catch{
-  select.innerHTML='<option value="">Choose crypto on NOWPayments</option>';
-  note.textContent='Currency list is temporarily unavailable; NOWPayments will show its available crypto choices at checkout.';
- }
-}
 function launchFlutterwave(data){
  if(data.provider==='nowpayments'&&data.widgetUrl){
   const widgetUrl=String(data.widgetUrl),hostedUrl=String(data.hostedUrl||'');
@@ -802,11 +784,10 @@ async function payPlan(){
     '<div class="card" id="planFundingQuote"><span class="muted">Calculating…</span></div>'+
     '<div class="field"><label>Payment method</label><select class="input" id="planMethod">'+methods.html+'</select></div>'+
     '<div class="field" id="planCurrencyWrap"><label>Payment currency</label><select class="input" id="planCurrency">'+paymentCurrencyOptions()+'</select></div>'+
-    '<div class="field" id="planCryptoWrap"><label>Crypto / network</label><select class="input" id="planCrypto"><option value="">Loading available crypto…</option></select><small class="muted" id="planCryptoNote">Loading NOWPayments options…</small><small class="muted">The order remains priced in USD. NOWPayments shows the customer-paid fees in its final quote.</small></div>'+
+    '<div class="field" id="planCryptoWrap"><small class="muted">Choose your cryptocurrency and network on the secure NOWPayments checkout. Your order remains priced in USD; NOWPayments shows the final quote and fees.</small></div>'+
     '<p id="planPayMsg" class="muted">Credits are added only after Mkety verifies the payment.</p><div class="row"><button class="btn primary" id="planPayStart">Fund credits</button><button class="btn" id="planPayCancel">Cancel</button></div>');
   planPayCancel.onclick=closeModal;
-  let planCryptoLoaded=false;
-  const toggleCurrency=()=>{planCurrencyWrap.style.display=planMethod.value==='flutterwave'?'grid':'none';planCryptoWrap.style.display=planMethod.value==='nowpayments'?'grid':'none';if(planMethod.value==='nowpayments'&&!planCryptoLoaded){planCryptoLoaded=true;loadNowPaymentsCurrencyChoices(planCrypto,planCryptoNote)}};planMethod.onchange=toggleCurrency;toggleCurrency();
+  const toggleCurrency=()=>{planCurrencyWrap.style.display=planMethod.value==='flutterwave'?'grid':'none';planCryptoWrap.style.display=planMethod.value==='nowpayments'?'grid':'none'};planMethod.onchange=toggleCurrency;toggleCurrency();
   let quoteTimer=null;
   const refreshFundingQuote=async()=>{try{
     const q=await api('/api/billing/funding-quote',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({fundingAmountUsd:partial?planFundingAmount.value:undefined})});
@@ -819,8 +800,7 @@ async function payPlan(){
     const d=await api('/api/billing/plan/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
       fundingAmountUsd:partial?planFundingAmount.value:undefined,
       paymentMethod:planMethod.value,
-      ...(planMethod.value==='flutterwave'?{paymentCurrency:planCurrency.value}:{}),
-      ...(planMethod.value==='nowpayments'&&planCrypto.value?{payCurrency:planCrypto.value}:{})
+      ...(planMethod.value==='flutterwave'?{paymentCurrency:planCurrency.value}:{})
     })});
     planPayMsg.textContent='Opening secure checkout…';launchFlutterwave(d)
   }catch(e){planPayStart.disabled=false;planPayMsg.textContent=e.message}};
@@ -830,10 +810,9 @@ async function buyCredits(){
  try{
   const [methods,offer]=await Promise.all([paymentMethodOptions(),api('/api/billing/credit-offer').catch(()=>({recurringAmountMinor:0}))]);
   const suggested=Number(offer.recurringAmountMinor||0)>0?(Number(offer.recurringAmountMinor)/100).toFixed(2):'';
-  openModal('<h2>Add MKredit</h2><p class="muted">Type how much you want to add. The normal full monthly funding amount is suggested when available, but you can change it.</p><div class="field"><label>Amount (USD)</label><input class="input" id="topupAmount" inputmode="decimal" placeholder="Enter amount" value="'+esc(suggested)+'"></div><div class="card" id="creditQuote"><span class="muted">Enter an amount to see your credits.</span></div><div class="field"><label>Payment method</label><select class="input" id="topupMethod">'+methods.html+'</select></div><div class="field" id="topupCurrencyWrap"><label>Payment currency</label><select class="input" id="topupCurrency">'+paymentCurrencyOptions()+'</select></div><div class="field" id="topupCryptoWrap"><label>Crypto / network</label><select class="input" id="topupCrypto"><option value="">Loading available crypto…</option></select><small class="muted" id="topupCryptoNote">Loading NOWPayments options…</small><small class="muted">The order remains priced in USD. NOWPayments shows the customer-paid fees in its final quote.</small></div><p id="topupMsg" class="muted">Credits are added only after Mkety verifies the payment.</p><div class="row"><button class="btn primary" id="topupStart">Add MKredit</button><button class="btn" id="topupCancel">Cancel</button></div>');
+  openModal('<h2>Add MKredit</h2><p class="muted">Type how much you want to add. The normal full monthly funding amount is suggested when available, but you can change it.</p><div class="field"><label>Amount (USD)</label><input class="input" id="topupAmount" inputmode="decimal" placeholder="Enter amount" value="'+esc(suggested)+'"></div><div class="card" id="creditQuote"><span class="muted">Enter an amount to see your credits.</span></div><div class="field"><label>Payment method</label><select class="input" id="topupMethod">'+methods.html+'</select></div><div class="field" id="topupCurrencyWrap"><label>Payment currency</label><select class="input" id="topupCurrency">'+paymentCurrencyOptions()+'</select></div><div class="field" id="topupCryptoWrap"><small class="muted">Choose your cryptocurrency and network on the secure NOWPayments checkout. Your order remains priced in USD; NOWPayments shows the final quote and fees.</small></div><p id="topupMsg" class="muted">Credits are added only after Mkety verifies the payment.</p><div class="row"><button class="btn primary" id="topupStart">Add MKredit</button><button class="btn" id="topupCancel">Cancel</button></div>');
   topupCancel.onclick=closeModal;
-  let topupCryptoLoaded=false;
-  const toggleCurrency=()=>{topupCurrencyWrap.style.display=topupMethod.value==='flutterwave'?'grid':'none';topupCryptoWrap.style.display=topupMethod.value==='nowpayments'?'grid':'none';if(topupMethod.value==='nowpayments'&&!topupCryptoLoaded){topupCryptoLoaded=true;loadNowPaymentsCurrencyChoices(topupCrypto,topupCryptoNote)}};topupMethod.onchange=toggleCurrency;toggleCurrency();
+  const toggleCurrency=()=>{topupCurrencyWrap.style.display=topupMethod.value==='flutterwave'?'grid':'none';topupCryptoWrap.style.display=topupMethod.value==='nowpayments'?'grid':'none'};topupMethod.onchange=toggleCurrency;toggleCurrency();
   let quoteTimer=null;
   const refreshQuote=async()=>{if(!String(topupAmount.value||'').trim()){creditQuote.innerHTML='<span class="muted">Enter an amount to see your credits.</span>';return null}try{const q=await api('/api/billing/credit-quote',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({amountUsd:topupAmount.value})});creditQuote.innerHTML='<div class="muted">You add</div><div style="font-size:20px;font-weight:800">$'+(Number(q.amountMinor||0)/100).toFixed(2)+' → '+esc(q.credits)+' Mkety credits</div>';return q}catch(e){creditQuote.innerHTML='<span class="muted">'+esc(e.message)+'</span>';return null}};
   topupAmount.oninput=()=>{if(quoteTimer)clearTimeout(quoteTimer);quoteTimer=setTimeout(refreshQuote,250)};await refreshQuote();
@@ -843,8 +822,7 @@ async function buyCredits(){
     const d=await api('/api/billing/topup/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
       amountUsd:topupAmount.value,
       paymentMethod:topupMethod.value,
-      ...(topupMethod.value==='flutterwave'?{paymentCurrency:topupCurrency.value}:{}),
-      ...(topupMethod.value==='nowpayments'&&topupCrypto.value?{payCurrency:topupCrypto.value}:{})
+      ...(topupMethod.value==='flutterwave'?{paymentCurrency:topupCurrency.value}:{})
     })});
     topupMsg.textContent='Opening secure checkout…';launchFlutterwave(d)
   }catch(e){topupStart.disabled=false;topupMsg.textContent=e.message}};

@@ -111,3 +111,22 @@ test("payment watch uses a tenant-scoped single-reference read and serial bounde
   assert.doesNotMatch(watch, /setInterval/);
   assert.match(watch, /elapsed>=30\*60\*1000/);
 });
+
+
+test("ordinary Assist funding leaves currency selection to NOWPayments, including stale clients", async () => {
+  const index = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
+  const ui = await readFile(new URL("../src/ui.ts", import.meta.url), "utf8");
+  const start = index.slice(index.indexOf("async function startAssistNowPaymentsCheckout"), index.indexOf("async function startAssistKoraCheckout"));
+  assert.match(start, /const selectedCurrency = input\.analyticsLinkId \? .* : "";/);
+  for (const type of ["plan", "topup"]) {
+    assert.ok(index.includes('purchaseType: "' + type + '", payCurrency: ""'));
+    assert.ok(ui.includes("Choose your cryptocurrency and network on the secure NOWPayments checkout."));
+  }
+  assert.doesNotMatch(ui, /(?:plan|topup)Crypto\.value/);
+  const payload = buildNowPaymentsInvoicePayload({amountUsd: 10, currency: "", reference: "ASSIST-MKA-test", description: "Assist funding", callbackUrl: "https://assist.example/webhook", successUrl: "https://assist.example/return", cancelUrl: "https://assist.example/return"});
+  assert.equal(payload.price_amount, 10);
+  assert.equal(payload.price_currency, "usd");
+  assert.equal(Object.hasOwn(payload, "pay_currency"), false);
+  assert.equal(payload.is_fixed_rate, true);
+  assert.equal(payload.is_fee_paid_by_user, true);
+});
