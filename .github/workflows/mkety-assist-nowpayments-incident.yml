@@ -29,18 +29,21 @@ jobs:
           const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/observability/telemetry/query',{method:'POST',headers,body:JSON.stringify(query)});
           const data=await r.json();
           console.log(JSON.stringify({telemetryHttp:r.status,success:data.success,errorCodes:(data.errors||[]).map(e=>e.code).filter(Number.isFinite)}));
-          const rows=data.result?.events||[];
+          const rows=data.result?.events?.events||[];
           console.log('matching events: '+rows.length);
           for(const event of rows){
             const raw=JSON.stringify(event);
-            if(!raw.includes('assist_nowpayments_invoice_failed')||!raw.includes('mkety-assist'))continue;
+            if(!raw.includes('assist_nowpayments_invoice_failed'))continue;
             const fields={};
             const walk=(x)=>{if(!x||typeof x!=='object')return;for(const [k,v] of Object.entries(x)){if(k==='status'&&Number.isInteger(v))fields.status=v;if(k==='providerCode'&&typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(v))fields.providerCode=v;if(['hasInvoiceId','hasHostedUrl','currencyPreselected'].includes(k)&&typeof v==='boolean')fields[k]=v;walk(v)}};
             walk(event);
+            const status=raw.match(/(?:\\?"status\\?"\s*:\s*|status\s*:\s*)([1-5][0-9]{2})/);if(status)fields.status=Number(status[1]);
+            const code=raw.match(/providerCode(?:\\?")?\s*:\s*(?:\\?")?([A-Z][A-Z0-9_]{0,63})/);if(code)fields.providerCode=code[1];
             console.log(JSON.stringify({invoiceError:fields}));
           }
           NODE
       - name: Test historical payload at reported USD 30 without charging
+        if: always()
         shell: bash
         run: |
           node --input-type=module <<'NODE'
