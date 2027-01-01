@@ -14,7 +14,17 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       NOWPAYMENTS_API_KEY: ${{ secrets.NOWPAYMENTS_API_KEY }}
+      FLUTTERWAVE_CHECKOUT_BROKER_SECRET: ${{ secrets.FLUTTERWAVE_CHECKOUT_BROKER_SECRET }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify customer payment error isolation
+        working-directory: customer-apps/assist
+        run: node --experimental-strip-types --test scripts/customer-payment-errors.test.mjs
       - name: Inspect only recent sanitized Assist invoice errors
         shell: bash
         run: |
@@ -53,4 +63,22 @@ jobs:
           const r=await fetch('https://api.nowpayments.io/v1/invoice',{method:'POST',headers:{'content-type':'application/json','x-api-key':process.env.NOWPAYMENTS_API_KEY.trim()},body:JSON.stringify({price_amount:30,price_currency:'usd',order_id:reference,order_description:'Mkety Assist unpaid checkout diagnostic',ipn_callback_url:origin+'/api/payment/nowpayments/webhook',success_url:origin+'/payment/return?reference='+reference,cancel_url:origin+'/payment/return?reference='+reference}),signal:AbortSignal.timeout(20000)});
           const d=await r.json().catch(()=>null);
           console.log(JSON.stringify({directInvoiceHttp:r.status,hasId:Boolean(d?.id||d?.invoice_id),hasUrl:typeof d?.invoice_url==='string'&&d.invoice_url.startsWith('https://'),code:typeof d?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(d.code)?d.code:null}));
+          NODE
+      - name: Check existing shared broker with a single unpaid diagnostic
+        if: always()
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { randomUUID } from 'node:crypto';
+          if (!process.env.FLUTTERWAVE_CHECKOUT_BROKER_SECRET) { console.log('Existing broker credential not configured'); process.exit(0); }
+          const reference='ASSIST-MKA-'+randomUUID().replaceAll('-','').slice(0,20);
+          try {
+            const response=await fetch('https://mkety.com/api/payments/nowpayments/start',{
+              method:'POST', redirect:'manual', signal:AbortSignal.timeout(15000),
+              headers:{authorization:'Bearer '+process.env.FLUTTERWAVE_CHECKOUT_BROKER_SECRET,'content-type':'application/json',accept:'application/json'},
+              body:JSON.stringify({source:'assist',reference,canonical_amount_usd:30,email:'diagnostic@example.invalid',customer_name:'Unpaid checkout diagnostic'})
+            });
+            const data=await response.json().catch(()=>null);
+            console.log(JSON.stringify({brokerInvoiceHttp:response.status,invoiceCreated:data?.success===true&&Boolean(data?.provider_checkout_id)&&typeof data?.checkout_url==='string'&&data.checkout_url.startsWith('https://'),referenceMatched:data?.reference===reference,provider:data?.provider==='nowpayments'?'nowpayments':null}));
+          } catch (e) { console.log(JSON.stringify({brokerInvoiceTransport:'failed',kind:e?.name==='TimeoutError'?'timeout':'other'})); }
           NODE
