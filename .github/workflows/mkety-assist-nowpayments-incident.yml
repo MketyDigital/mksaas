@@ -62,6 +62,48 @@ jobs:
             }catch{console.log(JSON.stringify({endpoint:item.name,transport:'failed'}))}
           }
           NODE
+      - name: Inspect Cloudflare account and Assist egress configuration read-only
+        if: always()
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const base='https://api.cloudflare.com/client/v4';
+          const tokens=[['primary',process.env.CLOUDFLARE_API_TOKEN],['assist',process.env.MKETY_ASSIST_CF_SAAS_TOKEN]].filter(([,v])=>v);
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID;
+          if(!/^[a-f0-9]{32}$/i.test(account||''))throw Error('Account ID unavailable');
+          async function get(path,token){
+            try{
+              const r=await fetch(base+path,{headers:{authorization:'Bearer '+token,accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(12000)});
+              const d=await r.json().catch(()=>null);
+              return {http:r.status,ok:r.ok&&d?.success===true,result:d?.result,errors:(d?.errors||[]).map(e=>e.code).filter(Number.isInteger)};
+            }catch{return {http:0,ok:false,errors:[]}}
+          }
+          async function query(label,path,shape){
+            const attempts=[];
+            for(const [kind,token] of tokens){
+              const r=await get(path,token);
+              attempts.push({credential:kind,http:r.http,errors:r.errors});
+              if(r.ok){console.log(JSON.stringify({check:label,attempts,result:shape(r.result)}));return;}
+            }
+            console.log(JSON.stringify({check:label,attempts,result:'unavailable'}));
+          }
+          for(const [kind,token] of tokens){
+            const v=await get('/user/tokens/verify',token);
+            console.log(JSON.stringify({check:'token_validity',credential:kind,http:v.http,status:['active','disabled','expired'].includes(v.result?.status)?v.result.status:'not_exposed'}));
+          }
+          const clean=s=>typeof s==='string'&&/^[a-zA-Z0-9 _.:/()-]{1,100}$/.test(s)?s:undefined;
+          await query('worker_account_settings','/accounts/'+account+'/workers/account-settings',d=>({usageModel:clean(d?.usage_model),keys:Object.keys(d||{}).filter(k=>/usage|egress|gateway|limit|placement/i.test(k))}));
+          await query('worker_script_settings','/accounts/'+account+'/workers/scripts/mkety-assist/settings',d=>({usageModel:clean(d?.usage_model),compatibilityDate:clean(d?.compatibility_date),compatibilityFlags:(d?.compatibility_flags||[]).map(clean).filter(Boolean),bindingTypes:[...new Set((d?.bindings||[]).map(x=>clean(x.type)).filter(Boolean))],egressBindings:(d?.bindings||[]).filter(x=>/vpc|gateway|egress/i.test(x.type||'')).length,paymentSecretPresent:(d?.bindings||[]).some(x=>x.name==='NOWPAYMENTS_API_KEY'),placementMode:clean(d?.placement?.mode),limits:d?.limits?{cpuMs:d.limits.cpu_ms,subrequests:d.limits.subrequests}:undefined}));
+          await query('account_subscriptions','/accounts/'+account+'/subscriptions',d=>(Array.isArray(d)?d:[]).filter(x=>/worker|zero trust|gateway|r2|queues/i.test(JSON.stringify(x.rate_plan||{}))).map(x=>({plan:clean(x.rate_plan?.public_name||x.rate_plan?.name||x.rate_plan?.id),state:clean(x.state)})));
+          await query('gateway_rules','/accounts/'+account+'/gateway/rules',d=>({total:Array.isArray(d)?d.length:null,enabled:(Array.isArray(d)?d:[]).filter(x=>x.enabled).length,enabledBlocking:(Array.isArray(d)?d:[]).filter(x=>x.enabled&&/block|isolate|override|redirect/i.test(x.action||'')).length,explicitNowPaymentsMatches:(Array.isArray(d)?d:[]).filter(x=>x.enabled&&/nowpayments/i.test([x.name,x.traffic,x.identity,x.device_posture].join(' '))).map(x=>({action:clean(x.action),filters:(x.filters||[]).map(clean).filter(Boolean)}))}));
+          await query('destination_zone_visibility','/zones?name=nowpayments.io&account.id='+account,d=>({ownedZoneVisible:Array.isArray(d)&&d.some(x=>x.name==='nowpayments.io')}));
+          for(const name of ['mkety.app','mkety.com']){
+            let zone;
+            for(const [,token] of tokens){const z=await get('/zones?name='+name+'&account.id='+account,token);zone=(z.result||[]).find(x=>x.name===name);if(zone)break}
+            if(!zone||!/^[a-f0-9]{32}$/i.test(zone.id||'')){console.log(JSON.stringify({check:'zone_routes',zone:name,result:'unavailable'}));continue}
+            await query('zone_routes_'+name,'/zones/'+zone.id+'/workers/routes',d=>({total:Array.isArray(d)?d.length:null,assistRoutes:(Array.isArray(d)?d:[]).filter(x=>x.script==='mkety-assist').map(x=>clean(x.pattern)||'configured'),unexpectedDestinationRoutes:(Array.isArray(d)?d:[]).filter(x=>/nowpayments\.io/i.test(x.pattern||'')).length}));
+          }
+          NODE
       - name: Upload aggregate reconciliation evidence
         if: always()
         uses: actions/upload-artifact@v4
