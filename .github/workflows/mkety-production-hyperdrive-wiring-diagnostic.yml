@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   diagnose:
+    # Keep the legacy diagnostic on its existing paths; manual P6 branch runs use the isolated job below.
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/codex/workspace-ai-builder-v1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     environment: production
@@ -134,3 +136,118 @@ jobs:
             publish mkety/vpc-tunnel-target failure 'VPC Service does not use the expected production tunnel.'
             exit 1
           fi
+
+  p6-private-preflight:
+    name: P6 private host preflight (read-only)
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/workspace-ai-builder-v1' && github.repository_id == '1347118547' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: mkety-p6-private-host-preflight
+      cancel-in-progress: false
+    steps:
+      - name: Inspect existing Cloudflare and Coolify configuration only
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'P6_NODE'
+          async function preflight(get, now) {
+            const checks={};
+            const set=(k,v)=>{checks[k]=v};
+            const list=(x)=>Array.isArray(x)?x:Array.isArray(x?.data)?x.data:null;
+            const unique=(a,p)=>{if(!Array.isArray(a))return null;const m=a.filter(p);return m.length===1?m[0]:null};
+            const id=x=>typeof x==="string"&&/^[0-9a-f]{32}$/i.test(x);
+            const privateIp=x=>typeof x==="string"&&/^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3})$/.test(x)&&x.split(".").every(n=>Number(n)<=255);
+            async function read(k,route,arg,optional=false) {
+              try {const data=await get(route,arg);set(k,"PASS");return data}
+              catch(err){set(k,optional&&err?.code==="NOT_FOUND"?"NOT_RUN":"BLOCKED");return null}
+            }
+            function check(k,eligible,ok){set(k,!eligible?"NOT_RUN":ok?"PASS":"FAIL")}
+            function binding(settings){const b=unique(settings?.bindings,x=>x?.name==="MKETY_DB"&&x?.type==="hyperdrive");const v=b?.id||b?.hyperdrive_id||b?.config_id;return id(v)?v:null}
+            const app=await read("app_settings_read","app");
+            const studio=await read("studio_settings_read","studio",null,true);
+            const aid=binding(app),sid=binding(studio);
+            check("app_binding_resolved",!!app,!!aid);
+            check("studio_binding_resolved",!!studio,!!sid);
+            const ah=aid?await read("app_hyperdrive_read","hyperdrive",aid):null;
+            const sh=sid&&sid!==aid?await read("studio_hyperdrive_read","hyperdrive",sid):null;
+            if(!aid)set("app_hyperdrive_read","NOT_RUN");
+            if(!sid||sid===aid)set("studio_hyperdrive_read","NOT_RUN");
+            check("app_named_hyperdrive",!!ah,ah?.id===aid&&ah?.name==="mkety-production-db-v2");
+            check("app_cache_disabled",!!ah,ah?.caching?.disabled===true);
+            check("studio_separate_binding",!!aid&&!!sid,sid!==aid);
+            check("studio_cache_disabled",!!sh,sh?.id===sid&&sh?.caching?.disabled===true);
+            check("app_postgres_vpc_origin",!!ah,ah?.origin?.scheme==="postgres"&&typeof ah?.origin?.service_id==="string"&&ah.origin.service_id.length>0&&typeof ah?.origin?.database==="string"&&ah.origin.database.length>0);
+            check("studio_same_postgres_vpc_target",!!ah&&!!sh,sh?.id===sid&&sh?.origin?.scheme==="postgres"&&!!ah?.origin?.service_id&&sh.origin.service_id===ah.origin.service_id&&!!ah?.origin?.database&&sh.origin.database===ah.origin.database);
+            const services=ah?.origin?.service_id?await read("vpc_services_read","services"):null;
+            if(!ah?.origin?.service_id)set("vpc_services_read","NOT_RUN");
+            const svc=unique(services,x=>x?.service_id===ah?.origin?.service_id);
+            check("vpc_service_target",!!services,svc?.name==="mkety-production-pgbouncer-v2"&&svc?.type==="tcp"&&Number(svc?.tcp_port)===6432&&svc?.app_protocol==="postgresql"&&privateIp(svc?.host?.ipv4));
+            const tid=svc?.host?.network?.tunnel_id||svc?.host?.resolver_network?.tunnel_id;
+            const tunnels=tid?await read("tunnels_read","tunnels"):null;
+            if(!tid)set("tunnels_read","NOT_RUN");
+            const tunnel=unique(tunnels,x=>x?.name==="mkety-production-vpc");
+            check("vpc_tunnel_target",!!tunnels,!!tid&&tunnel?.id===tid);
+            const db=await read("coolify_database_read","database");
+            check("postgres_private_healthy",!!db,db?.uuid==="hgxwkiyxgbmb2i3pl57kmxc8"&&db?.name==="mkety-postgres"&&db?.is_public===false&&(db?.public_port==null||db.public_port===0)&&/^(running[: ]*)?healthy$|^running:healthy$/i.test(String(db?.status||"")));
+            check("postgres_tls_configured",!!db,db?.enable_ssl===true);
+            check("origin_database_metadata_match",!!ah&&!!db&&typeof db?.postgres_db==="string"&&db.postgres_db.length>0,ah?.origin?.database===db?.postgres_db);
+            const backups=await read("backup_policy_read","backups");
+            const policy=unique(list(backups)||backups?.backups,x=>x?.uuid==="msr4wenpw3xhksing9veqprl");
+            check("backup_policy",!!backups,policy?.enabled===true&&policy?.save_s3===true&&Number(policy?.database_backup_retention_amount_locally)>=7&&Number(policy?.database_backup_retention_amount_s3)>=30);
+            const executions=await read("backup_executions_read","executions");
+            const entries=list(executions)||executions?.executions;
+            const latest=Array.isArray(entries)?[...entries].sort((a,b)=>Date.parse(b?.created_at)-Date.parse(a?.created_at))[0]:null;
+            const age=now-Date.parse(latest?.created_at);
+            check("backup_execution_fresh",!!executions,["success","successful","succeeded","completed"].includes(String(latest?.status||"").toLowerCase())&&Number(latest?.size)>0&&Number.isFinite(age)&&age>=-300000&&age<=30*3600000);
+            // These are deliberately not inferred from management-plane settings.
+            for(const k of ["postgres_tls_chain","postgres_roles_extensions_headroom","r2_offsite_object_fresh","transactional_fresh_read","studio_runtime_data_plane"])set(k,"NOT_RUN");
+            const required=["app_settings_read","app_binding_resolved","app_hyperdrive_read","app_named_hyperdrive","app_cache_disabled","app_postgres_vpc_origin","vpc_services_read","vpc_service_target","tunnels_read","vpc_tunnel_target","coolify_database_read","postgres_private_healthy","postgres_tls_configured","origin_database_metadata_match","backup_policy_read","backup_policy","backup_executions_read","backup_execution_fresh","studio_settings_read","studio_binding_resolved","studio_separate_binding","studio_hyperdrive_read","studio_cache_disabled","studio_same_postgres_vpc_target"];
+            return {schema:"mkety-p6-private-host-preflight-v1",checks,configurationGatePassed:required.every(k=>checks[k]==="PASS"),liveAcceptance:false,noProviderWrites:true,noDatabaseQueries:true};
+          }
+          
+          const cfAccount=process.env.CLOUDFLARE_ACCOUNT_ID;
+          const cfToken=process.env.CLOUDFLARE_API_TOKEN;
+          const coolToken=process.env.COOLIFY_API_TOKEN;
+          const cfBase="https://api.cloudflare.com/client/v4/accounts/"+cfAccount;
+          const coolBase="https://deploy.mkety.com/api/v1/databases/hgxwkiyxgbmb2i3pl57kmxc8";
+          async function get(route,arg) {
+            let url,token,cf=true;
+            const routes={
+              app:"/workers/scripts/mkety-platform/settings",
+              studio:"/workers/scripts/mkety-studio/settings",
+              services:"/connectivity/directory/services",
+              tunnels:"/cfd_tunnel?is_deleted=false&per_page=100"
+            };
+            if(route==="hyperdrive") {
+              if(typeof arg!=="string"||!/^[a-f0-9]{32}$/i.test(arg))throw Error("invalid");
+              url=cfBase+"/hyperdrive/configs/"+arg;
+            } else if(Object.hasOwn(routes,route))url=cfBase+routes[route];
+            else if(["database","backups","executions"].includes(route)) {
+              cf=false;url=coolBase+({database:"",backups:"/backups",executions:"/backups/msr4wenpw3xhksing9veqprl/executions"}[route]);
+            } else throw Error("invalid");
+            token=cf?cfToken:coolToken;
+            if(!token||(cf&&!/^[a-f0-9]{32}$/i.test(cfAccount||"")))throw Error("missing");
+            const res=await fetch(url,{method:"GET",headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
+            if(!res.ok) {await res.body?.cancel().catch(()=>{});throw Object.assign(new Error("read"),{code:res.status===404?"NOT_FOUND":"BLOCKED"});}
+            const reader=res.body.getReader();let size=0;const chunks=[];
+            try {while(true){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>2*1024*1024)throw Error("bound");chunks.push(Buffer.from(x.value));}}finally{await reader.cancel().catch(()=>{});}
+            const obj=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if(cf) {if(obj?.success!==true||obj.result==null)throw Error("api");return obj.result;}
+            if(obj==null||typeof obj!=="object")throw Error("api");
+            return obj;
+          }
+          try {
+            const report=await preflight(get,Date.now());
+            console.log(JSON.stringify(report,null,2));
+            if(!report.configurationGatePassed)process.exitCode=1;
+          } catch {console.log("BLOCKED: preflight evaluation failed; no provider response printed.");process.exitCode=1;}
+          
+          P6_NODE
