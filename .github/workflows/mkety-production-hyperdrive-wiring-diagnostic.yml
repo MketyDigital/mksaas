@@ -7,6 +7,11 @@ on:
     paths:
       - .github/workflows/mkety-production-hyperdrive-wiring-diagnostic.yml
   workflow_dispatch:
+    inputs:
+      p6_full_preflight:
+        description: 'Repeat full P6 preflight only when needed; default checks the unresolved origin and Studio configuration'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -155,9 +160,43 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          P6_FULL_PREFLIGHT: ${{ inputs.p6_full_preflight }}
         run: |
           set -euo pipefail
           node --input-type=module <<'P6_NODE'
+          function postgresOrigin(o) {
+            return ["postgres","postgresql"].includes(o?.scheme)&&typeof o?.service_id==="string"&&o.service_id.length>0&&typeof o?.database==="string"&&o.database.length>0;
+          }
+          async function focus(get) {
+            const report={schema:"mkety-p6-origin-followup-v1",sourceRun:53322094528,checks:{},scheme:"NOT_RUN",candidateCountOnReturnedPage:null,inventoryComplete:false,studioProvisioningAuthorized:false,liveAcceptance:false,noProviderWrites:true,noDatabaseQueries:true};
+            const c=report.checks;
+            const id=x=>typeof x==="string"&&/^[0-9a-f]{32}$/i.test(x);
+            try {
+              const settings=await get("app");
+              const bindings=Array.isArray(settings?.bindings)?settings.bindings.filter(b=>b?.name==="MKETY_DB"&&b?.type==="hyperdrive"):[];
+              const a=bindings[0]?.id||bindings[0]?.hyperdrive_id||bindings[0]?.config_id;
+              c.appBinding=bindings.length===1&&id(a)?"PASS":"FAIL";
+              if(c.appBinding!=="PASS")return report;
+              const h=await get("hyperdrive",a);
+              c.expectedHyperdrive=h?.id===a&&h?.name==="mkety-production-db-v2"&&h?.caching?.disabled===true?"PASS":"FAIL";
+              const o=h?.origin;
+              report.scheme=["postgres","postgresql","mysql"].includes(o?.scheme)?o.scheme:o?.scheme==null?"MISSING":"OTHER";
+              c.serviceIdPresent=typeof o?.service_id==="string"&&o.service_id.length>0?"PASS":"FAIL";
+              c.databasePresent=typeof o?.database==="string"&&o.database.length>0?"PASS":"FAIL";
+              c.postgresOrigin=postgresOrigin(o)?"PASS":"FAIL";
+              if(c.expectedHyperdrive!=="PASS"||c.postgresOrigin!=="PASS")return report;
+              try {
+                const inventory=await get("inventory");
+                if(!Array.isArray(inventory?.result))throw Error("shape");
+                const rows=inventory.result;
+                report.inventoryComplete=Number.isInteger(inventory?.result_info?.total_count)&&inventory.result_info.total_count===rows.length&&inventory.result_info.page===1;
+                const matches=rows.filter(x=>id(x?.id)&&x.id!==a&&x.caching?.disabled===true&&postgresOrigin(x.origin)&&x.origin.service_id===o.service_id&&x.origin.database===o.database);
+                report.candidateCountOnReturnedPage=new Set(matches.map(x=>x.id)).size;
+                c.studioConfigurationDiscovery="PASS";
+              } catch {c.studioConfigurationDiscovery="BLOCKED"}
+            } catch {c.providerRead="BLOCKED"}
+            return report;
+          }
           async function preflight(get, now) {
             const checks={};
             const set=(k,v)=>{checks[k]=v};
@@ -184,8 +223,8 @@ jobs:
             check("app_cache_disabled",!!ah,ah?.caching?.disabled===true);
             check("studio_separate_binding",!!aid&&!!sid,sid!==aid);
             check("studio_cache_disabled",!!sh,sh?.id===sid&&sh?.caching?.disabled===true);
-            check("app_postgres_vpc_origin",!!ah,ah?.origin?.scheme==="postgres"&&typeof ah?.origin?.service_id==="string"&&ah.origin.service_id.length>0&&typeof ah?.origin?.database==="string"&&ah.origin.database.length>0);
-            check("studio_same_postgres_vpc_target",!!ah&&!!sh,sh?.id===sid&&sh?.origin?.scheme==="postgres"&&!!ah?.origin?.service_id&&sh.origin.service_id===ah.origin.service_id&&!!ah?.origin?.database&&sh.origin.database===ah.origin.database);
+            check("app_postgres_vpc_origin",!!ah,postgresOrigin(ah?.origin));
+            check("studio_same_postgres_vpc_target",!!ah&&!!sh,sh?.id===sid&&postgresOrigin(sh?.origin)&&!!ah?.origin?.service_id&&sh.origin.service_id===ah.origin.service_id&&!!ah?.origin?.database&&sh.origin.database===ah.origin.database);
             const services=ah?.origin?.service_id?await read("vpc_services_read","services"):null;
             if(!ah?.origin?.service_id)set("vpc_services_read","NOT_RUN");
             const svc=unique(services,x=>x?.service_id===ah?.origin?.service_id);
@@ -223,6 +262,7 @@ jobs:
             const routes={
               app:"/workers/scripts/mkety-platform/settings",
               studio:"/workers/scripts/mkety-studio/settings",
+              inventory:"/hyperdrive/configs?per_page=100&page=1",
               services:"/connectivity/directory/services",
               tunnels:"/cfd_tunnel?is_deleted=false&per_page=100"
             };
@@ -240,14 +280,15 @@ jobs:
             const reader=res.body.getReader();let size=0;const chunks=[];
             try {while(true){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>2*1024*1024)throw Error("bound");chunks.push(Buffer.from(x.value));}}finally{await reader.cancel().catch(()=>{});}
             const obj=JSON.parse(Buffer.concat(chunks).toString("utf8"));
-            if(cf) {if(obj?.success!==true||obj.result==null)throw Error("api");return obj.result;}
+            if(cf) {if(obj?.success!==true||obj.result==null)throw Error("api");return route==="inventory"?{result:obj.result,result_info:obj.result_info}:obj.result;}
             if(obj==null||typeof obj!=="object")throw Error("api");
             return obj;
           }
           try {
-            const report=await preflight(get,Date.now());
+            const full=process.env.P6_FULL_PREFLIGHT==="true";
+            const report=full?await preflight(get,Date.now()):await focus(get);
             console.log(JSON.stringify(report,null,2));
-            if(!report.configurationGatePassed)process.exitCode=1;
+            if(full?!report.configurationGatePassed:report.checks.expectedHyperdrive!=="PASS"||report.checks.postgresOrigin!=="PASS"||report.checks.studioConfigurationDiscovery!=="PASS"||!report.inventoryComplete)process.exitCode=1;
           } catch {console.log("BLOCKED: preflight evaluation failed; no provider response printed.");process.exitCode=1;}
           
           P6_NODE
