@@ -741,3 +741,29 @@ test("current inline campaign menu follows delivered content and its repeat refe
  }
  db.close();
 });
+
+
+test("configured four-button welcome keeps free channel inside the menu, not the main keyboard",async()=>{
+ const {db,adapter}=await fixture(),calls=[],at=Math.floor(Date.now()/1000)-10;
+ const keys=["info","reviews","vip","menu"],labels=["Information","Reviews","VIP","Menu"];
+ for(let i=0;i<3;i++)db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES (?,'c','a','g',?,?,'content',?,1)").run("action"+i,keys[i],labels[i],JSON.stringify({contentId:"content"}));
+ db.prepare("INSERT INTO growth_actions(id,customer_id,assistant_id,campaign_id,action_key,label,kind,config_json,created_at) VALUES ('menu-action','c','a','g','menu','Menu','menu',?,1)").run(JSON.stringify({actionKeys:["info","reviews"],message:"Choose"}));
+ db.prepare("UPDATE growth_campaign_settings SET welcome_mode='reply',welcome_action_keys_json=?").run(JSON.stringify(keys));
+ const deps={now:()=>at,token:"test",getToken:async()=>"test",call:async(_t,m,b)=>{calls.push([m,b]);return {ok:true,result:m==="sendMessage"?{message_id:5}:true}}};
+ await ingestGrowthJoin(adapter,"c","a",event(-100111,at),deps);
+ const welcome=calls.find(([m])=>m==="sendMessage")[1];
+ assert.deepEqual(welcome.reply_markup.inline_keyboard.flat().map(x=>x.text),labels);
+ const {handleGrowthPrivateAction}=await import("../src/growth/actions.ts");
+ const msg={chat:{type:"private",id:456},from:{id:456},date:at+1,text:"/start g_menu"};
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",msg,"701",deps),true);
+ const menu=calls.at(-1)[1].reply_markup.inline_keyboard.flat().map(x=>x.text);
+ assert.deepEqual(menu,["Information","Reviews","Main Menu","Join Free Channel"]);
+ assert.equal(await handleGrowthPrivateAction(adapter,"c","a",{...msg,date:at+2,text:"/start g_info"},"702",deps),true);
+ const content=calls.at(-1)[1].reply_markup;
+ assert.ok(!JSON.stringify(content).includes("Join Free Channel"));
+ const {growthWelcomeChannelMarkup}=await import("../src/growth/acquisition.ts");
+ const base={campaign_id:"g",verified_bot_username:"ExampleBot"};
+ assert.equal(growthWelcomeChannelMarkup(base,{keyboard:[[{text:"Info"}]]}).keyboard.length,2);
+ assert.equal(growthWelcomeChannelMarkup({...base,welcome_has_menu:1},{keyboard:[[{text:"Info"}]]}).keyboard.length,1);
+ db.close();
+});

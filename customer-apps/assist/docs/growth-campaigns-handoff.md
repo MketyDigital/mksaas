@@ -130,3 +130,8 @@ PR: https://github.com/MketyDigital/mksaas/pull/552 (draft; not releasable). Bra
 
 ## Upstream consent and direct Studio upload
 - The customer-facing subscription instructions have been removed from the Growth UI. Owner confirms recorded upstream ad consent once on the bot-managed general link; matching join requests receive granted consent and genuine inbound interaction establishes private messaging access, no second opt-in. Legacy explicit subscribe handling is retained for compatibility; unknown/forwarded links and withdrawals are not silently granted. Added regression. Direct private studio upload supports text, one JPEG/PNG/WebP up to 8 MiB or MP4 up to 20 MiB with caption, verified private channel and post permission, bounded multipart parsing, no R2, result file ID recorded, original webhook deduplicated; edit revisions preserved. Album support not included in this patch. CI pending.
+
+
+## 2027-01-02 — Configured welcome menu navigation
+
+When the configured welcome actions include a menu, only those configured actions appear on welcome/content keyboards. Automatic Join Free Channel is placed inside the opened menu, not appended to the main buttons. Older campaigns without a configured menu retain their fallback navigation, and exact three-action VIP templates retain their existing behavior. Existing free-channel deep links, consent checks and menu actions are unchanged. No migration, data rewrite or message replay.

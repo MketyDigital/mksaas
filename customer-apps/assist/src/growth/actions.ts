@@ -22,7 +22,7 @@ export async function withdrawGrowthConsent(db:D1Database,customerId:string,assi
  return Number(result.meta.changes||0)>0;
 }
 const FIND_ACTION=`SELECT ga.*,g.acquisition_mode,g.general_chat_id,g.vip_chat_id,g.general_invite_url,g.admin_chat_url,g.name AS campaign_name,
- s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,ct.id AS contact_id,ct.first_name,ct.reachability,ct.private_chat_id,ct.consent_state
+ s.verified_bot_username,s.verified_bot_id,s.welcome_mode,s.welcome_action_keys_json,EXISTS(SELECT 1 FROM growth_actions menu JOIN json_each(CASE WHEN json_valid(s.welcome_action_keys_json) THEN s.welcome_action_keys_json ELSE '[]' END) selected ON selected.value=menu.action_key WHERE menu.customer_id=g.customer_id AND menu.assistant_id=g.assistant_id AND menu.campaign_id=g.id AND menu.kind='menu') AS welcome_has_menu,ct.id AS contact_id,ct.first_name,ct.reachability,ct.private_chat_id,ct.consent_state
  FROM growth_actions ga
  JOIN growth_campaigns g ON g.id=ga.campaign_id AND g.customer_id=ga.customer_id AND g.assistant_id=ga.assistant_id AND g.status='active'
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id AND s.verified_at IS NOT NULL
@@ -207,7 +207,7 @@ async function execute(db:D1Database,row:any,chatId:string,userId:string,updateI
    const choices=keys.map((key:string)=>{const a=result.results?.find(x=>x.action_key===key);if(!a)throw Error("menu_action_missing");let url:string|undefined;if(a.kind==="url")url=normalizeGrowthAdminUrl(String(JSON.parse(a.config_json||"{}").url||""));return {key,label:String(a.label),url,directResourceUrl:growthDirectResourceUrl(a)}});
    const markup=growthActionMarkup("callback",row.verified_bot_username,choices) as {inline_keyboard:any[][]};
    const menu=mainMenuButton(row);if(menu)markup.inline_keyboard.push([menu]);
-   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeChannelMarkup(row,markup),row.first_name??null);
+   payload=growthTelegramPayload(chatId,{kind:"text",text:String(config.message||"Choose an option.")},growthWelcomeChannelMarkup(row,markup,true),row.first_name??null);
   }else if(row.kind==="sequence"){
    const enrolled=await enrollGrowthContact(db,{customerId:row.customer_id,assistantId:row.assistant_id,campaignId:row.campaign_id,contactId:row.contact_id},String(config.sequenceKey??""),Number(config.sequenceVersion));
    payload=growthTelegramPayload(chatId,{kind:"text",text:enrolled?"You’re all set.":"This sequence is not available for your account right now."});

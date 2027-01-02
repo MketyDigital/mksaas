@@ -42,7 +42,7 @@ export function growthTelegramOutcome(response:TelegramResult):"sent"|"retry"|"f
 }
 function retryDelay(response:TelegramResult){return Math.min(300,Math.max(1,Number(response.parameters?.retry_after)||15))}
 
-export const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at
+export const ACTIVE_CAMPAIGN_SQL=`SELECT g.*,s.verified_bot_username,s.verified_bot_id,s.welcome_content_id,s.welcome_mode,s.welcome_action_keys_json,s.fallback_text,s.general_link_bot_id,s.general_link_verified_at,s.external_consent_enabled,s.consent_attested_at,EXISTS(SELECT 1 FROM growth_actions menu JOIN json_each(CASE WHEN json_valid(s.welcome_action_keys_json) THEN s.welcome_action_keys_json ELSE '[]' END) selected ON selected.value=menu.action_key WHERE menu.customer_id=g.customer_id AND menu.assistant_id=g.assistant_id AND menu.campaign_id=g.id AND menu.kind='menu') AS welcome_has_menu
  FROM growth_campaigns g
  JOIN growth_campaign_settings s ON s.campaign_id=g.id AND s.customer_id=g.customer_id AND s.assistant_id=g.assistant_id
  JOIN assistant_channels ch ON ch.customer_id=g.customer_id AND ch.assistant_id=g.assistant_id AND ch.channel='telegram' AND ch.status='active' AND ch.external_id=s.verified_bot_id
@@ -142,8 +142,8 @@ export async function actionMarkup(db:D1Database,row:any,onboarding=false,member
  return visible.length?growthActionMarkup(onboarding?"deep_link":row.welcome_mode as GrowthMode,row.verified_bot_username,visible):undefined;
 }
 
-export function growthWelcomeChannelMarkup(row:any,markup:any){
- if(isVipTemplateWelcome(row))return markup;
+export function growthWelcomeChannelMarkup(row:any,markup:any,insideMenu=false){
+ if(isVipTemplateWelcome(row)||(!insideMenu&&Number(row.welcome_has_menu)===1))return markup;
  const id=String(row.campaign_id||row.id||""),username=String(row.verified_bot_username||"");
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!/^[A-Za-z0-9_]{5,32}$/.test(username))return markup;
  if(markup?.keyboard)return {...markup,keyboard:[...markup.keyboard,[{text:"Join Free Channel"}]]};
