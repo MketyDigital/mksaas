@@ -107,7 +107,7 @@ export async function ingestGrowthJoin(db:D1Database,customerId:string,assistant
 
 async function loadJoin(db:D1Database,customerId:string,assistantId:string,joinId:string){
  return db.prepare(`SELECT j.*,ct.first_name,ct.telegram_user_id,ct.private_chat_id,ct.reachability,ct.consent_state,
- g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.fallback_text,g.verified_bot_username,g.verified_bot_id,g.vip_chat_id,
+ g.welcome_content_id,g.welcome_mode,g.welcome_action_keys_json,g.welcome_has_menu,g.fallback_text,g.verified_bot_username,g.verified_bot_id,g.vip_chat_id,
  gc.kind AS content_kind,gc.text AS content_text,gc.telegram_file_id,gc.entities_json
  FROM growth_join_requests j
  JOIN growth_contacts ct ON ct.customer_id=j.customer_id AND ct.assistant_id=j.assistant_id AND ct.campaign_id=j.campaign_id AND ct.id=j.contact_id
