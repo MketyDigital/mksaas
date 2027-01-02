@@ -7,6 +7,10 @@ on:
         description: 'Also verify a local guest image and pinned sandbox SDK candidate (no Azure calls)'
         type: boolean
         default: true
+      azure_p6_audit:
+        description: 'Also verify the exact MKSaaS branch OIDC identity (two read-only Azure resource checks)'
+        type: boolean
+        default: false
   pull_request:
     branches:
       - main
@@ -362,3 +366,34 @@ jobs:
           path: /tmp/mkety-sandbox-sdk-evidence/
           if-no-files-found: error
           retention-days: 7
+
+  azure-p6-audit:
+    name: P6 scoped Azure OIDC audit
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.azure_p6_audit && github.ref == 'refs/heads/codex/workspace-ai-builder-v1' && github.repository_id == '1347118547' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.P6_AZURE_AUDIT_SUBSCRIPTION_ID }}
+    steps:
+      - name: Login with dedicated read-only identity
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
+        with:
+          client-id: ${{ secrets.P6_AZURE_AUDIT_CLIENT_ID }}
+          tenant-id: ${{ secrets.P6_AZURE_AUDIT_TENANT_ID }}
+          subscription-id: ${{ secrets.P6_AZURE_AUDIT_SUBSCRIPTION_ID }}
+      - name: Verify only the two approved resource identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suffix in \
+            'resourceGroups/mkety-ai-gpu-rg/providers/Microsoft.App/managedEnvironments/mkety-ltx-isolated-env' \
+            'resourceGroups/mkety-shared-prod-rg/providers/Microsoft.App/jobs/mkety-ltx-synthetic-a100-v1'; do
+            expected="/subscriptions/$AZURE_SUBSCRIPTION_ID/$suffix"
+            actual="$(az rest --method get --url "https://management.azure.com${expected}?api-version=2026-07-01" --query id --only-show-errors -o tsv)"
+            test "${actual,,}" = "${expected,,}"
+          done
+          echo 'PASS: two scoped Azure resource reads; no compute, deployment or data-plane access attempted.'
