@@ -269,7 +269,8 @@ jobs:
           base="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-bookworm-slim)"
           [[ "$base" =~ ^(docker.io/library/)?node@sha256:[a-f0-9]{64}$ ]]
           printf 'Local candidate base: %s\n' "$base"
-          docker build --network none --build-arg "BASE_IMAGE=$base" -t mkety-workspace-guest-ci workers/workspace-sandbox-image
+          # Trusted image build installs Debian packages; the synthetic guest below remains network-isolated.
+          docker build --network default --build-arg "BASE_IMAGE=$base" -t mkety-workspace-guest-ci workers/workspace-sandbox-image
           docker image inspect --format 'Local image ID: {{.Id}}; user: {{.Config.User}}' mkety-workspace-guest-ci
       - name: Run synthetic restore build test and HTTP entry inside the guest image
         shell: bash
