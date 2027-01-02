@@ -1,0 +1,97 @@
+name: Mkety NOWPayments OCI connectivity probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mkety-nowpayments-oci-probe.yml','ops/nowpayments-oci-probe/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mkety-nowpayments-oci-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      COOLIFY_URL: https://deploy.mkety.com
+      COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      NOWPAYMENTS_API_KEY: ${{ secrets.NOWPAYMENTS_API_KEY }}
+      PROJECT_UUID: 0zqhpkprlhtvlacmsgmfyyhs
+      ENVIRONMENT_UUID: rtebcetyfvzlaiqitzcp0gl8
+      SERVER_UUID: ynkdc4tx6bi7cyxf0kuy8kte
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create isolated temporary OCI probe
+        id: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$COOLIFY_API_TOKEN" && test -n "$NOWPAYMENTS_API_KEY"
+          node --check ops/nowpayments-oci-probe/probe.mjs
+          umask 077
+          node <<'NODE' >/tmp/np-create.json
+          process.stdout.write(JSON.stringify({project_uuid:process.env.PROJECT_UUID,server_uuid:process.env.SERVER_UUID,environment_uuid:process.env.ENVIRONMENT_UUID,git_repository:'https://github.com/MketyDigital/mksaas',git_branch:'main',git_commit_sha:process.env.GITHUB_SHA,build_pack:'dockerfile',dockerfile_location:'/ops/nowpayments-oci-probe/Dockerfile',ports_exposes:'3000',name:'mkety-nowpayments-probe-'+process.env.GITHUB_RUN_ID,autogenerate_domain:false,connect_to_docker_network:false,instant_deploy:false,limits_cpus:'0.25',limits_memory:'128m',docker_images_to_keep:1}));
+          NODE
+          code="$(curl --proto '=https' --tlsv1.2 -sS -o /tmp/np-created.json -w '%{http_code}' -X POST -H "Authorization: Bearer $COOLIFY_API_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/np-create.json "$COOLIFY_URL/api/v1/applications/public")"
+          [ "$code" = 201 ] || { echo "Probe creation HTTP $code"; exit 1; }
+          uuid="$(node -e "const x=require('/tmp/np-created.json');if(!/^[a-z0-9-]+$/.test(x.uuid||''))process.exit(1);process.stdout.write(x.uuid)")"
+          echo "uuid=$uuid" >> "$GITHUB_OUTPUT"
+          curl --proto '=https' --tlsv1.2 -fsS -H "Authorization: Bearer $COOLIFY_API_TOKEN" "$COOLIFY_URL/api/v1/applications/$uuid" -o /tmp/np-app.json
+          node -e "const x=require('/tmp/np-app.json');if(x.git_commit_sha!==process.env.GITHUB_SHA||x.name!=='mkety-nowpayments-probe-'+process.env.GITHUB_RUN_ID||x.fqdn||x.domains)throw Error('Unexpected probe configuration')"
+      - name: Configure runtime credential and deploy probe only
+        env:
+          APP_UUID: ${{ steps.app.outputs.uuid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          node <<'NODE' >/tmp/np-env.json
+          process.stdout.write(JSON.stringify({key:'NOWPAYMENTS_API_KEY',value:process.env.NOWPAYMENTS_API_KEY,is_preview:false,is_literal:true,is_multiline:false,is_shown_once:true,is_build_time:false,is_runtime:true}));
+          NODE
+          code="$(curl --proto '=https' --tlsv1.2 -sS -o /tmp/np-env-result.json -w '%{http_code}' -X POST -H "Authorization: Bearer $COOLIFY_API_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/np-env.json "$COOLIFY_URL/api/v1/applications/$APP_UUID/envs")"
+          rm -f /tmp/np-env.json /tmp/np-env-result.json
+          [ "$code" = 201 ] || { echo "Probe env HTTP $code"; exit 1; }
+          curl --proto '=https' --tlsv1.2 -fsS -X POST -H "Authorization: Bearer $COOLIFY_API_TOKEN" "$COOLIFY_URL/api/v1/deploy?uuid=$APP_UUID&force=true" -o /tmp/np-deploy.json
+          dep="$(node -e "const x=require('/tmp/np-deploy.json');const d=x.deployments?.[0]?.deployment_uuid;if(!d)process.exit(1);process.stdout.write(d)")"
+          for i in $(seq 1 120); do
+            curl --proto '=https' --tlsv1.2 -fsS -H "Authorization: Bearer $COOLIFY_API_TOKEN" "$COOLIFY_URL/api/v1/deployments/$dep" -o /tmp/np-dep.json
+            status="$(node -e "process.stdout.write(String(require('/tmp/np-dep.json').status||''))")"
+            case "$status" in finished|success|successful|succeeded|completed) break;; failed|failure|error|cancelled|canceled) echo "Probe deploy $status"; exit 1;; esac
+            sleep 3
+          done
+          case "$status" in finished|success|successful|succeeded|completed) ;; *) exit 1;; esac
+      - name: Read only sanitized actual OCI provider results
+        env:
+          APP_UUID: ${{ steps.app.outputs.uuid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            curl --proto '=https' --tlsv1.2 -fsS -H "Authorization: Bearer $COOLIFY_API_TOKEN" "$COOLIFY_URL/api/v1/applications/$APP_UUID/logs?lines=100&show_timestamps=false" -o /tmp/np-logs.json
+            if node -e "process.exit(String(require('/tmp/np-logs.json').logs||'').includes('MKETY_NOWPAYMENTS_OCI_PROBE=')?0:1)"; then break; fi
+            sleep 2
+          done
+          node <<'NODE'
+          const raw=String(require('/tmp/np-logs.json').logs||'');
+          const line=raw.split('\n').find(l=>l.includes('MKETY_NOWPAYMENTS_OCI_PROBE='));
+          if(!line)throw Error('No OCI connectivity evidence');
+          const x=JSON.parse(line.split('MKETY_NOWPAYMENTS_OCI_PROBE=')[1].trim());
+          const results=x.results.map(r=>({endpoint:['status','currencies'].includes(r.endpoint)?r.endpoint:'unknown',status:Number(r.status),ok:r.ok===true,currencyCount:Number.isSafeInteger(r.currencyCount)?r.currencyCount:undefined}));
+          console.log(JSON.stringify({ociNowPayments:results,ready:x.ready===true}));
+          if(x.ready!==true)process.exitCode=1;
+          NODE
+      - name: Remove only this ephemeral probe
+        if: always() && steps.app.outputs.uuid != ''
+        env:
+          APP_UUID: ${{ steps.app.outputs.uuid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -fsS -H "Authorization: Bearer $COOLIFY_API_TOKEN" "$COOLIFY_URL/api/v1/applications/$APP_UUID" -o /tmp/np-cleanup.json
+          node -e "const x=require('/tmp/np-cleanup.json');if(x.name!=='mkety-nowpayments-probe-'+process.env.GITHUB_RUN_ID)throw Error('Refusing cleanup of non-probe app')"
+          curl --proto '=https' --tlsv1.2 -fsS -X DELETE -H "Authorization: Bearer $COOLIFY_API_TOKEN" "$COOLIFY_URL/api/v1/applications/$APP_UUID" -o /dev/null
+          echo 'Temporary OCI probe removed.'
