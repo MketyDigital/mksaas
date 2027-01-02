@@ -2,6 +2,10 @@
 
 2026-12-15. Branch codex/workspace-ai-builder-v1, draft PR #551. This is the authoritative execution order for agreed AI Workspace + Studio + future Factsport TV integration. Existing specifications remain design authority; newer owner amendments override earlier conflicting examples. No Factsport repository writes in this workstream until separately authorized. No production cutover, DNS change, customer access or paid resource provisioning inferred from plan approval.
 
+## Current execution resume point — 2027-01-02
+
+Read [P6–P8 consolidated execution checkpoint](../../../ops/p6/EXECUTION.md) first for the owner-requested streamlined batch procedure, accepted evidence, blockers and next action. Current next batch is baseline/CI and permanent resource reconciliation (not another LTX diagnostic or GPU start). This changes execution discipline, not the formal checklist, mandatory acceptance gates or approval boundaries below.
+
 ## Working discipline
 
 One active step at a time; no skipping mandatory gates. Mark DONE only with reproducible evidence (commit, workflow/job links, test command/results, sanitized Azure receipt, measured cost/cleanup). A design selection is not a live test. Status values NOT_STARTED, IN_PROGRESS, BLOCKED, DONE, DEFERRED (owner-approved nonblocking only). For every step update this ledger and append dated handoff: scope, exact changes/files, commands, evidence, failures, costs, security and regression checks, remaining risk, next step. Failed or skipped required test stays open; never mark green based on documentation alone. Use exact-head candidate and isolated fixtures, scoped credentials, no secrets in logs/docs, rollback and cleanup; no production mutations during Phase 0. Avoid repeated architecture debates; new constraints via dated amendment with impact. GitHub workflow manual dispatch links/commands when required; don't claim a workflow was run if not. Azure owner Cloud Shell where no connector. Owner authorizes bounded spend before dispatch. No asynchronous promise.
